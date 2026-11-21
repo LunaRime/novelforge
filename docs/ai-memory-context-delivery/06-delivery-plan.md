@@ -1,0 +1,278 @@
+# 分阶段实施、迁移与联合验收计划
+
+> 面向实施人员：本文件是专题设计的分期施工计划。开始代码实施时按任务逐项补齐锁定接口、失败用例和验证证据，可使用 executing-plans 执行；本轮交付仅为文档，不代表实施已开始。
+
+日期：2026-11-22。源码基线 `a18fc09`。本计划统筹[小说记忆](01-novel-memory-design.md)、[聊天压缩](02-agent-compaction-design.md)、[检索](03-retrieval-design.md)、[自更新](04-installed-app-update-design.md)、[安装器](05-installer-defaults-design.md)与[Agent 写作和定稿审查](07-agent-writing-review-design.md)。
+
+**交付目标。** 作者可以从单章续写或整书任务取得版本明确的草稿，经过可核验的审查定稿。超长篇记忆和检索消费正式稿回执，压缩和程序升级后仍能恢复任务。
+
+**Architecture：** 先建立来源身份、事务与统一预算，再接长期记忆和新检索；自学习依赖可观测的压缩基线。更新/安装器单独成线，过桥更新先于有格式变化的大功能全面启用。
+
+**Tech Stack：** 现有 TypeScript/Electron/React/Zustand、SQLite、LanceDB、jieba-wasm、Vitest、electron-builder/NSIS；新增 updater 依赖须经锁定版本原型验证。
+
+## 1. 全局约束
+
+- 不转换普通项目与文件项目的正文事实源；章号/标题/名称不能当稳定主键。
+- core 不引入 Electron/React/原生数据库；渲染 store 只管理界面态和用例订阅。
+- 每个异步提交校验 projectId、连接身份、分支、来源 revision/hash；会话写入用 revision CAS。
+- 新表定义覆盖 fresh 和 upgrade 两条路径；版本只在关键步骤全部成功后原子递增，重复升级幂等。
+- 记忆/索引失败不把正文保存变成失败；正文保存失败也不能生成代表“已采纳”的记忆。
+- 输出预算、工具协议、摘要模型窗口与最终 provider 发送都要受同一预算服务约束。
+- 用户可见文本中英俄齐全；保存结果/错误/日志齐全；UI 使用项目颜色、层级、布局和交互标准。
+- 原文/人工记忆/凭据默认保留，更新不清理项目；旧客户端不能靠新增版本表获得本来没有的保护。
+- 本地门禁和远端 CI 分开记账，远端状态必须绑定实际提交 SHA、ref 与触发事件。
+
+## 2. 文件分工与改造入口
+
+“新增”均为建议路径，实施前核对最新分支避免重名；不要求一次创建空文件骨架。每个模块随实际可验证功能一起新增。
+
+| 子系统 | 新增路径与职责 | 修改现有入口 |
+| --- | --- | --- |
+| 来源/记忆领域 | `src/core/memory/types.ts`、`validity.ts`、`conflicts.ts`：类型、时点与冲突规则 | `src/core/index.ts` 按公共接口导出 |
+| 记忆端口/用例 | `src/core/ports/memory.ts`；`src/core/application/memory/ingest.ts`、`build-context.ts`、`invalidate.ts` | 定稿、修稿合并、设定/角色编辑对应应用用例 |
+| 记忆持久化 | `electron/memory/schema.ts`、`repository.ts`、`job-worker.ts`、`source-adapter.ts` | `electron/controllers/memory-controller.ts` 与项目生命周期 |
+| 会话/压缩领域 | `src/core/agent-context/types.ts`、`budget.ts`、`compaction-plan.ts`、`fidelity.ts` | 现有 `token-budget.ts`/`context-policy.ts` 通过桥接逐步收口 |
+| 会话/压缩用例 | `src/core/ports/conversation.ts`；`src/core/application/agent-context/compact.ts`、`prepare-request.ts` | `src/stores/agent-store.ts`、`src/services/agent/agent-engine.ts`、`ccr-summary.ts` |
+| 会话持久化 | `electron/agent-context/schema.ts`、`conversation-repository.ts`、`archive-migration.ts`、`blob-store.ts` | 原会话 fs 通道逐步转发到新仓储；原归档仍可导出 |
+| 写作、审查与定稿 | 在 core 新增共享准入判定，扩展报告及操作回执 | `start-workflow.ts`、`book-pipeline-workflow.ts`、`self-review.command.ts`、`draft-feedback.ts`、`commit-draft-finalization.ts`、`file-draft-lifecycle.ts`，完整路径见 07 |
+| 经验、策略与模型学习 | 经验观察器、策略评估器、独立训练作业和适配器版本登记 | `compression-learning.ts`、`ContextCompactionSection.tsx`，摘要模型路由按能力加载适配器 |
+| 检索门面 | `src/core/ports/retrieval.ts`；`src/core/application/retrieval/retrieve.ts` | `src/services/agent/rag-context-provider.ts` 及写稿/修稿/审稿入口 |
+| 检索适配 | `electron/retrieval/lexical-store.ts`、`space-registry.ts`、`index-builder.ts`、`rank-fusion.ts` | `electron/vector-store.ts`、`knowledge-base.ts`、embedding 三条来源路径 |
+| 更新业务 | `electron/update/service.ts`、`backend.ts`、`state-store.ts`、`prepare-update.ts` | `electron/controllers/update-controller.ts`、`src/stores/update-store.ts` |
+| updater 适配 | `electron/update/electron-updater-backend.ts`；失败前保留 legacy backend | `package.json`、`pnpm-lock.yaml`、`build/app-package.json`、打包依赖白名单（按原型结果） |
+| 安装与资产 | `scripts/verify-update-assets.mjs`、`scripts/verify-installer-toolchain.mjs` | `electron-builder.json5`、`build/installer.nsh`、`scripts/build.cjs`、`scripts/organize-release.cjs` |
+| 共同契约/界面 | `src/shared/memory-v2.ts`、`agent-context-v2.ts`、`retrieval-v2.ts`、`update-state.ts` | `src/shared/ipc-channels.ts`、preload、`ipc-client`、相关设置/面板/locale 字典 |
+| 可重复评测 | `scripts/evaluate-memory.mjs`、`evaluate-retrieval.mjs`、`evaluate-compaction.mjs`、`tests/fixtures/ai-longform/` | 项目测试配置按需纳入；大样本生成到 logs/tmp，不提交完整千万字语料 |
+
+现有文件避免整体复制；新用例开始负责真实业务后，删除旧重复分支和无用状态。`src/shared` 只放跨 IPC 序列化契约，core 类型由无平台依赖的模块定义，防止 core 反向导入 electron 或渲染服务。
+
+## 3. 跨模块接口及版本约定
+
+| 服务 | 消费 | 产出 |
+| --- | --- | --- |
+| 定稿准入及存储适配器 | 稿件引用和版本、报告、覆盖清单、作者授权、operationId | 已提交回执或可恢复阻断原因。回执绑定源版本，供记忆任务和工作流对账 |
+| `MemoryApplication.ingestSourceChange()` | 已提交 source receipt，项目连接 token，来源 revision | jobId；不返回虚假“记忆完成” |
+| `MemoryApplication.buildWritingContext()` | 01 的 WritingContextRequest | WritingContextPacket：有效记忆、证据、缺项、水位和 token |
+| `CompactionApplication.request()` | 会话/分支/来源 revision、mode、focus/target、预算快照 | jobId、no-op 或冲突；完成由事件返回 checkpointId |
+| `ContextBudgetPlanner.plan()` | 有效 ModelCapabilities、完整序列化段、输出要求 | 输入额度、分段额度、预留、估算级别、不可满足原因 |
+| `RequestApplication.prepare()` | 活动检查点、记忆包、历史、当前输入和目标适配器 | 可发送请求与 ContextUsageSnapshot；不满足则结构化失败 |
+| `RetrievalApplication.retrieve()` | 03 的 RetrievalRequest | RetrievalResult，含来源/代际/降级原因 |
+| `ExperienceLearner.observe()` | 已完成聊天事件与真实采纳/拒绝回执 | 可幂等交付的经验候选 outbox |
+| `StrategyEvaluator.evaluate()` | 固定样本、候选版本、预算、留出集 ID | 指标、门槛判定、晋级/拒绝理由；无工具副作用 |
+| `UpdateService.prepareAndInstall()` | 已验证 targetId、用户安装意图 | 保存屏障结果、安装尝试回执或保持应用运行的错误 |
+
+契约测试要检查完整字段、错误码和幂等语义；上述方法名是本方案约定，实施时变更必须同步所有调用者与文档，禁止各层自行发明另一种字段含义。
+
+新增 IPC 通道建议采用 `memory-v2:*`、`agent-context:*`、`retrieval:*`，复用 `update:*` 对外产品入口；新前缀只有在 shared 声明、preload 白名单、主进程参数校验和 renderer typed client 同批完成后可调用。渲染层只传 ID 和语义参数，不能指挥主进程写任意记忆/更新路径。
+
+## 4. 分期计划
+
+### P0：固定基线、身份与失败恢复契约（3–5 人日）
+
+- [ ] 记录最新 SHA、普通/文件项目来源身份、会话归档形状与现有请求序列化方式，确认设计仍适用。
+- [ ] 固定 500 条记忆/检索问题与 100 条压缩样例；建立合法合成小样本、容量生成器和保真标注。
+- [ ] 先写失败用例：同消息 ID 修改内容导致旧摘要失效；同维不同 embedding 不能混查；未来/分支事实不得泄露；原文写失败不能提交压缩。
+- [ ] 明确三种 branch 身份（小说剧情、用户聊天、压缩试验）和版本水位，完成共享契约及端口。
+- [ ] 跑当前基线的召回、压缩保真、token、耗时、安装包大小；记录原始数据，不只填汇总数字。
+
+交付：可复现基线与失败用例、端口契约。未确定来源版本前不启用新记忆写入。
+
+### P1：统一请求预算、会话账本与命令/自动压缩（7–10 人日）
+
+- [ ] 在独立临时库测试 fresh/upgrade、事件追加、revision CAS、blob 引用与事务回滚，再实现仓储。
+- [ ] 迁移旧 archive、originals、rewound 与 subSessions；核对消息/内容 hash，测试损坏原文和未知项目归属。
+- [ ] 测试 8K/32K/128K/1M、摘要模型小于主模型、独立输出上限、未知 tokenizer，再实现完整请求预算与能力快照。
+- [ ] 接入 `/compact` 预览/提交/恢复和自动阈值；压缩卡片与帮助入口同批落地。
+- [ ] 将 engine 每个工具循环与工作流模型调用接入发送前最终校验；验证恢复不重放真实写操作。
+- [ ] 关闭旧副作用式 shared.md 写入，先把候选事件交 outbox；经验消费者未启用时可排队，不丢来源。
+- [ ] 覆盖双窗口、取消、项目/模型切换、满盘/锁库/迟到响应，逐项通过后再将 v2 按会话启用。
+
+交付：两种确定性压缩入口与可恢复原文，第三种学习入口暂不晋级策略。验收使用 [02 的矩阵](02-agent-compaction-design.md#11-验收矩阵)。
+
+### P2：小说记忆账本、增量生成与临时工作集（8–12 人日）
+
+- [ ] 完成独立 memory.db fresh/upgrade、实体/证据/有效性/依赖/任务表；迁移导入仅生成候选。
+- [ ] 分别验证采纳到草稿、提交正式稿、改名、撤销和分支合并。采纳到工作分支只更新临时记忆，正式正文提交后接 outbox 及启动对账。
+- [ ] 实现证据定位、候选校验、冲突处理与有效状态投影；先展示来源，再自动激活通过校验的机器条目。
+- [ ] 实现 10 章弧检查点、卷结束合并和有界全书状态，不再只拼接全部章节条目。
+- [ ] 增加临时任务快照、完成归档、草稿差量隔离和重启恢复，完成用户可见更新状态及重试。
+- [ ] 在 SQLite 与文件项目各做中断/恢复/原文变化对账；同章并发改稿不得提交旧来源记忆。
+
+交付：长期/临时记忆可解释、可纠错、可导出；先用现有检索适配器与结构化查询，增强检索随后接入。
+
+### P3：向量空间、FTS5 与多范围证据检索（7–10 人日）
+
+- [ ] 实现稳定 source/chunk/revision 命中契约和距离单位原型，固定单位向量预期，再调整分数转换。
+- [ ] 建立 spaceId 与全链缓存键；同维异模型/前缀改变必须拒绝混查，旧未知空间降为词法。
+- [ ] 实现 FTS5 预分词、实体精确召回及 RRF；保留当前实现作对照，比较真实 top-K 而不只比较候选并集。
+- [ ] 接入局部+全局、剧情/知情过滤、邻段补全、来源 hash 复验及整包 token 预算。
+- [ ] 实现代际构建、delta 追平、lease 切换与失败保留旧代际；验证重建期间仍可写稿。
+- [ ] 跑 500 万/1,200 万字容量样本与标注集，收益/延迟过门槛后再评估可选重排与 ANN。
+
+交付：满足 [03 质量与性能矩阵](03-retrieval-design.md#9-数据集与验收) 的新检索默认候选。没有来源定位的结果不得进入自动写稿证据包。
+
+### P4：每轮经验与压缩策略分支学习（7–11 人日）
+
+- [ ] 将聊天结束、采纳/拒绝、显式“记住”接经验观察器；普通轮次验证零新增模型调用。
+- [ ] 实现候选、证据、反证、项目/profile 作用域、激活和撤销；从聊天库到记忆库使用幂等 outbox。
+- [ ] 迁移既有固定规则统计，新增收费试验开关与额度；原开关不能自动授权新的收费影子任务。
+- [ ] 实现只读试验分支、基线/候选冻结对照与留出集；验证候选不能运行任何真实写工具。
+- [ ] 实现晋级门槛、模型/任务分池、小范围试用与失败自动回滚，保留策略版本及原因。
+- [ ] 与基线比较硬约束、问答、任务完成、成本和恢复率；不满足门槛保持 baseline，不强求出现“学习成功”。
+
+交付：第三种压缩入口包含两条学习链，默认配置与关闭行为有成本证据。
+
+### W：Agent 写作、审查与定稿（8–13 人日）
+
+- [ ] W1 用同一聊天请求重复启动、并发另存草稿、压缩后续跑，验证 runId 和稿件身份。
+- [ ] W2 接入完整覆盖的报告、证据定位与作者处置，长章中段埋错、报告解析失败和换模型均有独立用例。
+- [ ] W3 在普通项目事务和文件项目提交日志中核对准入，验证旧报告、版本变动、撤销授权和提交中断。再接 P2/P3 的来源与证据接口。
+
+交付以[07](07-agent-writing-review-design.md)的错稿、重复定稿、未授权定稿三项零容忍回归为准。可以用现有来源适配器先验收 W1/W2。
+
+### T：训练与评估压缩模型适配器（5–9 人日）
+
+- [ ] 在选定可训练基础模型完成一次本地数据预览、分组留出、权重适配、影子评估和回退，记录显存、耗时及费用。
+- [ ] 验证撤回数据后隔离受影响版本，只推理的服务继续执行策略学习。实现排期假设已有可用硬件和模型，采购及训练机器排队另计。
+
+### U1：更新引擎原型、过桥与存稿屏障（5–8 人日）
+
+- [ ] 先以现有旧安装包验证 release 发现限制，确定 stable/beta 两条过桥路线与可用资产命名。
+- [ ] 完成锁定 updater 版本原型；代理、缓存、全量、差分、签名和平台分流不通过时先保留 legacy backend。
+- [ ] 写更新状态机与缓存重验测试，接入单飞检查、下载/安装互斥、重启恢复和渠道选择。
+- [ ] 接入多窗口 prepareForUpdate，验证未保存稿/写入中/满盘时不退出，恢复会话与任务。
+- [ ] 生成并验证平台/渠道元数据；编排构建不发布，所有资产名称、字节数和 hash 对照同次构建。
+- [ ] 在实际旧 stable 和 beta 环境完成过桥验收，再开放新链路；签名条件尚未建立时如实列为发布准入依赖。
+
+交付：已安装用户可按受验证路径升级；此线可独立于 P1–P4 提前发布。
+
+### U2：安装默认值、工具链与包验收（4–6 人日）
+
+- [ ] 对照 [05 默认矩阵](05-installer-defaults-design.md) 把配置、NSIS include 与首次启动职责分开。
+- [ ] 先验证当前 builder 对安装范围/快捷方式的实际行为，再实现新装默认和升级保留，不猜选项语义。
+- [ ] 固定 NSIS 二进制/语言/插件版本与 hash，干净环境重建；验证字体、DPI 和完成页响应。
+- [ ] 用真实安装器检查新装、修复、覆盖升级、取消、卸载重装、中文自定义目录和标准用户。
+- [ ] 审计公开包依赖/原生模块与两份 package 清单；比较体积和时间，保留实际数据。
+
+交付：可靠默认值与可重复安装，和 U1 联合构成过桥发布候选。
+
+### C：渐进角色管理与按章读取（4–7 人日）
+
+- [ ] C1 在人物卡和作品设置中区分待定、明确没有和已有计划，定稿来源、别名和人工裁决复用 P2。
+- [ ] C2 基于 P3 将按时点、分支和视角筛选的角色视图接入写稿、精修、审稿及 Agent 工具。以无 CP、后期揭密及中途登场的角色做固定回放。
+
+### R：联合长篇与发布验收（4–7 人日）
+
+联合验收同时运行[草稿与角色方案](08-draft-versions-and-characters.md)的并发错稿、无 CP 和终局身份提前泄露用例。D1 随 W1/W2 实现。角色侧在 P2/P3 数据契约之上单独排 C。
+
+- [ ] 在新装和真实旧包升级环境各导入 500 万字样本，完成第 2000 章续写、人物改名、旧章改稿、分支和伏笔问答。
+- [ ] 连续 100 轮活动聊天，至少 5 次压缩与模型大/小窗口往返；核验原文与关键任务约束。
+- [ ] 在长章中段植入跨卷矛盾，作者审后再编辑并切换模型，压缩聊天后安装更新。恢复后只能提交经复审的新版本，前章正式回执被记忆系统消费一次。
+- [ ] 写作中下载升级，安装前存稿并重启，核验正文/会话/记忆水位，完成隔离回退恢复演练。
+- [ ] 跑完整门禁、真实平台安装与 CI，记录精确 SHA/资产 hash，按结果决定灰度或保留功能开关。
+
+交付：实际证据文件，格式建议另建本目录 `acceptance/<构建版本>/`；未运行的用例标为未验证，不能勾选完成。
+
+## 5. 排期与依赖
+
+原有阶段合计 62–98 人日（含 D1、角色管理及压缩模型训练）。以下三个专题分别估算，包含各自适配、故障演练和增量联调。**扩展后合计 83–134 人日**，按单人每周 5 个工作日约 17–27 周，加 20% 缓冲约 20–33 周。平台合作审批、获取测试账号、签名及设备等待另计。待原型实测后重估。
+
+### G：酒馆（6–10 人日）
+
+沿用 P1 的会话恢复、C 的角色视图和 W 的修订提案。先交付单人开桌，再验收群戏、私语和分支，最后接入带回书稿的操作。[酒馆验收](09-tavern-roleplay.md)
+
+### N：小说网站连接（8–14 人日）
+
+先交付手动资料兼容和只读订阅，再接批量拉取及冲突比较。投稿依赖 W 的正式稿回执，首批覆盖自有站点与人工稿包交接。商业站点后续专属接口单独估算。[站点验收](10-novel-site-connectors.md)
+
+### I：作品画册（7–12 人日）
+
+中央标签页和选段捕获可与 N 并行；先落地本地图像任务和封面文字层，再验证一个云端适配器。封面交付与 N 共用已采用的资产版本。原有 R 承担基础发布验证，G、N、I 各自进入发布候选前，额外演练一次「酒馆选段 → 草稿采纳 → 定稿 → 画册封面 → 测试站草稿」并核对每个回执。[画册验收](11-illustration-and-cover-studio.md)
+
+```mermaid
+flowchart LR
+  P0[来源与评测基线] --> P1[统一预算与两种压缩]
+  P0 --> P2[小说记忆]
+  P2 --> P3[检索增强]
+  P2 --> C[角色管理与按章读取]
+  P3 --> C
+  C --> R
+  P1 --> P4[经验与策略学习]
+  P2 --> P4
+  P0 --> U1[过桥更新]
+  U1 --> U2[安装器与默认]
+  P3 --> R[联合验收]
+  P4 --> R
+  U2 --> R
+  P0 --> W[工作流与定稿审查]
+  W --> R
+  P4 --> T[压缩模型适配器]
+  T --> R
+  C --> G[酒馆]
+  P1 --> G
+  W --> G
+  W --> N[站点连接]
+  P0 --> I[作品画册]
+  G --> X[扩展功能联调]
+  I --> X
+  N --> X
+```
+
+优先级：先过桥与可靠原文/预算，再长期记忆与检索，最后启用有费用的自学习。阶段可由独立实施单元并行开发，但集成按图中依赖进行；这不是授权本轮自动创建线程、发布包或执行真实升级。
+
+## 6. 迁移、兼容与回退
+
+1. 盘点用户格式而非假定全部 v0.1.7。以 `electron/database.ts` 实际常量核对项目 schema，当前记录为 v23；新独立库各用自己的 schemaVersion，不随意占用项目 v24。
+2. 备份使用一致性快照并写来源 hash/版本/计数清单。主 DB 含 WAL 时用备份 API；不能把 `.db` 单文件拷贝当作完整备份。
+3. 迁移分批、幂等、有完成标记；崩溃恢复从最后已提交游标继续。新增必需列失败隔离模块并停止推进版本；可重建索引失败只记待处理。
+4. 新系统先兼容读与离线导入，再按项目/会话显式激活。激活后旧路径停止写入；不得长期双写两套权威记忆或会话。
+5. 每种迁移覆盖新库、历史库、重复运行、半迁移、损坏候选、未知高版本、只读和满盘。
+6. 旧版不认识新 schema 标记时无法远程阻止旧写入，保留隔离导出/恢复流程。打开文件项目继续遵守已有 F3 隔离与恢复协议，不另造绕过入口。
+7. 回退到匹配程序+数据快照时先保留最新数据副本；项目/会话恢复可以导出到新目录，不覆盖唯一原件。
+
+## 7. 联合质量门禁
+
+代码实施批次按影响运行针对性测试；每个可发布合流点完整执行并检查退出码：
+
+```powershell
+pnpm run typecheck
+pnpm run lint
+pnpm run test
+pnpm run typecheck:core
+pnpm run check:boundaries
+pnpm run test:contracts
+pnpm run build:vite
+```
+
+发布候选还需 `pnpm run build`、公开包审计、安装器/便携包真实运行与资产 hash 核对。Windows 采用 PowerShell 7 和当前构建要求的三个环境变量；不要更改打包版本字段来让测试过关。
+
+CI 的 Electron binary 默认不下载，所有触达 Electron 的测试须 mock Electron 或经受控适配器隔离；原生 SQLite/LanceDB 集成另用实际 ABI 环境执行。mock 测试只能证明业务契约，不能取代原生模块、中文 wasm、真实 embedding、安装与恢复验收。
+
+远端 CI 按实际提交 SHA 与事件检查 Ubuntu、Windows 分片、macOS 分片、静态、存储契约及构建；tag 还检查平台打包。真实 mac 自动更新未验证时保持手动入口，不由 Windows 成功推定跨平台通过。
+
+## 8. 风险与停止条件
+
+| 风险 | 预警信号 | 处理与停止条件 |
+| --- | --- | --- |
+| 错稿或未授权定稿 | 新版本沿用旧报告、同章重复回执、旧任务被授予自动定稿 | 暂停自动定稿，保留候选稿与报告，按操作身份核对真实提交 |
+| 记忆污染 | 推测变正式事实、修改后仍 fresh | 停用自动激活，保留来源与候选，修复版本/冲突规则 |
+| 自学习劣化 | 硬约束丢失或恢复率上升 | 立即回 baseline；候选不再晋级 |
+| 跨模型超限 | 最终序列化输入仍大于预算 | 阻止发送，补适配器计数，不能靠删用户指令“修复” |
+| 检索空间污染 | 同维异模型命中看似正常 | 禁用该代际语义通道，FTS 保底并重建空间 |
+| 迁移失败 | hash/数量不一致或断点重复提交 | 不激活新格式，不递增完成版本，继续旧路径或隔离恢复 |
+| 升级丢状态 | 重启少稿/少聊天/任务重复写入 | 停止分发候选，修复保存屏障与回执；不强推下一轮安装 |
+| 依赖/签名条件不齐 | updater 版本/代理/平台原型不通过 | 保留受控手动完整安装；不宣称差分或签名已交付 |
+| 成本膨胀 | 后台模型调用超过配额 | 取消影子与重试任务，保留本地/词法能力 |
+
+## 9. 本次文档交付自审
+
+- [x] 明确已有三级记忆、自学习 v1、RRF、自定义更新器，避免把已有功能当新增。
+- [x] 覆盖长期/临时记忆、生成/更新/失效、存储、原文与人工数据保留。
+- [x] 覆盖 500 万与 1,200 万字样本、容量/费用估算、质量/性能验收及承诺边界。
+- [x] 三压缩入口共享内核，每轮经验与策略试验两条学习链均有开关、来源、额度和撤回。
+- [x] 模型窗口、输入/输出、reasoning、工具、附件、摘要模型与最终发送均纳入预算。
+- [x] 向量空间而非仅维度隔离；近/远章、时间/分支/知情、证据定位有明确处理。
+- [x] 已安装用户过桥、程序/数据回滚、安装默认与升级保留、平台限制有独立方案。
+- [x] 单章、整书、审查、返修和作者签收均绑定稿件版本，文档列有两种存储模式的提交和恢复用例。
+- [x] 模型微调包含单独的数据选择、留出评估、费用边界、晋级和撤回。
+- [x] 所有实施复选框保持未完成；没有把目标或估算写成实测通过记录。
