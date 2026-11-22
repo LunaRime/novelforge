@@ -114,7 +114,7 @@ beforeEach(() => {
   // 测试卫生：mockInvoke 是模块级 vi.fn —— 不清历史时，后文用 .find() 扫「config:set」的断言
   // 会被**前序用例**的调用满足（假通过）。全局 beforeEach 清一次即可（用例内断言都在动作之后）。
   mockInvoke.mockClear()
-  useAgentStore.setState({ conversations: [], activeConversationId: null })
+  useAgentStore.setState({ conversations: [], activeConversationId: null, manualCompaction: null })
   // 全局思考等级随用例复位（默认档 High）——避免前序用例改档后污染路由断言
   useThinkingStore.setState({ level: 'high' })
   // 项目快照 fixture：createConversation 读取 currentProject 写入 projectPath/projectName
@@ -143,6 +143,126 @@ beforeEach(() => {
     },
   })
   Object.defineProperty(window, 'novelforgeAPI', { value: { invoke: mockInvoke }, configurable: true })
+})
+
+describe('/compact 命令会话', () => {
+  const shortSummary = (['ccr.summarySectionFacts', 'ccr.summarySectionInstructions', 'ccr.summarySectionTasks', 'ccr.summarySectionDecisions'] as const)
+    .map(key => t(key)).join('\n\n')
+
+  const seed = async (turns = 4) => {
+    const messages: AgentConversation['messages'] = [{ id: 'system', role: 'system', content: '规则', createdAt: 0 }]
+    for (let turn = 0; turn < turns; turn++) {
+      messages.push(
+        { id: `u${turn}`, role: 'user', content: '这里是一段等待压缩的用户任务。'.repeat(24), createdAt: turn },
+        { id: `a${turn}`, role: 'assistant', content: '这里是一段已经结束的模型回复。'.repeat(24), createdAt: turn },
+      )
+    }
+    const conv: AgentConversation = { id: crypto.randomUUID(), title: '压缩测试', messages, createdAt: 0, updatedAt: 0, modelId: null }
+    useAgentStore.setState({ conversations: [conv], activeConversationId: conv.id, generating: false })
+    await useAgentStore.getState().persistCurrent(conv.id)
+    const generate = vi.fn(async () => ({ success: true, content: shortSummary }))
+    useLLMStore.setState({ defaultModelId: 'compact-model', generate })
+    return { conv, generate }
+  }
+
+  it('预览不写分卷，确认复用候选，重开后恢复原文且不调用模型', async () => {
+    const { conv, generate } = await seed()
+    await useAgentStore.getState().sendMessage('/compact --preview --focus "人物设定"')
+    expect(useAgentStore.getState().manualCompaction?.stage).toBe('preview')
+    expect(useAgentStore.getState().getActiveConversation()?.messages).toEqual(conv.messages)
+    expect(originals.has(conv.id)).toBe(false)
+    expect(JSON.parse(archiveFiles.get(conv.id)!).compressed).toBeUndefined()
+    await useAgentStore.getState().sendMessage('/compact --focus "人物设定" --preview')
+    expect(generate).toHaveBeenCalledOnce()
+
+    await useAgentStore.getState().applyManualCompaction()
+    const saved = parseArchive(archiveFiles.get(conv.id)!)!
+    expect(saved.compressed?.[0].manualCheckpoint?.id).toBeTruthy()
+    expect(saved.messages.map(m => m.id)).toEqual(['system', 'u2', 'a2', 'u3', 'a3'])
+    expect(generate).toHaveBeenCalledOnce()
+    useAgentStore.setState({ conversations: [saved], manualCompaction: null })
+    await useAgentStore.getState().sendMessage(`/compact --restore ${saved.compressed![0].manualCheckpoint!.id}`)
+    expect(useAgentStore.getState().getActiveConversation()?.messages.map(m => m.id)).toEqual(conv.messages.map(m => m.id))
+    expect(parseArchive(archiveFiles.get(conv.id)!)?.compressed).toEqual([])
+    expect(generate).toHaveBeenCalledOnce()
+  })
+
+  it('无可压回合、无效参数或目标放不下时零模型调用', async () => {
+    const { generate } = await seed(2)
+    await useAgentStore.getState().sendMessage('/compact')
+    expect(useAgentStore.getState().manualCompaction).toMatchObject({ stage: 'notice' })
+    await useAgentStore.getState().sendMessage('/compact --unsupported')
+    expect(useAgentStore.getState().manualCompaction).toMatchObject({ stage: 'error' })
+    expect(generate).not.toHaveBeenCalled()
+    const larger = await seed()
+    await useAgentStore.getState().sendMessage('/compact --target 1')
+    expect(useAgentStore.getState().manualCompaction).toMatchObject({ stage: 'error', message: t('ccr.commandTargetTooSmall') })
+    expect(larger.generate).not.toHaveBeenCalled()
+  })
+
+  it.each(['原文失败', '会话归档失败'])('%s 时保留当前历史', async failure => {
+    const { conv } = await seed()
+    if (failure === '原文失败') originalWriteSucceeds = false
+    else rejectArchiveWrite = snapshot => JSON.parse(snapshot).compressed?.length > 0
+    await useAgentStore.getState().sendMessage('/compact')
+    expect(useAgentStore.getState().manualCompaction).toMatchObject({ stage: 'error' })
+    expect(useAgentStore.getState().getActiveConversation()?.messages).toEqual(conv.messages)
+    expect(JSON.parse(archiveFiles.get(conv.id)!).compressed).toBeUndefined()
+  })
+
+  it('当前生成时排队并防重复，生成结束后只生成一份预览', async () => {
+    const { generate } = await seed()
+    useAgentStore.setState({ generating: true })
+    await useAgentStore.getState().sendMessage('/compact --preview')
+    await useAgentStore.getState().sendMessage('/compact --preview')
+    expect(useAgentStore.getState().manualCompaction?.stage).toBe('queued')
+    expect(generate).not.toHaveBeenCalled()
+    useAgentStore.setState({ generating: false })
+    await vi.waitFor(() => expect(useAgentStore.getState().manualCompaction?.stage).toBe('preview'))
+    expect(generate).toHaveBeenCalledOnce()
+  })
+
+  it('取消生成中的候选后丢弃迟到摘要和分卷写入', async () => {
+    const { conv } = await seed()
+    let finish!: (response: { success: boolean; content: string }) => void
+    const generate = vi.fn(() => new Promise<{ success: boolean; content: string }>(resolve => { finish = resolve }))
+    useLLMStore.setState({ generate })
+    const running = useAgentStore.getState().sendMessage('/compact')
+    await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce())
+    useAgentStore.getState().cancelManualCompaction()
+    finish({ success: true, content: shortSummary })
+    await running
+    expect(useAgentStore.getState().manualCompaction).toBeNull()
+    expect(useAgentStore.getState().getActiveConversation()?.messages).toEqual(conv.messages)
+    expect(originals.has(conv.id)).toBe(false)
+  })
+
+  it('候选缺少必需分节时可以预览，应用保持原历史', async () => {
+    const { conv } = await seed()
+    const generate = vi.fn(async () => ({ success: true, content: '缺少分节的模型摘要' }))
+    useLLMStore.setState({ generate })
+    await useAgentStore.getState().sendMessage('/compact --preview')
+    expect(useAgentStore.getState().manualCompaction).toMatchObject({
+      stage: 'preview', details: { blockingError: t('ccr.commandInvalidSummary') },
+    })
+    await useAgentStore.getState().applyManualCompaction()
+    expect(useAgentStore.getState().getActiveConversation()?.messages).toEqual(conv.messages)
+    expect(originals.has(conv.id)).toBe(false)
+  })
+
+  it('分卷内容损坏时拒绝恢复并保留已保存的检查点', async () => {
+    const { conv, generate } = await seed()
+    await useAgentStore.getState().sendMessage('/compact')
+    const saved = useAgentStore.getState().getActiveConversation()!
+    const batch = saved.compressed![0]
+    const archive = JSON.parse(originals.get(conv.id)!)
+    archive.batches[String(batch.batch)][0].content = '已经损坏的原文'
+    originals.set(conv.id, JSON.stringify(archive))
+    await useAgentStore.getState().sendMessage(`/compact --restore ${batch.manualCheckpoint!.id}`)
+    expect(useAgentStore.getState().manualCompaction).toMatchObject({ stage: 'error', message: t('ccr.regenerateNoOriginal') })
+    expect(useAgentStore.getState().getActiveConversation()).toBe(saved)
+    expect(generate).toHaveBeenCalledOnce()
+  })
 })
 
 describe('agent-store 持久化', () => {
@@ -1398,6 +1518,22 @@ describe('压缩保留偏好（§7.1-C2）', () => {
     expect(await readBatchOriginal(conv.id, 1)).toBeNull()
     expect(await readBatchOriginal(conv.id, 2)).toBeNull()
     expect(await readBatchOriginal(conv.id, 3)).not.toBeNull()   // 保留集不受影响
+  })
+
+  it('自动清理保留手动检查点和恢复它所需的后续分卷', async () => {
+    const conv = await seed(6, 40, 2)
+    useAgentStore.setState(state => ({
+      conversations: state.conversations.map(c => c.id === conv.id ? {
+        ...c, compressed: c.compressed?.map(batch => batch.batch === 2 ? {
+          ...batch, manualCheckpoint: { id: 'manual', nextMessageId: c.messages[0].id, originalHash: 'hash' },
+        } : batch),
+      } : c),
+    }))
+    configResponse = { compaction: { historyMaxTokens: 1000, keepBatches: 1 } }
+    await useAgentStore.getState().sendMessage('新消息')
+    const after = useAgentStore.getState().conversations.find(c => c.id === conv.id)!
+    expect(after.compressed?.map(batch => batch.batch)).toEqual([2, 3])
+    expect(await readBatchOriginal(conv.id, 2)).not.toBeNull()
   })
 
   it('精简后的归档写失败时保留旧批次引用与分卷', async () => {

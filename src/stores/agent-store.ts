@@ -22,7 +22,7 @@ import type { RuntimeEvent } from '../core'
 import { estimateTokens, truncateToTokenBudget, initTokenEngine } from '../services/agent/token-budget'
 import { retrieveContextForQuery, DEFAULT_RAG_CONFIG, getRAGSummary } from '../services/agent/rag-context-provider'
 import { calculateCost } from '../services/llm/prompt-cache'
-import { serializeArchive, parseArchive, selectCompressionBatch, extractSideEffectReceipts, computeConversationDependencyHash, captureCompactionSource, type CompressedBatch } from '../services/agent/archive-codec'
+import { serializeArchive, parseArchive, selectCompressionBatch, prependCompactionReceipts, computeConversationDependencyHash, captureCompactionSource, type CompressedBatch } from '../services/agent/archive-codec'
 import { writeBatchOriginal, readBatchOriginal, deleteBatchOriginal, deleteBatchOriginals, deleteAllOriginals, copyAllOriginals } from '../services/agent/compaction-originals'
 import { computePrefixFingerprint } from '../services/agent/prefix-accounting'
 import {
@@ -47,6 +47,10 @@ import { formatSubAgentResult, formatSubAgentTranscript, runSubAgent } from '../
 import { buildSubAgentPrompt } from '../services/agent/subagent/prompt'
 import { stripDsmlMarkup } from '../services/agent/dsml-tool-calls'
 import type { LLMGenerateFn } from '../services/agent/agent-engine'
+import { isCompactCommand } from '../services/agent/compact-command'
+import type { ManualCompactionView } from '../services/agent/manual-compaction'
+import { createManualCompactionSession } from '../services/agent/manual-compaction-session'
+import { toast } from '../components/ui/Toast'
 
 // ===== 类型定义 =====
 
@@ -96,6 +100,12 @@ interface AgentState {
    * 否则用户只会看到「压缩怎么这么频繁」而无从解释。启动后由 initializeTools 写入。
    */
   tokenEngineDegraded: boolean
+  /** 手动压缩进度和候选仅用于当前会话面板。 */
+  manualCompaction: ManualCompactionView | null
+  requestManualCompaction: (args: string) => Promise<void>
+  applyManualCompaction: () => Promise<void>
+  cancelManualCompaction: () => void
+  runQueuedCompaction: () => Promise<void>
 
   // ===== 计算属性（Getters） =====
   /** 获取当前活跃会话 */
@@ -199,6 +209,14 @@ interface AgentState {
 
 /** 生成唯一 ID */
 const genId = () => crypto.randomUUID()
+
+function resolveChatModelId(
+  conversation: AgentConversation, mode = thinkingLevelSpec(useThinkingStore.getState().level).agentMode,
+): string | undefined {
+  const llm = useLLMStore.getState()
+  return conversation.modelId ?? (llm.modelRoutes?.strategy === 'dynamic'
+    ? llm.getModelForTier(agentModeToTier(mode)) : llm.defaultModelId) ?? undefined
+}
 
 /**
  * 子 agent 的生成函数（C 档第二轮）：走与父相同的流式通道，但**不写前缀记账** ——
@@ -421,6 +439,45 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
   toolsInitialized: false,
   sendObservations: {},
   tokenEngineDegraded: false,
+  manualCompaction: null,
+
+  ...createManualCompactionSession({
+    get,
+    setView: manualCompaction => set({ manualCompaction }),
+    modelFor: resolveChatModelId,
+    characterNames: () => useCharacterStore.getState().characters.map(character => character.name),
+    report: (kind, message) => {
+      if (kind !== 'info') renderLog(kind === 'error' ? 'error' : 'info', 'Save:AgentCompaction', message)
+      toast[kind](message)
+    },
+    save: async (source, patch, isCurrent) => {
+      const matches = captureCompactionSource(source)
+      const find = () => get().conversations.find(conversation => conversation.id === source.id)
+      return mutateArchive(source.id, async () => {
+        const live = find()
+        if (!live || !isCurrent()) return { success: false }
+        const updatedAt = Date.now()
+        const result = await ipc.invoke('fs:agent-archive-write', source.id, serializeArchive({ ...live, ...patch, updatedAt }))
+        if (!result?.success) return { success: false }
+        const latest = find()
+        // 保存回执期间若有编辑，则保留最新会话并重写其快照。删除操作已在同一队列排队。
+        if (!matches(latest)) {
+          if (latest) await ipc.invoke('fs:agent-archive-write', source.id, serializeArchive(latest))
+          return { success: false }
+        }
+        set(state => {
+          const sendObservations = { ...state.sendObservations }
+          delete sendObservations[source.id]
+          return {
+            sendObservations,
+            conversations: state.conversations.map(conversation => conversation.id === source.id
+              ? { ...conversation, ...patch, updatedAt } : conversation),
+          }
+        })
+        return { success: true }
+      })
+    },
+  }),
 
   getActiveConversation: () => {
     const { conversations, activeConversationId } = get()
@@ -540,13 +597,17 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
   },
 
   sendMessage: async (content) => {
-    if (!content.trim() || get().generating) return
+    const trimmedContent = content.trim()
+    if (!trimmedContent) return
+    if (isCompactCommand(trimmedContent)) return get().requestManualCompaction(trimmedContent.slice('/compact'.length))
+    const state = get()
+    if (state.generating || (state.manualCompaction?.stage === 'saving'
+      && state.manualCompaction.conversationId === state.activeConversationId)) return
 
     // 确保 Tool 已初始化
     get().initializeTools()
 
     // ===== P0-4: / 命令拦截 =====
-    const trimmedContent = content.trim()
     let writingPrompt: string | undefined
     if (trimmedContent.startsWith('/')) {
       const { command, args } = parseSlashCommand(trimmedContent)
@@ -736,12 +797,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       // A 档动态策略：strategy='dynamic' 时按全局思考等级（用户可见的投入旋钮）决定路由层；
       // 静态（默认）保持现状 —— 直接取默认模型、不走路由（Agent 主对话此前完全绕过路由器）
       const agentMode = thinkingLevelSpec(useThinkingStore.getState().level).agentMode
-      const routeStrategy = llmStore.modelRoutes?.strategy ?? 'static'
-      const modelId = currentConv.modelId
-        ?? (routeStrategy === 'dynamic'
-          ? llmStore.getModelForTier(agentModeToTier(agentMode))
-          : llmStore.defaultModelId)
-        ?? undefined
+      const modelId = resolveChatModelId(currentConv, agentMode)
 
       if (!modelId) {
         updateAssistantMsg(m => ({
@@ -909,10 +965,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
 
             // ===== B5 副作用回执：**头插**进摘要（评审 I6）=====
             // 尾部会被 M1 注入的 300-token 保头截断整段吃掉 → 防重放内容到不了模型
-            const receipts = extractSideEffectReceipts(batch)
-            const summaryWithReceipts = receipts.length > 0
-              ? `${t('ccr.receiptsHeader')}\n${receipts.map(r => `- ${r.tool} → ${r.target} (${r.outcome})`).join('\n')}\n\n${summary}`
-              : summary
+            const summaryWithReceipts = prependCompactionReceipts(batch, summary)
 
             // ===== P1-2：零成本保真检查（实体保留率）——只告警不拦截 =====
             // 摘要丢关键实体（写入目标 / 角色名 / 章节号）时留痕 + 批次卡标注；
@@ -970,7 +1023,10 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
                 fidelity: { extracted: fidelity.extracted, retained: fidelity.retained, ratio: fidelity.ratio },
               }
               const batches = [...(currentConv.compressed ?? []), newBatch]
-              const pruneCount = prefs.keepBatches > 0 ? Math.max(0, batches.length - prefs.keepBatches) : 0
+              const firstManualCheckpoint = batches.findIndex(item => item.manualCheckpoint !== undefined)
+              const countOverLimit = prefs.keepBatches > 0 ? Math.max(0, batches.length - prefs.keepBatches) : 0
+              // 恢复手动检查点需要其后的原文，自动清理止于最早的手动检查点。
+              const pruneCount = firstManualCheckpoint < 0 ? countOverLimit : Math.min(firstManualCheckpoint, countOverLimit)
               const retainedBatches = batches.slice(pruneCount)
               set(state => ({
                 conversations: state.conversations.map(c =>
@@ -1883,10 +1939,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     }
     if (!isSourceCurrent()) return reportSourceChanged()
     // 回执与压缩主路径同口径（头插，防重放）
-    const receipts = extractSideEffectReceipts(originals)
-    const summaryWithReceipts = receipts.length > 0
-      ? `${t('ccr.receiptsHeader')}\n${receipts.map(r => `- ${r.tool} → ${r.target} (${r.outcome})`).join('\n')}\n\n${summary}`
-      : summary
+    const summaryWithReceipts = prependCompactionReceipts(originals, summary)
 
     set(state => ({
       conversations: state.conversations.map(c => {
@@ -2069,11 +2122,11 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     // 始终按产生变更的会话 ID 保存，切换标签后仍能写回原会话的流式结果。
     const targetId = convId ?? get().activeConversationId
     if (!targetId) return false
-    const doWrite = (cid: string) => {
+    const doWrite = (cid: string) => mutateArchive(cid, () => {
+      // 排队期间可能已提交压缩，写盘时再取快照以免延迟归档覆盖新视图。
       const conv = get().conversations.find(c => c.id === cid)
-      if (!conv) return Promise.resolve(false)
-      return mutateArchive(cid, () => ipc.invoke('fs:agent-archive-write', cid, serializeArchive(conv)))
-    }
+      return conv ? ipc.invoke('fs:agent-archive-write', cid, serializeArchive(conv)) : Promise.resolve({ success: false })
+    })
     if (persistTimer) {
       clearTimeout(persistTimer)
     }
@@ -2085,3 +2138,11 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     return write
   },
 }))
+
+useAgentStore.subscribe((state, previous) => {
+  if (state.activeConversationId !== previous.activeConversationId && state.manualCompaction) state.cancelManualCompaction()
+  if (!state.generating && previous.generating && state.manualCompaction?.stage === 'queued') {
+    // 等当前回合的收尾同步完成，再读取新的闭合历史。
+    queueMicrotask(() => void useAgentStore.getState().runQueuedCompaction())
+  }
+})

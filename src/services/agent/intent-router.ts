@@ -86,6 +86,10 @@ function getBuiltinCommands(): SlashCommand[] {
       description: t('cmd.projectStatusDesc'),
       source: 'builtin_command',
     },
+    {
+      name: 'compact', displayName: t('ccr.commandName'), description: t('ccr.commandHelp'),
+      source: 'builtin_command', takesArgs: true,
+    },
     ...Object.entries(writingSlashCommands).map(([name, entry]): SlashCommand => ({
       name, displayName: t(entry.label), description: t(entry.description), source: 'builtin_command', takesArgs: true,
     })),
