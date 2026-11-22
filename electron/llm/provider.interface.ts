@@ -1,4 +1,4 @@
-import { ModelProfile, LLMModelCandidate } from '../../src/shared/ipc-channels'
+import type { ModelProfile, LLMModelCandidate, LLMFailureCode } from '../../src/shared/ipc-channels'
 
 /**
  * **已解析密钥**的模型条目（v3 §3.2）—— provider 侧的入参类型。
@@ -15,6 +15,8 @@ export type ResolvedModelProfile = ModelProfile & { apiKey: string }
 export interface LLMGenerateOptions {
   temperature: number
   maxTokens: number
+  /** 生成请求使用模型默认输出时，允许将它收紧到当前输入能剩下的窗口。 */
+  allowOutputReduction?: boolean
   responseFormat?: { type: string }
   thinking?: boolean
   /** Prompt 缓存键（相同键的请求共享静态前缀缓存，节省 50% 输入费用） */
@@ -34,7 +36,7 @@ export interface LLMStreamOptions extends LLMGenerateOptions {
   signal: AbortSignal
   onChunk: (chunk: string) => void
   onDone: (fullText: string, usage?: LLMUsage) => void
-  onError: (error: string) => void
+  onError: (error: string, code?: LLMFailureCode) => void
   /** 实时 Token 用量回调（流式传输中可用时触发） */
   onTokenUsage?: (usage: LLMUsage) => void
 }
@@ -44,6 +46,7 @@ export interface LLMResponse {
   content: string
   usage?: LLMUsage
   error?: string
+  code?: LLMFailureCode
 }
 
 export interface ILLMProvider {
@@ -75,7 +78,6 @@ export interface ILLMProvider {
 
 /**
  * 错误契约（2026-09-28 加协议前码化，源自 deepseek-harness 的教训）：
- * **失败一律抛带 `status` 的 `HttpError`**（或等价携带 HTTP 状态的对象），调用方与
- * retry-handler 只按 status/code 判定，**绝不解析 message 文本** —— 否则每加一个协议
- * 就要重写一份文本正则。新写 provider 时对照本契约。
+ * HTTP 可重试错误携带 `status`，网络异常沿用重试器的既有判定。
+ * 本地预算拒绝经 `code` 传到调用方，按当前请求内容决定是否重新规划。
  */

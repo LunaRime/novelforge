@@ -36,7 +36,10 @@ const h = vi.hoisted(() => {
         seen.generate = model
         return { success: true, content: 'ok', error: undefined }
       }),
-      generateStream: vi.fn((model: { apiKey?: string }, _messages: unknown, opts: { onDone: (t: string) => void }) => {
+      generateStream: vi.fn((model: { apiKey?: string }, _messages: unknown, opts: {
+        onDone: (text: string) => void
+        onError: (error: string, code?: 'context_budget_exceeded') => void
+      }) => {
         seen.generate = model
         opts.onDone('ok')
         return Promise.resolve()
@@ -50,7 +53,7 @@ const h = vi.hoisted(() => {
 })
 
 vi.mock('electron', () => ({
-  BrowserWindow: { fromWebContents: () => null },
+  BrowserWindow: { fromWebContents: (sender: unknown) => ({ webContents: sender }) },
   ipcMain: {
     handle: (channel: string, fn: (event: unknown, ...args: unknown[]) => unknown) => {
       h.handlers.set(channel, fn)
@@ -179,6 +182,22 @@ describe('llm:generate（生成路径收口点 getModelConfig）', () => {
     await call('llm:generate-stream', 'req-1', { modelId: MODEL_ID, messages: MESSAGES })
     // 流式是「返回后流仍在跑」的形态：等 provider 真正被调用（onDone 已同步发出，一两个 tick 内）
     await vi.waitFor(() => { expect(h.seen.generate?.apiKey).toBe('sk-from-store') })
+  })
+
+  it('仅默认输出可按窗口收紧，流式拒绝保留厂商预算错误码', async () => {
+    writeJsonFile(MODELS_CONFIG_PATH, [modelFixture()])
+    await call('llm:generate', { modelId: MODEL_ID, messages: MESSAGES })
+    expect(h.provider.generate).toHaveBeenLastCalledWith(expect.anything(), MESSAGES,
+      expect.objectContaining({ maxTokens: 128, allowOutputReduction: true }))
+    h.provider.generateStream.mockImplementationOnce(async (_model, _messages, opts) => {
+      opts.onError('预算超限', 'context_budget_exceeded')
+    })
+    await call('llm:generate-stream', 'req-budget', { modelId: MODEL_ID, messages: MESSAGES, maxTokens: 64 })
+    await vi.waitFor(() => expect(fakeEvent.sender.send).toHaveBeenCalledWith('llm:stream-error', {
+      requestId: 'req-budget', error: '预算超限', code: 'context_budget_exceeded',
+    }))
+    expect(h.provider.generateStream).toHaveBeenLastCalledWith(expect.anything(), MESSAGES,
+      expect.objectContaining({ maxTokens: 64, allowOutputReduction: false }))
   })
 })
 

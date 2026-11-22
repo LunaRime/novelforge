@@ -675,7 +675,7 @@ export interface LLMChannels {
 export interface LLMStreamEvents {
   'llm:stream-chunk': { requestId: string; chunk: string }
   'llm:stream-done': { requestId: string; fullText: string; usage?: TokenUsage }
-  'llm:stream-error': { requestId: string; error: string }
+  'llm:stream-error': { requestId: string; error: string; code?: LLMFailureCode }
 }
 
 // ===== 公共数据类型 =====
@@ -727,11 +727,14 @@ export interface LLMRequest {
   priority?: number
 }
 
+export type LLMFailureCode = 'context_budget_exceeded'
+
 export interface LLMResponse {
   success: boolean
   content: string
   usage?: TokenUsage
   error?: string
+  code?: LLMFailureCode
 }
 
 export interface TokenUsage {

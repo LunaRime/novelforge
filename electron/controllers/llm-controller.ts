@@ -2,7 +2,7 @@ import { BrowserWindow } from 'electron'
 import { t } from '../../src/shared/locale'
 import { readJsonFile, writeJsonFile, MODELS_CONFIG_PATH, GLOBAL_CONFIG_PATH, DEFAULT_GLOBAL_CONFIG, readProvidersFile, writeProvidersFile } from '../utils/config-utils'
 import type { ProvidersFileState } from '../utils/config-utils'
-import { ModelProfile, GlobalConfig, ProviderAccount, ProviderModelQuery } from '../../src/shared/ipc-channels'
+import type { ModelProfile, GlobalConfig, ProviderAccount, ProviderModelQuery, LLMRequest } from '../../src/shared/ipc-channels'
 import { MAX_TOKENS_CAP, clampMaxTokens } from '../../src/shared/llm-constants'
 import { syncAccountModels, isModelOfAccount, type ModelOverrides } from '../../src/shared/provider-accounts'
 import { apiKeyFailure, deriveCredentialRef } from '../../src/shared/credential-rules'
@@ -255,7 +255,7 @@ export function registerLLMController() {
   // 不能只依赖 applyProxyConfig 那几处「LLM 操作前」的调用点
   applyProxyConfig()
 
-  guardedHandle('llm:generate', async (_event, request: { modelId: string; messages: Array<{ role: string; content: string }>; temperature?: number; maxTokens?: number; responseFormat?: { type: string }; thinking?: boolean; priority?: number }) => {
+  guardedHandle('llm:generate', async (_event, request: LLMRequest) => {
     return llmConcurrencyController.execute(
       async () => {
         applyProxyConfig()
@@ -266,6 +266,7 @@ export function registerLLMController() {
         return await provider.generate(model, request.messages, {
           temperature: request.temperature ?? DEFAULT_REQUEST_TEMPERATURE,
           maxTokens: resolveMaxTokens(request.maxTokens, model),
+          allowOutputReduction: request.maxTokens === undefined,
           responseFormat: request.responseFormat,
           thinking: request.thinking,
         })
@@ -281,7 +282,7 @@ export function registerLLMController() {
     }))
   })
 
-  guardedHandle('llm:generate-stream', async (event, requestId: string, request: { modelId: string; messages: Array<{ role: string; content: string }>; temperature?: number; maxTokens?: number; responseFormat?: { type: string }; thinking?: boolean; priority?: number }) => {
+  guardedHandle('llm:generate-stream', async (event, requestId: string, request: LLMRequest) => {
     applyProxyConfig()
     const model = getModelConfig(request.modelId)
     if (!model) return { requestId, started: false }
@@ -310,6 +311,7 @@ export function registerLLMController() {
           provider.generateStream(model, request.messages, {
             temperature: request.temperature ?? DEFAULT_REQUEST_TEMPERATURE,
             maxTokens: resolveMaxTokens(request.maxTokens, model),
+            allowOutputReduction: request.maxTokens === undefined,
             responseFormat: request.responseFormat,
             thinking: request.thinking,
             signal: abortController.signal,
@@ -324,8 +326,8 @@ export function registerLLMController() {
               activeStreams.delete(requestId)
               resolve()
             },
-            onError: (error: string) => {
-              win?.webContents.send('llm:stream-error', { requestId, error })
+            onError: (error, code) => {
+              win?.webContents.send('llm:stream-error', { requestId, error, ...(code ? { code } : {}) })
               activeStreams.delete(requestId)
               reject(new Error(error))
             },

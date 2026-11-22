@@ -7,6 +7,11 @@ import { safeErrorMessage } from '../utils/error-utils'
 import { t } from '../../src/shared/locale'
 import { proxyFetch } from '../net/proxy-fetch'
 import { fetchWithTimeout } from '../net/fetch-with-timeout'
+import { geminiTextInput } from '../../src/shared/llm-text-input'
+import { LLMRequestBudgetError } from '../../src/shared/llm-request-budget'
+import { serializeBudgetedTextRequest } from './request-budget'
+
+export { toGeminiContents } from '../../src/shared/llm-text-input'
 
 /** 带 HTTP 状态码的错误对象，用于重试判断 */
 class HttpError extends Error {
@@ -18,71 +23,33 @@ class HttpError extends Error {
   }
 }
 
-/**
- * 将 NovelForge messages 转换为 Gemini 的 contents + systemInstruction。
- * 导出为纯函数便于单元测试（Gemini 只接受单一 systemInstruction）。
- */
-export function toGeminiContents(messages: Array<{ role: string; content: string }>): {
-  contents: Array<{ role: string; parts: Array<{ text: string }> }>
-  systemInstruction?: string
-} {
-  const systemParts: string[] = []
-  const contents: Array<{ role: string; parts: Array<{ text: string }> }> = []
-
-  for (const msg of messages) {
-    if (msg.role === 'system') {
-      // structureForCache 会产生多条 system（systemRole + staticContext 前缀缓存结构）
-      // Gemini API 只接受单一 systemInstruction —— 必须全部合并，
-      // 否则后写覆盖先写会导致 systemRole 丢失（模型无角色约束 → 输出质量下降）
-      systemParts.push(msg.content)
-      continue
-    }
-    contents.push({
-      role: msg.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: msg.content }],
-    })
-  }
-  return {
-    contents,
-    systemInstruction: systemParts.length > 0 ? systemParts.join('\n\n') : undefined,
-  }
+function serializeGeminiRequest(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMGenerateOptions) {
+  return serializeBudgetedTextRequest(model, opts, geminiTextInput(messages), maxTokens => ({
+    generationConfig: {
+      // 思考模式沿用厂商参数映射，在该模式下省略温度。
+      ...(opts.thinking ? { thinkingConfig: { includeThoughts: true } } : { temperature: opts.temperature }),
+      maxOutputTokens: maxTokens,
+      ...(opts.responseFormat?.type === 'json_object' ? { responseMimeType: 'application/json' } : {}),
+    },
+  }))
 }
 
 export class GeminiProvider implements ILLMProvider {
 
   async generate(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMGenerateOptions): Promise<LLMResponse> {
+    let body: string | undefined
     return withRetry(async () => {
       const baseUrl = model.baseUrl.replace(/\/$/, '')
       const url = `${baseUrl}/v1beta/models/${model.modelName}:generateContent`
 
-      const { contents, systemInstruction } = toGeminiContents(messages)
-
-      const body: Record<string, unknown> = {
-        contents,
-        generationConfig: {
-          // 思考模式：Gemini 对应 thinkingConfig（此前未映射，思考开关对 Gemini 静默无效）；
-          // 思考时省略 temperature（Gemini 思考模式下 temperature 不生效，与 OpenAI 行为对齐）
-          ...(opts.thinking
-            ? { thinkingConfig: { includeThoughts: true } }
-            : { temperature: opts.temperature }),
-          maxOutputTokens: opts.maxTokens ?? model.maxTokens,
-          // JSON 约束（与 OpenAI response_format 对应）：强制结构化输出，降低幻觉/解析失败
-          ...(opts.responseFormat?.type === 'json_object'
-            ? { responseMimeType: 'application/json' }
-            : {}),
-        },
-      }
-      if (systemInstruction) {
-        body.systemInstruction = { parts: [{ text: systemInstruction }] }
-      }
-
+      body ??= serializeGeminiRequest(model, messages, opts)
       const res = await proxyFetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-goog-api-key': model.apiKey,
         },
-        body: JSON.stringify(body),
+        body,
       })
 
       if (!res.ok) {
@@ -111,6 +78,7 @@ export class GeminiProvider implements ILLMProvider {
       if (!text.trim()) return { success: false, content: '', error: t('error.llmEmptyResponse') }
       return { success: true, content: text, usage }
     }).catch((error) => {
+      if (error instanceof LLMRequestBudgetError) return { success: false, content: '', error: error.message, code: error.code }
       if (error instanceof HttpError) {
         let errorMsg = error.message
         if (error.status === 429) {
@@ -127,37 +95,19 @@ export class GeminiProvider implements ILLMProvider {
   }
 
   async generateStream(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMStreamOptions): Promise<void> {
+    let body: string | undefined
     await withStreamRetry(async () => {
       const baseUrl = model.baseUrl.replace(/\/$/, '')
       const url = `${baseUrl}/v1beta/models/${model.modelName}:streamGenerateContent?alt=sse`
 
-      const { contents, systemInstruction } = toGeminiContents(messages)
-
-      const body: Record<string, unknown> = {
-        contents,
-        generationConfig: {
-          // 思考模式 → thinkingConfig（与 generate 对齐）
-          ...(opts.thinking
-            ? { thinkingConfig: { includeThoughts: true } }
-            : { temperature: opts.temperature }),
-          maxOutputTokens: opts.maxTokens ?? model.maxTokens,
-          // JSON 约束（与 OpenAI response_format 对应）：强制结构化输出，降低幻觉/解析失败
-          ...(opts.responseFormat?.type === 'json_object'
-            ? { responseMimeType: 'application/json' }
-            : {}),
-        },
-      }
-      if (systemInstruction) {
-        body.systemInstruction = { parts: [{ text: systemInstruction }] }
-      }
-
+      body ??= serializeGeminiRequest(model, messages, opts)
       const res = await proxyFetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-goog-api-key': model.apiKey,
         },
-        body: JSON.stringify(body),
+        body,
         signal: opts.signal,
       })
 
@@ -238,7 +188,9 @@ export class GeminiProvider implements ILLMProvider {
       opts.onDone(fullText, usage)
     }).catch((error) => {
       // withStreamRetry 重试耗尽后的最终错误处理
-      if ((error as Error).name === 'AbortError') {
+      if (error instanceof LLMRequestBudgetError) {
+        opts.onError(error.message, error.code)
+      } else if ((error as Error).name === 'AbortError') {
         opts.onError(t('error.generationCancelled'))
       } else if (error instanceof HttpError) {
         let errorMsg = error.message

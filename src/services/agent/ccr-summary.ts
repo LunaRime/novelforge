@@ -1,9 +1,11 @@
-import { createModelCapabilitySnapshot, planRequestBudget, RuntimeScopeChanged } from '../../core'
+import { planRequestBudget, RuntimeScopeChanged } from '../../core'
 import { getAgentRuntimePorts, type AgentRuntimePorts } from './runtime-ports'
 import type { AgentMessage } from '../../shared/agent-conversation'
 import type { ModelProfile } from '../../shared/ipc-channels'
 import { t } from '../../shared/locale'
 import { MAX_TOKENS_CAP } from '../../shared/llm-constants'
+import { snapshotModelRequestLimits } from '../../shared/llm-request-budget'
+import { providerTextInput } from '../../shared/llm-text-input'
 import { ipc } from '../ipc-client'
 import { calculateCost } from '../llm/prompt-cache'
 import { parseSharedFacts, upsertSharedFacts } from '../memory/shared-memory'
@@ -93,11 +95,7 @@ export async function generateConversationSummary(opts: {
   const { models } = getAgentRuntimePorts()
   const mid = models.forPurpose('summarize') ?? opts.modelId
   const model = models.snapshot().models.find(m => m.id === mid)
-  const capability = createModelCapabilitySnapshot({
-    contextWindow: model?.contextWindowSource === 'fallback' ? undefined : model?.contextWindow,
-    maxInputTokens: model?.maxInputTokens,
-    maxOutputTokens: model?.maxTokens,
-  })
+  const capability = snapshotModelRequestLimits(model)
   const budgetOptions = {
     counting: 'estimated' as const,
     outputTokens: Math.min(opts.maxTokens ?? SUMMARY_DEFAULT_MAX_TOKENS, MAX_TOKENS_CAP),
@@ -117,9 +115,9 @@ export async function generateConversationSummary(opts: {
     if (opts.isSourceCurrent?.() === false) throw new RuntimeScopeChanged()
     if (calls === MAX_SUMMARY_CALLS) throw new Error(t('ccr.requestCallLimit'))
     // 先为固定指令、旧摘要、学习提示及消息封套留足空间，剩余额度才可装入原文。
-    // 暂按 JSON 封套的 UTF-8 字节估算；厂商适配器仍需在最终序列化后精确复核。
+    // 用厂商适配器相同的文本封套估算 UTF-8 字节，主进程在实际发送前复核。
     const base = buildCcrSummaryPrompt(rolling, '', opts.hints, outputTokens)
-    const requiredInputTokens = textEncoder.encode(JSON.stringify({ messages: summaryMessages(base) })).byteLength
+    const requiredInputTokens = textEncoder.encode(JSON.stringify(providerTextInput(model?.protocol, summaryMessages(base)))).byteLength
     const { fits, remainingInputTokens } = planRequestBudget(capability, { ...budgetOptions, requiredInputTokens })
     const end = findChunkEnd(batchText, offset, remainingInputTokens)
     if (!fits || (end === offset && offset < batchText.length)) throw new Error(t('ccr.requestTooLarge'))

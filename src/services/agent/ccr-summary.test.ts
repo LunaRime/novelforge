@@ -11,7 +11,7 @@ const { mockLlmState, mockIpcInvoke } = vi.hoisted(() => ({
   mockLlmState: {
     generate: vi.fn(),
     getModelForPurpose: vi.fn(),
-    models: [] as Array<Pick<ModelProfile, 'id' | 'contextWindow' | 'maxTokens' | 'maxInputTokens'>>,
+    models: [] as Array<Pick<ModelProfile, 'id' | 'contextWindow' | 'maxTokens' | 'maxInputTokens'> & Partial<Pick<ModelProfile, 'protocol'>>>,
   },
   mockIpcInvoke: vi.fn(),
 }))
@@ -145,6 +145,19 @@ describe('generateConversationSummary', () => {
     await expect(generateConversationSummary({ oldSummary: '', batch: batchMsg, modelId: 'agent-model' }))
       .rejects.toThrow(t('ccr.requestTooLarge'))
     expect(mockLlmState.generate).not.toHaveBeenCalled()
+  })
+
+  it('Gemini 分块计入实际 contents 封套的开销', async () => {
+    mockLlmState.models.push({ id: 'agent-model', protocol: 'gemini', contextWindow: 8192, maxInputTokens: 2400, maxTokens: 200 })
+    mockLlmState.generate.mockResolvedValue({ success: true, content: '滚动摘要' })
+    await generateConversationSummary({
+      oldSummary: '', batch: [{ ...batchMsg[0], content: '批'.repeat(1600) }], modelId: 'agent-model',
+    })
+    expect(mockLlmState.generate.mock.calls.length).toBeGreaterThan(1)
+    for (const [messages] of mockLlmState.generate.mock.calls) {
+      const payload = { contents: [{ role: 'user', parts: [{ text: messages[0].content }] }] }
+      expect(Buffer.byteLength(JSON.stringify(payload))).toBeLessThanOrEqual(2400)
+    }
   })
 
   it('来源失效后停止后续调用和事实写入', async () => {

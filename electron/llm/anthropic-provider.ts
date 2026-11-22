@@ -6,6 +6,9 @@ import { safeErrorMessage } from '../utils/error-utils'
 import { t } from '../../src/shared/locale'
 import { proxyFetch } from '../net/proxy-fetch'
 import { fetchWithTimeout } from '../net/fetch-with-timeout'
+import { anthropicTextInput } from '../../src/shared/llm-text-input'
+import { LLMRequestBudgetError } from '../../src/shared/llm-request-budget'
+import { serializeBudgetedTextRequest } from './request-budget'
 
 /**
  * Anthropic 原生 Messages API 协议（2026-09-28，照 deepseek-harness 的"小 translator + 显式责任"模式）。
@@ -16,9 +19,8 @@ import { fetchWithTimeout } from '../net/fetch-with-timeout'
  * - SSE 事件帧（message_start / content_block_delta / message_delta / message_stop），usage 分两处
  *
  * 流式契约（dsh 教训）：**usage 先于 finish 交付、finish 后不再产出**。
- * 错误契约：失败一律抛带 `status` 的 `HttpError`（见 provider.interface.ts 尾注），重试只看 status。
- * 本仓无 tool-calling，不做 tool 块映射；`response_format` 在 Anthropic 无等价参数，不发送
- * （依赖调用方的提示词约束与 JSON 提取兜底——与兼容层现状持平，非回归）。
+ * HTTP 状态与网络异常交给重试器。发送前的本地预算错误携带独立错误码。
+ * 此适配器采用文本工具协议。结构化输出沿用提示词约束和 JSON 提取。
  */
 
 /** 带 HTTP 状态码的错误对象（与 openai-provider 同款局部类；调用方按鸭子类型的 status 判定） */
@@ -53,17 +55,13 @@ export function toAnthropicRequest(
   opts?: Pick<LLMGenerateOptions, 'temperature' | 'maxTokens'>,
   stream = false,
 ): { url: string; headers: Record<string, string>; body: AnthropicBody } {
-  const systemParts = messages.filter((m) => m.role === 'system').map((m) => m.content)
   const body: AnthropicBody = {
+    ...anthropicTextInput(messages),
     model: model.modelName,
     // Anthropic 拒绝缺失/空 max_tokens（Review Focus 3）
     max_tokens: opts?.maxTokens ?? model.maxTokens ?? 4096,
-    messages: messages
-      .filter((m) => m.role !== 'system')
-      .map((m) => ({ role: m.role === 'assistant' ? ('assistant' as const) : ('user' as const), content: m.content })),
   }
   if (stream) body.stream = true
-  if (systemParts.length > 0) body.system = systemParts.join('\n\n')
 
   const temperature = opts?.temperature
   if (typeof temperature === 'number' && !Number.isNaN(temperature)) {
@@ -80,6 +78,16 @@ export function toAnthropicRequest(
     },
     body,
   }
+}
+
+function prepareAnthropicRequest(
+  model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMGenerateOptions, stream: boolean,
+) {
+  const { url, headers, body } = toAnthropicRequest(model, messages, opts, stream)
+  const { messages: contents, system, ...parameters } = body
+  const requestBody = serializeBudgetedTextRequest(model, opts, { messages: contents, system },
+    maxTokens => ({ ...parameters, max_tokens: maxTokens }))
+  return { url, headers, body: requestBody }
 }
 
 export type AnthropicStreamEvent =
@@ -190,12 +198,13 @@ function toUsage(usage: AnthropicMessagesResponse['usage']): LLMUsage | undefine
 
 export class AnthropicProvider implements ILLMProvider {
   async generate(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMGenerateOptions): Promise<LLMResponse> {
+    let request: ReturnType<typeof prepareAnthropicRequest> | undefined
     return withRetry(async () => {
-      const req = toAnthropicRequest(model, messages, opts)
+      const req = request ??= prepareAnthropicRequest(model, messages, opts, false)
       const res = await proxyFetch(req.url, {
         method: 'POST',
         headers: req.headers,
-        body: JSON.stringify(req.body),
+        body: req.body,
       })
 
       if (!res.ok) {
@@ -214,6 +223,7 @@ export class AnthropicProvider implements ILLMProvider {
       const finalContent = (textBlock?.text ?? '').replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim()
       return { success: true, content: finalContent, usage: toUsage(data.usage) }
     }).catch((error) => {
+      if (error instanceof LLMRequestBudgetError) return { success: false, content: '', error: error.message, code: error.code }
       if (error instanceof HttpError) {
         let errorMsg = error.message
         if (error.status === 429) {
@@ -232,12 +242,13 @@ export class AnthropicProvider implements ILLMProvider {
   async generateStream(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMStreamOptions): Promise<void> {
     // 已输出内容标记：中途断流不得重试（重试会重复推送已输出前缀）
     let emittedAny = false
+    let request: ReturnType<typeof prepareAnthropicRequest> | undefined
     await withStreamRetry(async () => {
-      const req = toAnthropicRequest(model, messages, opts, true)
+      const req = request ??= prepareAnthropicRequest(model, messages, opts, true)
       const res = await proxyFetch(req.url, {
         method: 'POST',
         headers: req.headers,
-        body: JSON.stringify(req.body),
+        body: req.body,
         signal: opts.signal,
       })
 
@@ -289,7 +300,9 @@ export class AnthropicProvider implements ILLMProvider {
       if (streamErrored) return
       opts.onDone(fullText.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim(), lastUsage)
     }, { canRetry: () => !emittedAny }).catch((error) => {
-      if ((error as Error).name === 'AbortError') {
+      if (error instanceof LLMRequestBudgetError) {
+        opts.onError(error.message, error.code)
+      } else if ((error as Error).name === 'AbortError') {
         opts.onError(t('error.generationCancelled'))
       } else if (error instanceof HttpError) {
         let errorMsg = error.message

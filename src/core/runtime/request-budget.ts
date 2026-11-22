@@ -44,6 +44,8 @@ export function createModelCapabilitySnapshot(
 interface RequestBudgetInput {
   counting: 'measured' | 'estimated'
   outputTokens: number
+  /** 默认输出可随完整输入缩小，显式预留仍用固定额度校验。 */
+  outputMode?: 'fixed' | 'fit-window'
   reasoningTokens?: number
   /** 序列化后的完整必需输入，包含消息封套、工具定义和已计量附件。 */
   requiredInputTokens: number
@@ -56,9 +58,12 @@ export function planRequestBudget(capability: ModelCapabilitySnapshot, input: Re
   const safetyTokens = counting === 'measured'
     ? Math.max(256, Math.ceil(contextWindow * 0.03))
     : Math.max(512, Math.ceil(contextWindow * 0.15))
-  const outputTokens = Math.min(knownLimit(input.outputTokens) ?? 0, maxOutputTokens ?? Infinity)
   // 推理已包含在输出上限时只预留一次。未知口径下仍为调用方明确给出的推理量预留窗口。
   const extraReasoning = reasoningAccounting === 'output' ? 0 : reasoningTokens
+  const outputRoom = input.outputMode === 'fit-window'
+    ? Math.max(0, contextWindow - extraReasoning - safetyTokens - requiredInputTokens)
+    : Infinity
+  const outputTokens = Math.min(knownLimit(input.outputTokens) ?? 0, maxOutputTokens ?? Infinity, outputRoom)
   const availableInWindow = contextWindow - outputTokens - extraReasoning - safetyTokens
   const inputLimit = Math.max(0, Math.min(maxInputTokens ?? Infinity, availableInWindow))
   const fits = outputTokens > 0

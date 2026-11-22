@@ -166,6 +166,7 @@ export const errorTexts = {
   'error.geminiStreamReadFailed': { 'zh-CN': '无法读取 Gemini 响应流', 'en-US': 'Failed to read Gemini response stream', 'ru-RU': 'Не удалось прочитать поток ответа Gemini' },
   'error.generationCancelled': { 'zh-CN': '已取消生成', 'en-US': 'Generation cancelled', 'ru-RU': 'Генерация отменена' },
   'error.llmEmptyResponse': { 'zh-CN': 'LLM 返回空响应', 'en-US': 'LLM returned an empty response', 'ru-RU': 'LLM вернул пустой ответ' },
+  'error.llmContextBudgetExceeded': { 'zh-CN': '完整请求超出模型上下文预算。请缩小本次输入或选择上下文窗口更大的模型。', 'en-US': 'The full request exceeds the model context budget. Shorten the input or select a model with a larger context window.', 'ru-RU': 'Полный запрос превышает бюджет контекста модели. Сократите ввод или выберите модель с большим окном контекста.' },
   'error.llmVectorizeFailed': { 'zh-CN': 'LLM 向量化异常: {err}', 'en-US': 'LLM vectorization error: {err}', 'ru-RU': 'Ошибка LLM-векторизации: {err}' },
   'error.unknownError': { 'zh-CN': '未知错误', 'en-US': 'Unknown error', 'ru-RU': 'Неизвестная ошибка' },
   'error.vectorAllZero': { 'zh-CN': '向量无效（全零）。响应: {preview}', 'en-US': 'Invalid vector (all zeros). Response: {preview}', 'ru-RU': 'Недопустимый вектор (все нули). Ответ: {preview}' },

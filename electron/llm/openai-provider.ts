@@ -10,6 +10,9 @@ import { fetchWithTimeout } from '../net/fetch-with-timeout'
 import { createStreamAdapter } from './stream-adapter'
 import type { InternalStreamEvent } from '../../src/shared/llm-stream-events'
 import type { LLMUsage } from './provider.interface'
+import { openAITextInput } from '../../src/shared/llm-text-input'
+import { LLMRequestBudgetError } from '../../src/shared/llm-request-budget'
+import { serializeBudgetedTextRequest } from './request-budget'
 
 /** 带 HTTP 状态码的错误对象，用于重试判断 */
 class HttpError extends Error {
@@ -21,34 +24,30 @@ class HttpError extends Error {
   }
 }
 
+function serializeChatRequest(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMGenerateOptions, stream: boolean) {
+  return serializeBudgetedTextRequest(model, opts, openAITextInput(messages), maxTokens => ({
+    model: model.modelName,
+    max_tokens: maxTokens,
+    stream,
+    // DeepSeek 思考模式下温度无效，继续沿用厂商原有参数分支。
+    ...(opts.thinking ? { thinking: { type: 'enabled' } } : { temperature: opts.temperature }),
+    response_format: opts.responseFormat,
+  }))
+}
+
 export class OpenAIProvider implements ILLMProvider {
   async generate(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMGenerateOptions): Promise<LLMResponse> {
+    let body: string | undefined
     return withRetry(async () => {
       const url = buildOpenAIUrl(model.baseUrl, 'chat')
-
-      const body: Record<string, unknown> = {
-        model: model.modelName,
-        messages,
-        max_tokens: opts.maxTokens ?? model.maxTokens,
-        stream: false,
-      }
-
-      // 思考模式下 temperature/top_p 等参数不生效（DeepSeek 会静默忽略），仅在非思考模式下传递
-      if (opts.thinking) {
-        body.thinking = { type: 'enabled' }
-      } else {
-        body.temperature = opts.temperature
-      }
-
-      if (opts.responseFormat) body.response_format = opts.responseFormat
-
+      body ??= serializeChatRequest(model, messages, opts, false)
       const res = await proxyFetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${model.apiKey}`,
         },
-        body: JSON.stringify(body),
+        body,
       })
 
       if (!res.ok) {
@@ -88,6 +87,7 @@ export class OpenAIProvider implements ILLMProvider {
         } : undefined,
       }
     }).catch((error) => {
+      if (error instanceof LLMRequestBudgetError) return { success: false, content: '', error: error.message, code: error.code }
       // withRetry 耗尽重试后返回友好的错误
       if (error instanceof HttpError) {
         let errorMsg = error.message
@@ -107,32 +107,17 @@ export class OpenAIProvider implements ILLMProvider {
   async generateStream(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMStreamOptions): Promise<void> {
     // 已输出内容标记：中途断流（网络错误）不得重试——重试会重复推送已输出前缀
     let emittedAny = false
+    let body: string | undefined
     await withStreamRetry(async () => {
       const url = buildOpenAIUrl(model.baseUrl, 'chat')
-
-      const body: Record<string, unknown> = {
-        model: model.modelName,
-        messages,
-        max_tokens: opts.maxTokens ?? model.maxTokens,
-        stream: true,
-      }
-
-      // 思考模式下 temperature/top_p 等参数不生效（DeepSeek 会静默忽略），仅在非思考模式下传递
-      if (opts.thinking) {
-        body.thinking = { type: 'enabled' }
-      } else {
-        body.temperature = opts.temperature
-      }
-
-      if (opts.responseFormat) body.response_format = opts.responseFormat
-
+      body ??= serializeChatRequest(model, messages, opts, true)
       const res = await proxyFetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${model.apiKey}`,
         },
-        body: JSON.stringify(body),
+        body,
         signal: opts.signal,
       })
 
@@ -230,7 +215,9 @@ export class OpenAIProvider implements ILLMProvider {
       opts.onDone(cleanText, lastUsage)
     }, { canRetry: () => !emittedAny }).catch((error) => {
       // withStreamRetry 重试耗尽后的最终错误处理
-      if ((error as Error).name === 'AbortError') {
+      if (error instanceof LLMRequestBudgetError) {
+        opts.onError(error.message, error.code)
+      } else if ((error as Error).name === 'AbortError') {
         opts.onError(t('error.generationCancelled'))
       } else if (error instanceof HttpError) {
         let errorMsg = error.message
