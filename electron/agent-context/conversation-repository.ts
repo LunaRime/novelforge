@@ -9,6 +9,7 @@ import {
   type ConversationEvent, type ConversationEventInput, type NewChatBranch, type PreparedChatCheckpoint,
 } from '../../src/core'
 import { ConversationBlobStore, isConversationBlobRef } from './blob-store'
+import { LEGACY_CHAT_BRANCH_ID, hashLegacyMessagePayloads, type LegacyArchiveManifest } from './legacy-archive-types'
 import { migrateConversationSchema, withConversationTransaction } from './schema'
 
 type HeadRow = { project_id: string | null; revision: number; event_watermark: number }
@@ -16,6 +17,7 @@ type AppendRow = { request_hash: string; result_revision: number; result_waterma
 type EventRow = { seq: number; event_id: string; event_json: string; event_hash: string }
 type CheckpointRow = { intent_json: string; intent_hash: string; committed_revision: number | null }
 type CheckpointIntent = { checkpoint: PreparedChatCheckpoint; summary: ConversationBlobRef }
+type LegacyImportRow = { manifest_json: string; manifest_hash: string }
 
 type CheckpointStageResult = { status: 'staged' | 'already-staged' | 'invalid-source' | 'unavailable-blob' | 'conflict' }
 type ActiveCheckpoint = CheckpointIntent & { committedRevision: number }
@@ -75,7 +77,11 @@ function readCheckpointIntent(row: CheckpointRow): CheckpointIntent | null {
 export class ConversationRepository implements ConversationCheckpointPort {
   private closed = false
 
-  constructor(private readonly db: DatabaseSync, private readonly blobs: ConversationBlobStore) {}
+  constructor(
+    private readonly db: DatabaseSync,
+    private readonly blobs: ConversationBlobStore,
+    private readonly migrationBackups: ConversationBlobStore,
+  ) {}
 
   close(): void {
     if (this.closed) return
@@ -90,11 +96,7 @@ export class ConversationRepository implements ConversationCheckpointPort {
       if (head) return head.projectId === branch.projectId ? head : null
       const existing = this.db.prepare('SELECT 1 FROM conversations WHERE conversation_id = ?').get(branch.conversationId)
       if (existing) return null
-      this.db.prepare('INSERT INTO conversations (conversation_id, project_id, revision) VALUES (?, ?, 0)')
-        .run(branch.conversationId, branch.projectId)
-      this.db.prepare('INSERT INTO conversation_branches (conversation_id, branch_id, event_watermark) VALUES (?, ?, 0)')
-        .run(branch.conversationId, branch.branchId)
-      return toSnapshot(branch, { project_id: branch.projectId, revision: 0, event_watermark: 0 })
+      return this.createRootChat(branch)
     })
   }
 
@@ -117,6 +119,84 @@ export class ConversationRepository implements ConversationCheckpointPort {
 
   appendEvents(source: ChatBranchSnapshot, operationId: string,
     events: readonly ConversationEventInput[]): ConversationAppendResult {
+    return withConversationTransaction(this.db, () => this.appendEventsLocked(source, operationId, events))
+  }
+
+  storeLegacyBackup(bytes: Uint8Array): ConversationBlobRef {
+    return this.migrationBackups.store(bytes)
+  }
+
+  readLegacyBackup(ref: ConversationBlobRef): Buffer | null {
+    return this.migrationBackups.read(ref)
+  }
+
+  readLegacyImport(conversationId: string): LegacyArchiveManifest | null {
+    const row = this.legacyImportRow(conversationId)
+    if (!row || hashText(row.manifest_json) !== row.manifest_hash) return null
+    try {
+      const manifest = JSON.parse(row.manifest_json) as LegacyArchiveManifest
+      return manifest?.version === 1 && manifest.conversationId === conversationId ? manifest : null
+    } catch {
+      return null
+    }
+  }
+
+  importLegacyConversation(manifest: LegacyArchiveManifest, events: readonly ConversationEventInput[]):
+    'imported' | 'already-imported' | 'conflict' {
+    const branch = { conversationId: manifest.conversationId, branchId: LEGACY_CHAT_BRANCH_ID, projectId: manifest.projectId }
+    if (!validBranch(branch) || manifest.version !== 1 || manifest.messageCount !== events.length) return 'conflict'
+    const payloads: string[] = []
+    for (const event of events) {
+      if (event.kind !== 'message' || event.payload.kind !== 'inline') return 'conflict'
+      payloads.push(event.payload.text)
+    }
+    if (hashLegacyMessagePayloads(payloads) !== manifest.messagesSha256) return 'conflict'
+    const json = JSON.stringify(manifest)
+    const digest = hashText(json)
+    // 导入事务只引用已经发布并校验的备份及分卷。
+    const { archive, originals } = manifest.backup
+    if (!this.migrationBackups.read(archive) || (originals && !this.migrationBackups.read(originals))) {
+      throw new Error('Legacy archive backup is unavailable')
+    }
+    const records = [
+      ...manifest.batches.flatMap(batch => batch.original ? [batch.original] : []),
+      ...manifest.rewound.map(entry => entry.record),
+      ...manifest.subSessions.map(entry => entry.record),
+    ]
+    if (records.some(ref => !this.blobs.read(ref))) throw new Error('Legacy archive record is unavailable')
+
+    return withConversationTransaction(this.db, () => {
+      const previous = this.legacyImportRow(branch.conversationId)
+      if (previous) return previous.manifest_hash === digest && previous.manifest_json === json ? 'already-imported' : 'conflict'
+      if (this.db.prepare('SELECT 1 FROM conversations WHERE conversation_id = ?').get(branch.conversationId)) return 'conflict'
+      const source = this.createRootChat(branch)
+      if (events.length && this.appendEventsLocked(source, 'legacy-import-v1', events).status !== 'appended') {
+        throw new Error('Legacy archive events could not be appended')
+      }
+      // 根会话、消息与完成回执同批提交，崩溃后可以从最后成功的会话继续。
+      this.db.prepare(`
+        INSERT INTO legacy_conversation_imports (conversation_id, branch_id, manifest_json, manifest_hash)
+        VALUES (?, ?, ?, ?)
+      `).run(branch.conversationId, branch.branchId, json, digest)
+      return 'imported'
+    })
+  }
+
+  private legacyImportRow(conversationId: string): LegacyImportRow | undefined {
+    return this.db.prepare('SELECT manifest_json, manifest_hash FROM legacy_conversation_imports WHERE conversation_id = ?')
+      .get(conversationId) as LegacyImportRow | undefined
+  }
+
+  private createRootChat(branch: NewChatBranch): ChatBranchSnapshot {
+    this.db.prepare('INSERT INTO conversations (conversation_id, project_id, revision) VALUES (?, ?, 0)')
+      .run(branch.conversationId, branch.projectId)
+    this.db.prepare('INSERT INTO conversation_branches (conversation_id, branch_id, event_watermark) VALUES (?, ?, 0)')
+      .run(branch.conversationId, branch.branchId)
+    return toSnapshot(branch, { project_id: branch.projectId, revision: 0, event_watermark: 0 })
+  }
+
+  private appendEventsLocked(source: ChatBranchSnapshot, operationId: string,
+    events: readonly ConversationEventInput[]): ConversationAppendResult {
     if (!isChatBranchSnapshot(source) || !hasIdentity(operationId) || events.length === 0) return { status: 'invalid-event' }
     const encoded: Array<{ event: ConversationEventInput; json: string; hash: string }> = []
     const eventIds = new Set<string>()
@@ -128,48 +208,46 @@ export class ConversationRepository implements ConversationCheckpointPort {
     }
     const { conversationId, branchId, revision, eventWatermark, projectId } = source
     const requestHash = hashText(JSON.stringify([projectId, revision, eventWatermark, encoded.map(event => event.hash)]))
-    return withConversationTransaction(this.db, () => {
-      const live = this.readSnapshot(source)
-      if (!live || live.projectId !== projectId) return { status: 'conflict' }
-      const previous = this.db.prepare(`
-        SELECT request_hash, result_revision, result_watermark FROM conversation_append_operations
-        WHERE conversation_id = ? AND branch_id = ? AND operation_id = ?
-      `).get(conversationId, branchId, operationId) as AppendRow | undefined
-      // 先查已完成回执，避免网络重试被后续的正常版本推进误判为冲突。
-      if (previous) {
-        return previous.request_hash === requestHash
-          ? { status: 'already-appended', snapshot: toSnapshot(source, {
-            project_id: projectId, revision: previous.result_revision, event_watermark: previous.result_watermark,
-          }) }
-          : { status: 'conflict' }
-      }
-      if (live.revision !== revision || live.eventWatermark !== eventWatermark) return { status: 'conflict' }
-      const resultRevision = revision + 1
-      const resultWatermark = eventWatermark + encoded.length
-      if (!isEventSequence(resultRevision) || !isEventSequence(resultWatermark)) return { status: 'invalid-event' }
+    const live = this.readSnapshot(source)
+    if (!live || live.projectId !== projectId) return { status: 'conflict' }
+    const previous = this.db.prepare(`
+      SELECT request_hash, result_revision, result_watermark FROM conversation_append_operations
+      WHERE conversation_id = ? AND branch_id = ? AND operation_id = ?
+    `).get(conversationId, branchId, operationId) as AppendRow | undefined
+    // 先查已完成回执，避免网络重试被后续的正常版本推进误判为冲突。
+    if (previous) {
+      return previous.request_hash === requestHash
+        ? { status: 'already-appended', snapshot: toSnapshot(source, {
+          project_id: projectId, revision: previous.result_revision, event_watermark: previous.result_watermark,
+        }) }
+        : { status: 'conflict' }
+    }
+    if (live.revision !== revision || live.eventWatermark !== eventWatermark) return { status: 'conflict' }
+    const resultRevision = revision + 1
+    const resultWatermark = eventWatermark + encoded.length
+    if (!isEventSequence(resultRevision) || !isEventSequence(resultWatermark)) return { status: 'invalid-event' }
 
-      const exists = this.db.prepare('SELECT 1 FROM conversation_events WHERE conversation_id = ? AND branch_id = ? AND event_id = ?')
-      for (const { event } of encoded) {
-        if (exists.get(conversationId, branchId, event.eventId)) return { status: 'conflict' }
-        if (event.payload.kind === 'blob' && !this.blobs.read(event.payload.ref)) return { status: 'unavailable-blob' }
-      }
-      const insert = this.db.prepare(`
-        INSERT INTO conversation_events (conversation_id, branch_id, seq, event_id, event_json, event_hash)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `)
-      encoded.forEach(({ event, json, hash }, index) =>
-        insert.run(conversationId, branchId, eventWatermark + index + 1, event.eventId, json, hash))
-      // 事件、水位、写入版本和回执属于同一事务。其他连接只能看到整个新版本。
-      this.db.prepare('UPDATE conversation_branches SET event_watermark = ? WHERE conversation_id = ? AND branch_id = ?')
-        .run(resultWatermark, conversationId, branchId)
-      this.db.prepare('UPDATE conversations SET revision = ? WHERE conversation_id = ?').run(resultRevision, conversationId)
-      this.db.prepare(`
-        INSERT INTO conversation_append_operations VALUES (?, ?, ?, ?, ?, ?)
-      `).run(conversationId, branchId, operationId, requestHash, resultRevision, resultWatermark)
-      return { status: 'appended', snapshot: toSnapshot(source, {
-        project_id: projectId, revision: resultRevision, event_watermark: resultWatermark,
-      }) }
-    })
+    const exists = this.db.prepare('SELECT 1 FROM conversation_events WHERE conversation_id = ? AND branch_id = ? AND event_id = ?')
+    for (const { event } of encoded) {
+      if (exists.get(conversationId, branchId, event.eventId)) return { status: 'conflict' }
+      if (event.payload.kind === 'blob' && !this.blobs.read(event.payload.ref)) return { status: 'unavailable-blob' }
+    }
+    const insert = this.db.prepare(`
+      INSERT INTO conversation_events (conversation_id, branch_id, seq, event_id, event_json, event_hash)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `)
+    encoded.forEach(({ event, json, hash }, index) =>
+      insert.run(conversationId, branchId, eventWatermark + index + 1, event.eventId, json, hash))
+    // 事件、水位、写入版本和回执属于同一事务。其他连接只能看到整个新版本。
+    this.db.prepare('UPDATE conversation_branches SET event_watermark = ? WHERE conversation_id = ? AND branch_id = ?')
+      .run(resultWatermark, conversationId, branchId)
+    this.db.prepare('UPDATE conversations SET revision = ? WHERE conversation_id = ?').run(resultRevision, conversationId)
+    this.db.prepare(`
+      INSERT INTO conversation_append_operations VALUES (?, ?, ?, ?, ?, ?)
+    `).run(conversationId, branchId, operationId, requestHash, resultRevision, resultWatermark)
+    return { status: 'appended', snapshot: toSnapshot(source, {
+      project_id: projectId, revision: resultRevision, event_watermark: resultWatermark,
+    }) }
   }
 
   /** 历史读取沿用调用方的水位，并核验连续事件和序列化内容。 */
@@ -308,7 +386,8 @@ export function openConversationRepository(directory: string): ConversationRepos
   const db = new DatabaseSync(join(directory, 'sessions.db'))
   try {
     migrateConversationSchema(db)
-    return new ConversationRepository(db, new ConversationBlobStore(join(directory, 'blobs')))
+    return new ConversationRepository(db, new ConversationBlobStore(join(directory, 'blobs')),
+      new ConversationBlobStore(join(directory, 'migration-backups')))
   } catch (error) {
     db.close()
     throw error

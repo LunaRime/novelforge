@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import { openConversationRepository, ConversationRepository } from '../../electron/agent-context/conversation-repository'
 import { ConversationBlobStore } from '../../electron/agent-context/blob-store'
-import { CONVERSATION_SCHEMA_VERSION, CONVERSATION_SCHEMA_V1 } from '../../electron/agent-context/schema'
+import { CONVERSATION_SCHEMA_VERSION, CONVERSATION_SCHEMA_V1, CONVERSATION_SCHEMA_V2 } from '../../electron/agent-context/schema'
 import { submitChatCheckpoint, type ConversationEventInput, type PreparedChatCheckpoint } from '../core'
 
 const branch = { conversationId: 'conversation-a', branchId: 'branch-a', projectId: 'project-a' }
@@ -161,7 +161,8 @@ describe('SQLite 检查点与独立 schema 升级', () => {
     const root = tempRoot()
     const db = inspect(root)
     db.exec(CONVERSATION_SCHEMA_V1)
-    const old = new ConversationRepository(db, new ConversationBlobStore(join(root, 'blobs')))
+    const old = new ConversationRepository(db, new ConversationBlobStore(join(root, 'blobs')),
+      new ConversationBlobStore(join(root, 'migration-backups')))
     const source = old.createChat(branch)!
     const event = message('legacy')
     expect(old.appendEvents(source, 'legacy-operation', [event])).toMatchObject({ status: 'appended' })
@@ -191,6 +192,26 @@ describe('SQLite 检查点与独立 schema 升级', () => {
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'conversation_checkpoints'").get()).toBeUndefined()
     db.exec('DROP TABLE conversation_active_checkpoints')
     expect(open(root).createChat(branch)).not.toBeNull()
+  })
+
+  it('v2 升级保留已安装的检查点和活动指针', async () => {
+    const root = tempRoot()
+    const db = inspect(root)
+    db.exec(CONVERSATION_SCHEMA_V1 + CONVERSATION_SCHEMA_V2)
+    const old = new ConversationRepository(db, new ConversationBlobStore(join(root, 'blobs')),
+      new ConversationBlobStore(join(root, 'migration-backups')))
+    const source = old.createChat(branch)!
+    old.appendEvents(source, 'pre-upgrade', [message('legacy')])
+    const checkpoint = preparedCheckpoint(old)
+    const summary = old.storeBlob(Buffer.from('升级前摘要'))
+    expect(old.stageCheckpoint(checkpoint, summary)).toEqual({ status: 'staged' })
+    expect(await submitChatCheckpoint(checkpoint, old)).toMatchObject({ status: 'committed' })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 2 })
+
+    const upgraded = open(root)
+    const head = upgraded.readSnapshot(branch)!
+    expect(upgraded.readActiveCheckpoint(head)).toEqual({ checkpoint, summary, committedRevision: head.revision })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: CONVERSATION_SCHEMA_VERSION })
   })
 
   it('通过 Core 提交检查点，重启后头指针可读且原始历史可恢复', async () => {

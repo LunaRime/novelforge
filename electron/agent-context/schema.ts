@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 
 // 独立会话库使用自己的 application_id 和版本，不占用作品库的 user_version。
 const APPLICATION_ID = 0x4e464147
-export const CONVERSATION_SCHEMA_VERSION = 2
+export const CONVERSATION_SCHEMA_VERSION = 3
 
 export function withConversationTransaction<T>(db: DatabaseSync, work: () => T): T {
   db.exec('BEGIN IMMEDIATE')
@@ -32,6 +32,7 @@ export function migrateConversationSchema(db: DatabaseSync): void {
     // 首建和升级走同一路径。版本声明与所有变更一起提交，失败后保持原版本。
     if (version === 0) db.exec(CONVERSATION_SCHEMA_V1)
     if (version < 2) db.exec(CONVERSATION_SCHEMA_V2)
+    if (version < 3) db.exec(CONVERSATION_SCHEMA_V3)
   })
 }
 
@@ -72,7 +73,7 @@ export const CONVERSATION_SCHEMA_V1 = `
   PRAGMA user_version = 1;
 `
 
-const CONVERSATION_SCHEMA_V2 = `
+export const CONVERSATION_SCHEMA_V2 = `
   CREATE TABLE conversation_checkpoints (
     conversation_id TEXT NOT NULL,
     branch_id TEXT NOT NULL,
@@ -91,4 +92,15 @@ const CONVERSATION_SCHEMA_V2 = `
     FOREIGN KEY (conversation_id, branch_id, checkpoint_id) REFERENCES conversation_checkpoints ON DELETE CASCADE
   ) STRICT;
   PRAGMA user_version = 2;
+`
+
+const CONVERSATION_SCHEMA_V3 = `
+  CREATE TABLE legacy_conversation_imports (
+    conversation_id TEXT NOT NULL PRIMARY KEY,
+    branch_id TEXT NOT NULL,
+    manifest_json TEXT NOT NULL,
+    manifest_hash TEXT NOT NULL,
+    FOREIGN KEY (conversation_id, branch_id) REFERENCES conversation_branches ON DELETE CASCADE
+  ) STRICT;
+  PRAGMA user_version = 3;
 `
