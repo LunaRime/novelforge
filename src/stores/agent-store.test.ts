@@ -52,6 +52,7 @@ vi.mock('../services/agent/agent-engine', async (importOriginal) => {
 const archiveFiles = new Map<string, string>()
 /** 分卷原文仿真（convId → JSON 文本）；供「分卷真的被释放」的断言 */
 const originals = new Map<string, string>()
+let originalWriteSucceeds = true
 let deleteCalls: string[] = []
 const mockInvoke = vi.fn(async (ch: string, ...args: unknown[]) => {
   switch (ch) {
@@ -75,6 +76,7 @@ const mockInvoke = vi.fn(async (ch: string, ...args: unknown[]) => {
       return configResponse
     // 分卷存储仿真（评审 Minor 7：不仿真就读不出「删了」与「从没写过」的区别）
     case 'fs:agent-archive-original-write': {
+      if (!originalWriteSucceeds) return { success: false }
       originals.set(String(args[0]), String(args[1]))
       return { success: true }
     }
@@ -103,6 +105,7 @@ const dsmlSample = [
 beforeEach(() => {
   archiveFiles.clear()
   originals.clear()
+  originalWriteSucceeds = true
   configResponse = null
   deleteCalls = []
   // 测试卫生：mockInvoke 是模块级 vi.fn —— 不清历史时，后文用 .find() 扫「config:set」的断言
@@ -175,6 +178,45 @@ describe('agent-store 持久化', () => {
 })
 
 describe('CCR 压缩集成', () => {
+  it.each(['原文写盘失败', '摘要生成期间修改相同 ID 的消息'])('%s 时保留历史和原摘要', async reason => {
+    const conv = useAgentStore.getState().createConversation({ title: '压缩回归' })
+    const messages = Array.from({ length: 12 }, (_, i) => ({
+      id: `source${i}`,
+      role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+      content: '这里是待压缩的历史正文。'.repeat(100),
+      createdAt: i,
+    }))
+    const changeContent = reason === '摘要生成期间修改相同 ID 的消息'
+    const edited = { ...messages[0], content: '这是同一个消息 ID 对应的最新正文。' }
+    originalWriteSucceeds = changeContent
+    useAgentStore.setState(state => ({
+      conversations: state.conversations.map(c => c.id === conv.id
+        ? { ...c, messages, rollingSummary: '已确认的旧摘要' }
+        : c),
+    }))
+    const generate = vi.fn(async () => {
+      if (changeContent) {
+        useAgentStore.setState(state => ({
+          conversations: state.conversations.map(c => c.id === conv.id
+            ? { ...c, messages: c.messages.map(m => m.id === edited.id ? edited : m) }
+            : c),
+        }))
+      }
+      return { success: true, content: '待提交的新摘要', usage: undefined }
+    })
+    useLLMStore.setState({ defaultModelId: 'test-model', generate: generate as never })
+
+    await useAgentStore.getState().sendMessage('新问题')
+
+    const after = useAgentStore.getState().conversations.find(c => c.id === conv.id)!
+    expect(generate).toHaveBeenCalled()
+    expect(after.messages.slice(0, messages.length)).toEqual(changeContent ? [edited, ...messages.slice(1)] : messages)
+    expect(after.rollingSummary).toBe('已确认的旧摘要')
+    expect(after.compressed ?? []).toHaveLength(0)
+    expect(originals.has(conv.id)).toBe(false)
+    expect(useAgentStore.getState().generating).toBe(false)
+  })
+
   it('历史超预算时最旧批移入 compressed 且 rollingSummary 迭代更新', async () => {
     // 构造超预算会话（12 条 × 每条 cl100k 800 / 启发式 1750 tokens——repeat(30) 在 cl100k 下仅 240/条，
     // 12 条 2880 < 4000 不触发压缩，故用 repeat(100)，两种 tokenizer 路径均稳定超 4000 预算）

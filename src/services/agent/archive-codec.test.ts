@@ -1,6 +1,6 @@
 import { installRendererAgentPorts } from '../agent-adapters/renderer-agent-ports'
 import { describe, it, expect } from 'vitest'
-import { selectCompressionBatch, serializeArchive, parseArchive, extractSideEffectReceipts } from './archive-codec'
+import { selectCompressionBatch, serializeArchive, parseArchive, extractSideEffectReceipts, computeConversationDependencyHash } from './archive-codec'
 import { registerBuiltinTools } from './tools'
 import type { AgentMessage, AgentConversation } from '../../stores/agent-store'
 import { MAX_SUB_SESSIONS, MAX_SUBAGENT_MESSAGES, type SubAgentSession } from './subagent/types'
@@ -11,6 +11,13 @@ const makeMsg = (id: string, role: 'user' | 'assistant' | 'system', content: str
 
 const msgs = (n: number): AgentMessage[] =>
   Array.from({ length: n }, (_, i) => makeMsg(`m${i}`, i % 2 === 0 ? 'user' : 'assistant', `第${i}条消息内容`.repeat(20)))
+
+it('压缩依赖指纹区分相同 ID 下的正文改动，并跳过 system 消息', () => {
+  const messages = [makeMsg('m1', 'user', '原正文')]
+  const hash = computeConversationDependencyHash({ messages })
+  expect(computeConversationDependencyHash({ messages: [{ ...messages[0], content: '新版正文' }] })).not.toBe(hash)
+  expect(computeConversationDependencyHash({ messages: [...messages, makeMsg('s1', 'system', '系统指令')] })).toBe(hash)
+})
 
 describe('selectCompressionBatch', () => {
   it('总 token 在预算内时 batch 为空', () => {

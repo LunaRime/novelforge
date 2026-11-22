@@ -866,8 +866,20 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
           const { batch, rest } = selectCompressionBatch(currentConv.messages, HISTORY_MAX_TOKENS)
           if (batch.length > 0) {
             compressionAttempted = true
+            const sourceHash = computeConversationDependencyHash(currentConv)
+            const dependencyHash = computeConversationDependencyHash({ messages: batch })
+            // 摘要和分卷写盘都会让出执行权。提交前确认这轮仍持有同一份历史和摘要。
+            const isSourceCurrent = () => {
+              const state = get()
+              const live = state.conversations.find(c => c.id === convId)
+              return state.generating && mySeq === generationSeq && projectSource.isCurrent()
+                && live?.messages === currentConv.messages && live.compressed === currentConv.compressed
+                && live.rollingSummary === currentConv.rollingSummary
+                && live.rollingSummaryInvalidated === currentConv.rollingSummaryInvalidated
+                && computeConversationDependencyHash(live) === sourceHash
+            }
             const summary = await generateConversationSummary({
-              oldSummary: currentConv.rollingSummary ?? '',
+              oldSummary: currentConv.rollingSummaryInvalidated ? '' : currentConv.rollingSummary ?? '',
               batch,
               modelId,
               // 自学习压缩：激活规则的保留/省略提示（关闭或无激活规则 → 空数组，prompt 逐字同引入前）
@@ -912,22 +924,15 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
                 .replace('{before}', String(batchTokens))
                 .replace('{after}', String(summaryTokens)))
             } else {
-              compressionSucceeded = true
-              compressionGainRatio = batchTokens > 0 ? changeTokens / batchTokens : undefined
               // ⚠️ 批号必须取**历史最大值 + 1**，不能用 length+1 ——
               // "移除某压缩"会造成数组空洞，length 回落后新批号会与既有批次**撞号**，
               // 而分卷写入是同号覆盖 → 另一批原文被永久销毁（评审 C1）
               const batchNum = Math.max(0, ...(currentConv.compressed ?? []).map(b => b.batch)) + 1
 
-              // ===== B3 原文写分卷：会话 JSON 只留引用，原文永不丢失 =====
-              let recoverable = true
-              try {
-                // 主进程写失败返回 {success:false}（不 reject）—— 必须读返回值，
-                // 否则 recoverable 恒真、诚实标记失效（评审 I4）
-                recoverable = await writeBatchOriginal(convId, batchNum, batch)
-              } catch {
-                recoverable = false   // IPC 层 reject
-              }
+              // 分卷确认落盘且来源仍有效，才把原消息移出会话。
+              if (!isSourceCurrent()) throw new Error('compaction-source-changed')
+              if (!await writeBatchOriginal(convId, batchNum, batch)) throw new Error('compaction-original-write-failed')
+              if (!isSourceCurrent()) throw new Error('compaction-source-changed')
 
               const newBatch: CompressedBatch = {
                 batch: batchNum,
@@ -935,27 +940,35 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
                 summary: summaryWithReceipts,
                 compressedAt: Date.now(),
                 originalTokens: batchTokens,
-                originalBytes: JSON.stringify(batch).length,
+                originalBytes: new TextEncoder().encode(JSON.stringify(batch)).byteLength,
                 // 卡片文案说"已折叠 N 条历史"——原文不再内联，故在此记下条数（评审 I8）
                 originalCount: batch.length,
-                recoverable,
+                recoverable: true,
                 beforeTokens: totalHistoryTokens,
                 afterTokens: totalHistoryTokens - changeTokens,
                 changeTokens,
-                // B7：记下生成时的历史指纹（诊断用；失效由 rewind/恢复等事件驱动标记）
-                dependencyHash: computeConversationDependencyHash({ messages: rest }),
+                dependencyHash,
                 // P1-2：保真检查结果（批次卡标注「可能丢细节」+ 自学习信号源）
                 fidelity: { extracted: fidelity.extracted, retained: fidelity.retained, ratio: fidelity.ratio },
               }
-              let compressed = [...(currentConv.compressed ?? []), newBatch]
+              const batches = [...(currentConv.compressed ?? []), newBatch]
+              const pruneCount = prefs.keepBatches > 0 ? Math.max(0, batches.length - prefs.keepBatches) : 0
+              set(state => ({
+                conversations: state.conversations.map(c =>
+                  c.id === convId
+                    ? { ...c, messages: rest, compressed: batches.slice(pruneCount), rollingSummary: summaryWithReceipts, rollingSummaryInvalidated: undefined, updatedAt: Date.now() }
+                    : c
+                ),
+              }))
+              compressionSucceeded = true
+              compressionGainRatio = batchTokens > 0 ? changeTokens / batchTokens : undefined
+              get().persistCurrent(convId)
+
               // §7.1-C2 keepBatches：仅当用户**显式**设了 N>0 才裁剪更旧的批次
               // （连同分卷原文释放 → 该压缩卡片的「恢复原文」随之消失）。默认 0 = 不裁，
               // 维持 B 档第二轮「原文永不删」的承诺。
-              if (prefs.keepBatches > 0 && compressed.length > prefs.keepBatches) {
-                const dropped = compressed.slice(0, compressed.length - prefs.keepBatches)
-                compressed = compressed.slice(compressed.length - prefs.keepBatches)
-                // ⚠️ 一次读-改-写删掉全部分卷（评审 I1：逐条并发删会丢更新 —— 每次写都基于
-                //    同一份陈旧快照，只有最后一次存活、其余被"复活"）
+              if (pruneCount > 0) {
+                const dropped = batches.slice(0, pruneCount)
                 try {
                   await deleteBatchOriginals(convId, dropped.map(b => b.batch))
                   renderLog('info', 'Agent', t('ccr.batchesPruned')
@@ -968,22 +981,15 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
                     .replace('{error}', String(e)))
                 }
               }
-              set(state => ({
-                conversations: state.conversations.map(c =>
-                  c.id === convId
-                    ? { ...c, messages: rest, compressed, rollingSummary: summaryWithReceipts, updatedAt: Date.now() }
-                    : c
-                ),
-              }))
-              get().persistCurrent(convId)
             }
           }
         } catch {
-          // 摘要失败降级：不压缩，走下方硬截断（历史行为，不阻断对话）
-          console.warn('[Agent] CCR 摘要生成失败，降级硬截断')
+          // 提交前失败时保留当前历史，仅按下方预算裁剪本轮发送副本。
+          renderLog('warn', 'Agent', t('ccr.compactionFailed'))
         }
       }
 
+      if (mySeq !== generationSeq || !get().generating) return
       // 构造历史消息（Token 感知窗口：上限 = 上面的 HISTORY_MAX_TOKENS，来自**用户偏好**
       // historyMaxTokens；CCR 压缩后剩余消息通常已达标。评审 Minor 9：注释别写死 4000）
       const afterCompress = get().conversations.find(c => c.id === convId)!
@@ -1713,9 +1719,8 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
 
   /**
    * B7：把压缩产物标为失效（历史变更后调用）。
-   * 为什么事件驱动而非指纹比对：`dependencyHash` 覆盖的是**被压缩的那批消息**，
-   * 而那批已移出历史、无从重算。rewind / 恢复原文都是"历史大改"，
-   * 摘要与当前历史必然不符 —— 直接标记：宁可不注入，也不让模型拿过期摘要当事实。
+   * 回退或恢复消息改变历史，直接标记已有摘要失效。批次指纹记录生成时使用的输入，
+   * 旧归档的指纹含义不同，因此归档恢复时沿用原有事件标记。
    */
   invalidateCompactions: () => {
     set(state => ({

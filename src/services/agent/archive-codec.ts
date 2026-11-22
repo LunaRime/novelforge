@@ -25,7 +25,7 @@ export interface CompressedBatch {
   beforeTokens?: number
   afterTokens?: number
   changeTokens?: number
-  /** 产物依赖的历史指纹（历史变更后失配 → invalidated） */
+  /** 生成摘要所用批次的消息指纹。旧归档可能保存压缩后剩余消息的 ID 指纹，仅供诊断。 */
   dependencyHash?: string
   invalidated?: boolean
   /** P1-2：保真检查结果（实体保留率；旧档案无此字段） */
@@ -33,12 +33,11 @@ export interface CompressedBatch {
 }
 
 /**
- * 会话依赖指纹（B7）：压缩产物（摘要/批次）是基于**当时的非 system 历史**生成的。
- * 历史变更（rewind / 恢复原文 / 编辑消息）后重算比对，失配即标 `invalidated` —— 失效产物**不注入**上下文。
+ * 以消息顺序、身份、角色和正文计算压缩依赖指纹。系统消息由请求侧组装，属于独立输入。
  */
 export function computeConversationDependencyHash(conv: { messages: AgentMessage[] }): string {
-  const ids = conv.messages.filter(m => m.role !== 'system').map(m => m.id)
-  return computePrefixFingerprint(ids.join('|'))
+  const history = conv.messages.filter(m => m.role !== 'system').map(m => [m.id, m.role, m.content])
+  return history.length > 0 ? computePrefixFingerprint(JSON.stringify(history)) : ''
 }
 
 /** 副作用回执（B5）：随压缩保留，供后续轮次核对"这批做过什么" */

@@ -4,7 +4,6 @@ import type { ArchivedArtifactCard } from './archived-artifact'
 import type { CompressedBatch } from '../services/agent/archive-codec'
 import type { SubAgentSession } from '../services/agent/subagent/types'
 
-/** 对话模式：Planning（深度推理）/ Fast（快速执行） */
 /** 思考等级（6 级）：quick → swift → balanced → reflective → deep → max */
 export type AgentMode = 'quick' | 'swift' | 'balanced' | 'reflective' | 'deep' | 'max'
 
@@ -66,7 +65,7 @@ export interface AgentConversation {
   modelId: string | null
   /** 角色试演：绑定的角色名（Agent 以该角色身份回复；无此字段为普通会话） */
   roleplayCharacter?: string
-  /** CCR：已压缩批次（保留 2-3 代原文，供压缩卡片展开恢复） */
+  /** 压缩批次。默认保留全部，数量上限由用户的保留偏好决定。 */
   compressed?: CompressedBatch[]
   /** CCR：滚动摘要（M1，注入 system 尾部标注节） */
   rollingSummary?: string
