@@ -8,6 +8,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { BaseWorkflowCommand } from './base-command'
 import type { StepCallbacks } from '../../../stores/workflow-store'
+import { LLMRequestBudgetError } from '../../../shared/llm-request-budget'
 
 vi.mock('../../ipc-client', () => ({
   ipc: { invoke: vi.fn().mockResolvedValue({ success: true }) },
@@ -15,19 +16,25 @@ vi.mock('../../ipc-client', () => ({
 vi.mock('../../render-logger', () => ({ renderLog: vi.fn() }))
 
 /** 流式脚本（onChunk 依次吐出原文；onDone 给清洗后文本） */
-const script = { chunks: [] as string[], cleaned: '' }
+const script = { chunks: [] as string[], cleaned: '', overflow: false, sentModel: undefined as string | undefined }
 
 vi.mock('../../../stores/llm-store', () => ({
   useLLMStore: {
     getState: () => ({
-      defaultModelId: 'm1',
+      defaultModelId: 'other-default',
       models: [{ id: 'm1', name: 'Test', modelName: 'test-model' }],
       getModelForPurpose: () => 'm1',
       cancelGeneration: vi.fn(),
       generateStream: async (
         _messages: unknown,
-        cbs: { onChunk: (c: string) => void; onDone: (t: string) => void },
+        cbs: { onChunk: (c: string) => void; onDone: (t: string) => void; onError: (error: string, code: 'context_budget_exceeded') => void },
+        modelId?: string,
       ) => {
+        script.sentModel = modelId
+        if (script.overflow) {
+          cbs.onError('预算超限', 'context_budget_exceeded')
+          return 'req-1'
+        }
         for (const c of script.chunks) cbs.onChunk(c)
         cbs.onDone(script.cleaned)
         return 'req-1'
@@ -53,9 +60,20 @@ const makeCallbacks = (): StepCallbacks => ({
 beforeEach(() => {
   script.chunks = []
   script.cleaned = ''
+  script.overflow = false
+  script.sentModel = undefined
 })
 
 describe('callLLM 流式原文保存（issue #34）', () => {
+  it('将厂商发送前的预算拒绝作为工作流错误传回', async () => {
+    script.overflow = true
+    const cmd = new StreamProbe()
+    const callbacks = makeCallbacks()
+    await expect(cmd.runLLM(callbacks)).rejects.toBeInstanceOf(LLMRequestBudgetError)
+    expect(script.sentModel).toBe('m1')
+    expect(callbacks.appendText).not.toHaveBeenCalled()
+    expect(cmd.streamText()).toBe('')
+  })
   it('reasoning-only response remains visible but cannot become successful document content', async () => {
     script.chunks = ['<think>Only reasoning</think>']
     script.cleaned = ''

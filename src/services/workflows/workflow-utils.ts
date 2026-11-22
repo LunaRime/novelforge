@@ -9,6 +9,7 @@
  */
 
 import { t } from '../../shared/locale'
+import { LLMRequestBudgetError } from '../../shared/llm-request-budget'
 import type { StepCallbacks } from '../../stores/workflow-store'
 import { ipc } from '../ipc-client'
 
@@ -717,6 +718,8 @@ export async function withRetry(
       return { ok: true, attempts: attempt + 1 }
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err)
+      // 同一份超预算输入再次提交仍会被拒绝，直接保留可操作的失败原因。
+      if (err instanceof LLMRequestBudgetError) return { ok: false, error: errMsg, attempts: attempt + 1 }
       if (attempt < maxRetries) {
         callbacks.log(t('log.retryFailed').replace('{label}', label).replace('{n}', String(attempt + 1)).replace('{err}', errMsg))
       } else {

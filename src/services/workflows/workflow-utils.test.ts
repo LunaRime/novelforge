@@ -4,11 +4,19 @@
  * 历史问题：本文件曾是 parseMarkdownTable 的内联副本（与实现漂移：HEADER_ALIASES 子集、
  * 缺 isCharacter 分支）——改实现不改进测试会误报/漏报。现直接 import 生产模块。
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
+import { LLMRequestBudgetError } from '../../shared/llm-request-budget'
 import {
   parseMarkdownTable, robustParseJSON, extractAndRepairJSON, splitCharacterUpdateSections,
-  extractThinkingTags, buildThinkingPrefixedOutput,
+  extractThinkingTags, buildThinkingPrefixedOutput, withRetry,
 } from './workflow-utils'
+
+it('工作流重试封装收到本地预算拒绝时停止原请求的重试', async () => {
+  const execute = vi.fn(async () => { throw new LLMRequestBudgetError('预算超限') })
+  const callbacks = { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn() }
+  expect(await withRetry(execute, 2, '模型生成', callbacks)).toEqual({ ok: false, error: '预算超限', attempts: 1 })
+  expect(execute).toHaveBeenCalledOnce()
+})
 
 describe('parseMarkdownTable', () => {
   describe('审稿表格解析 (Bug Fix)', () => {
