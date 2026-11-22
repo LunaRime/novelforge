@@ -18,6 +18,7 @@ export function buildCcrSummaryPrompt(
   batchText: string,
   hints?: string[],
   maxTokens?: number,
+  manual?: { focus?: string },
 ): string {
   // P1-1：固定分节的标题字符串单一来源——prompt 里的 {facts}/{instructions}/{tasks}/{decisions}
   // 由分节标题键填充；注入端（context-builder.trimSessionSummary）按同源值跨语言裁剪
@@ -35,12 +36,16 @@ export function buildCcrSummaryPrompt(
   if (hints && hints.length > 0) {
     parts.push(`${t('ccr.learnedHintsHeader')}\n${hints.map(h => `- ${h}`).join('\n')}`)
   }
+  if (manual?.focus) {
+    // 焦点仅调整摘要关注的位置，固定分节和原有约束仍然适用。
+    parts.push(t('ccr.commandFocusPrompt').replace('{focus}', () => JSON.stringify(manual.focus)))
+  }
   if (oldSummary) {
     parts.push(`${t('ccr.oldSummaryLabel')}\n${oldSummary}`)
   }
   parts.push(`${t('ccr.batchLabel')}\n${batchText}`)
   // P3 SharedContext：提取指令追在批文本之后（机器锚点 [可复用事实] 三语字面量一致）
-  parts.push(t('ccr.sharedFactsInstruction'))
+  if (!manual) parts.push(t('ccr.sharedFactsInstruction'))
   return parts.join('\n\n')
 }
 
@@ -87,6 +92,8 @@ export async function generateConversationSummary(opts: {
   maxTokens?: number
   /** 项目、会话或摘要路由变化时，停止后续分块和事实写入。 */
   isSourceCurrent?: () => boolean
+  /** 手动候选只生成摘要和费用，项目记忆仍由原来的自动入口维护。 */
+  manual?: { focus?: string; onUsage: (cost: number | null) => void }
 }): Promise<string> {
   const batchText = opts.batch
     .map(m => `${m.role === 'user' ? t('ccr.roleUser') : t('ccr.roleAssistant')}: ${m.content}`)
@@ -116,24 +123,30 @@ export async function generateConversationSummary(opts: {
     if (calls === MAX_SUMMARY_CALLS) throw new Error(t('ccr.requestCallLimit'))
     // 先为固定指令、旧摘要、学习提示及消息封套留足空间，剩余额度才可装入原文。
     // 用厂商适配器相同的文本封套估算 UTF-8 字节，主进程在实际发送前复核。
-    const base = buildCcrSummaryPrompt(rolling, '', opts.hints, outputTokens)
+    const base = buildCcrSummaryPrompt(rolling, '', opts.hints, outputTokens, opts.manual)
     const requiredInputTokens = textEncoder.encode(JSON.stringify(providerTextInput(model?.protocol, summaryMessages(base)))).byteLength
     const { fits, remainingInputTokens } = planRequestBudget(capability, { ...budgetOptions, requiredInputTokens })
     const end = findChunkEnd(batchText, offset, remainingInputTokens)
     if (!fits || (end === offset && offset < batchText.length)) throw new Error(t('ccr.requestTooLarge'))
 
-    const prompt = buildCcrSummaryPrompt(rolling, batchText.slice(offset, end), opts.hints, outputTokens)
-    rolling = await requestSummary(models, mid, model, prompt, outputTokens)
+    const prompt = buildCcrSummaryPrompt(rolling, batchText.slice(offset, end), opts.hints, outputTokens, opts.manual)
+    const response = await requestSummary(models, mid, model, prompt, outputTokens)
+    rolling = response.content
+    opts.manual?.onUsage(response.cost)
     if (!rolling.trim()) throw new Error(t('ccr.emptySummary'))
-    for (const fact of parseSharedFacts(rolling)) facts.add(fact)
+    if (!opts.manual) {
+      for (const fact of parseSharedFacts(rolling)) facts.add(fact)
+    }
     offset = end
     calls++
   } while (offset < batchText.length)
 
   if (opts.isSourceCurrent?.() === false) throw new RuntimeScopeChanged()
   // 所有分块成功后才合并写入，避免失败或取消时发布部分事实。
-  await upsertSharedFacts([...facts], opts.isSourceCurrent)
-  if (opts.isSourceCurrent?.() === false) throw new RuntimeScopeChanged()
+  if (!opts.manual) {
+    await upsertSharedFacts([...facts], opts.isSourceCurrent)
+    if (opts.isSourceCurrent?.() === false) throw new RuntimeScopeChanged()
+  }
   return rolling
 }
 
@@ -143,7 +156,7 @@ async function requestSummary(
   model: ModelProfile | undefined,
   prompt: string,
   maxTokens: number,
-): Promise<string> {
+): Promise<{ content: string; cost: number | null }> {
   const startTime = Date.now()
   const response = await models.generate(summaryMessages(prompt), mid, { temperature: 0.2, priority: 12, maxTokens })
   const duration = Date.now() - startTime
@@ -165,10 +178,10 @@ async function requestSummary(
   }
 
   // 落库 purpose 'ccr_summary'（区别于 agent 面板调用，P2 缓存命中/成本统计可区分）
+  const cost = usage && model
+    ? calculateCost(model, usage.promptTokens, usage.completionTokens, (usage.cachedTokens ?? 0) > 0).totalCost
+    : null
   try {
-    const cost = usage && model
-      ? calculateCost(model, usage.promptTokens, usage.completionTokens, (usage.cachedTokens ?? 0) > 0).totalCost
-      : 0
     await ipc.invoke('db:log-llm-call', {
       model_id: mid,
       model_name: model?.name ?? model?.modelName ?? '',
@@ -180,11 +193,11 @@ async function requestSummary(
       duration_ms: duration,
       success: 1,
       error_message: '',
-      cost,
+      cost: cost ?? 0,
     })
   } catch {
     // 日志失败不影响压缩主流程
   }
 
-  return response.content
+  return { content: response.content, cost }
 }

@@ -244,6 +244,20 @@ describe('SharedContext：压缩摘要附带提取可复用事实（P3）', () =
     expect(writes).toHaveLength(0)
   })
 
+  it('手动候选记录用量并传达焦点，生成期间不写项目记忆', async () => {
+    const onUsage = vi.fn()
+    mockLlmState.generate.mockResolvedValue({ success: true, content: '摘要\n\n[可复用事实]\n- 预览候选' })
+    await generateConversationSummary({
+      oldSummary: '', batch: batchMsg, modelId: 'agent-model',
+      manual: { focus: '保留 $1 角色决策', onUsage },
+    })
+    const prompt = mockLlmState.generate.mock.calls[0][0][0].content
+    expect(prompt).toContain('保留 $1 角色决策')
+    expect(prompt).not.toContain(t('ccr.sharedFactsInstruction'))
+    expect(onUsage).toHaveBeenCalledExactlyOnceWith(null)
+    expect(mockIpcInvoke.mock.calls.some(c => c[0] === 'memory:read' || c[0] === 'memory:write')).toBe(false)
+  })
+
   it('读取 shared.md 时来源失效，阻止写回并丢弃摘要结果', async () => {
     let current = true
     mockLlmState.generate.mockResolvedValue({ success: true, content: '摘要\n\n[可复用事实]\n- 迟到事实' })

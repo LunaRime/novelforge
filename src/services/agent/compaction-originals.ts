@@ -88,6 +88,25 @@ export async function readBatchOriginal(convId: string, batch: number): Promise<
   return messages.length ? messages : null
 }
 
+/** 批量读取恢复所需的原文，在显示层解码前按存盘的消息内容校验。 */
+export async function readOriginalsForRestore(
+  convId: string,
+  batches: Array<{ batch: number; original: AgentMessage[]; originalCount?: number; recoverable?: boolean }>,
+  validate: (batch: number, messages: AgentMessage[]) => boolean,
+): Promise<Map<number, AgentMessage[]> | null> {
+  const file = batches.some(batch => !batch.original.length) ? await readAll(convId) : null
+  const originals = new Map<number, AgentMessage[]>()
+  for (const batch of batches) {
+    const messages = batch.original.length ? batch.original : file?.batches[String(batch.batch)]
+    if ((!batch.original.length && batch.recoverable === false) || !Array.isArray(messages) || !messages.length
+      || (batch.originalCount !== undefined && messages.length !== batch.originalCount)
+      || messages.some(message => !message || typeof message.id !== 'string' || typeof message.content !== 'string')
+      || !validate(batch.batch, messages)) return null
+    originals.set(batch.batch, messages.map(decodeArchivedMessageEvents))
+  }
+  return originals
+}
+
 /** 删除会话的全部分卷（会话删除时级联调用） */
 export async function deleteAllOriginals(convId: string): Promise<void> {
   await mutateOriginals(convId, async () => {

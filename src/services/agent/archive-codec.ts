@@ -21,13 +21,15 @@ export interface CompressedBatch {
   originalCount?: number
   /** 原文可在分卷中恢复（展开原文 / 重生成摘要的前提） */
   recoverable?: boolean
-  /** 真实降幅（面板展示；旧档案无此字段时回落到 originalTokens - estimateTokens(summary)） */
+  /** 同口径计算的历史占用变化；旧归档可能没有这些读数。 */
   beforeTokens?: number
   afterTokens?: number
   changeTokens?: number
   /** 生成摘要所用批次的消息指纹。旧归档可能保存压缩后剩余消息的 ID 指纹，仅供诊断。 */
   dependencyHash?: string
   invalidated?: boolean
+  /** 显式压缩的稳定标识和原文恢复锚点，不依赖可能复用的旧批号。 */
+  manualCheckpoint?: { id: string; nextMessageId: string; originalHash: string }
   /** P1-2：保真检查结果（实体保留率；旧档案无此字段） */
   fidelity?: { extracted: number; retained: number; ratio: number }
 }
@@ -101,6 +103,14 @@ export function extractSideEffectReceipts(messages: AgentMessage[]): SideEffectR
     bytes += size
   }
   return capped
+}
+
+/** 把可核对的工具回执放在摘要开头，避免注入长度裁剪时先丢回执。 */
+export function prependCompactionReceipts(batch: AgentMessage[], summary: string): string {
+  const receipts = extractSideEffectReceipts(batch)
+  return receipts.length > 0
+    ? `${t('ccr.receiptsHeader')}\n${receipts.map(r => `- ${r.tool} → ${r.target} (${r.outcome})`).join('\n')}\n\n${summary}`
+    : summary
 }
 
 /**
