@@ -18,8 +18,7 @@ import { SemanticLabel } from '../../ui/SemanticLabel'
  * CCR 压缩事件卡片（B 档第二轮 T7）
  *
  * 三处与本轮之前不同：
- * - **真实降幅**：读后端实测的 `beforeTokens → afterTokens`（旧实现用"原文 − 摘要"估算，
- *   既非真实请求降幅、也不含注入截断）
+ * - **历史占用变化**：使用压缩前后同口径的历史 token 读数。模型实发用量单独记录。
  * - **原文按需读分卷**：原文已移出会话 JSON，展开时才从 `.originals.json` 取
  * - **回执独立成段**：副作用回执与摘要正文分开渲染，便于核对"这批做过什么"
  *
@@ -38,13 +37,15 @@ export default function CompressedBatchCard({ batch, summaryStale = false }: {
   const [regenerateError, setRegenerateError] = useState<string | null>(null)
   const loadBatchOriginal = useAgentStore(s => s.loadBatchOriginal)
   const removeCompaction = useAgentStore(s => s.removeCompaction)
+  const requestManualCompaction = useAgentStore(s => s.requestManualCompaction)
+  const savingCompaction = useAgentStore(s => s.manualCompaction?.stage === 'saving')
   const regenerateBatchSummary = useAgentStore(s => s.regenerateBatchSummary)
   const generating = useAgentStore(s => s.generating)
 
-  // 真实降幅（B2）；旧档案无实测值时回落到估算
-  const hasRealDelta = batch.changeTokens !== undefined
+  // 优先展示归档记录的前后读数。旧批次可能只记录了原文大小。
+  const hasRecordedDelta = batch.changeTokens !== undefined
   const before = batch.beforeTokens ?? batch.originalTokens
-  const after = batch.afterTokens ?? Math.max(0, batch.originalTokens - (hasRealDelta ? batch.changeTokens! : 0))
+  const after = batch.afterTokens ?? Math.max(0, batch.originalTokens - (batch.changeTokens ?? 0))
   const savedTokens = before - after
 
   // 回执拆段展示（B5）：按**全语变体**定位（切语言后旧摘要仍能被正确拆分）；取最早命中者
@@ -72,6 +73,7 @@ export default function CompressedBatchCard({ batch, summaryStale = false }: {
   const inlineOriginals = batch.original ?? []
   const hasInline = inlineOriginals.length > 0
   const recoverable = batch.recoverable !== false || hasInline
+  const checkpointId = batch.manualCheckpoint?.id
 
   const handleToggle = async () => {
     if (!expanded && originals === null) {
@@ -120,7 +122,7 @@ export default function CompressedBatchCard({ batch, summaryStale = false }: {
         >
           {t('ccr.compressedNotice').replace('{n}', String(batch.originalTokens))}
           {savedTokens > 0 && ` · ${t('ccr.savedTokens').replace('{n}', String(savedTokens))}`}
-          {hasRealDelta && ` (${before} → ${after})`}
+          {hasRecordedDelta && ` (${before} → ${after})`}
           {batch.invalidated && ` · ${t('ccr.batchInvalidated')}`}
           {/* P1-2：保真告警标注（只标注不拦截——历史仍按降幅判定正常替换） */}
           {batch.fidelity && shouldWarnFidelity(batch.fidelity) && (
@@ -145,9 +147,12 @@ export default function CompressedBatchCard({ batch, summaryStale = false }: {
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => void removeCompaction(batch.batch)}
+            disabled={savingCompaction}
+            onClick={() => void (checkpointId
+              ? requestManualCompaction(`--restore ${checkpointId}`)
+              : removeCompaction(batch.batch))}
           >
-            {t('ccr.removeCompaction')}
+            {t(checkpointId ? 'ccr.commandRestore' : 'ccr.removeCompaction')}
           </Button>
           {needsRegenerate && (
             <Button
@@ -185,6 +190,7 @@ export default function CompressedBatchCard({ batch, summaryStale = false }: {
             className="mt-2 max-h-48 overflow-y-auto rounded px-2 py-1"
             style={{ backgroundColor: 'var(--color-active)' }}
           >
+            {checkpointId && <code className="mb-2 block break-all">/compact --restore {checkpointId}</code>}
             {(originals ?? []).map(m => (
               <div key={m.id} className="mb-1">
                 <span style={{ color: 'var(--color-text-secondary)' }}>

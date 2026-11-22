@@ -30,6 +30,7 @@ import FilePickerMenu from './FilePickerMenu'
 import { PopoverSurface } from '../../ui/PopoverSurface'
 import ThinkingLevelSlider, { ThinkingLevelIcon } from '../../ui/ThinkingLevelSlider'
 import { useAgentComposerDraft, useAgentPanelScope } from './agent-panel-session'
+import { isCompactCommand } from '../../../services/agent/compact-command'
 import '../runtime-panels.css'
 import './agent-popovers.css'
 import {
@@ -54,6 +55,8 @@ function AgentComposer() {
   const { t } = useTranslation()
   // 原子 selector：action/原始值引用稳定，流式期间不随整 store 每 50ms 重渲染
   const generating = useAgentStore(s => s.generating)
+  const savingCompaction = useAgentStore(s => s.manualCompaction?.stage === 'saving'
+    && s.manualCompaction.conversationId === s.activeConversationId)
   const sendMessage = useAgentStore(s => s.sendMessage)
   const cancelGeneration = useAgentStore(s => s.cancelGeneration)
   const setModelId = useAgentStore(s => s.setModelId)
@@ -188,18 +191,19 @@ function AgentComposer() {
     textareaRef.current?.focus()
   }, [setInputText])
 
-  /** 发送或停止 */
+  // 生成期间提交压缩命令会排队。普通输入仍沿用发送键的停止行为。
+  const stopping = generating && !isCompactCommand(inputText)
   const handleSendOrStop = useCallback(async () => {
-    if (generating) {
+    if (stopping) {
       await cancelGeneration()
       return
     }
-    if (!inputText.trim()) return
+    if (!inputText.trim() || savingCompaction) return
     const text = inputText
     setPreviewFormat(false)
     setInputText('')
     await sendMessage(text)
-  }, [generating, inputText, sendMessage, cancelGeneration, setInputText])
+  }, [stopping, savingCompaction, inputText, sendMessage, cancelGeneration, setInputText])
 
   /** 键盘事件：Enter 发送，Shift+Enter 换行 */
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -221,7 +225,7 @@ function AgentComposer() {
     }
   }
 
-  const canSend = !generating && inputText.trim().length > 0
+  const canSend = !savingCompaction && inputText.trim().length > 0
 
   return (
     <div
@@ -484,13 +488,13 @@ function AgentComposer() {
           <button
             type="button"
             onClick={handleSendOrStop}
-            disabled={!generating && !canSend}
+            disabled={!stopping && !canSend}
             className="nf-agent-send grid size-8 place-items-center rounded-lg"
-            data-generating={generating || undefined}
-            title={generating ? t('agent.stopGen') : t('agent.sendMsg')}
-            aria-label={generating ? t('agent.stopGen') : t('agent.sendMsg')}
+            data-generating={stopping || undefined}
+            title={stopping ? t('agent.stopGen') : t('agent.sendMsg')}
+            aria-label={stopping ? t('agent.stopGen') : t('agent.sendMsg')}
           >
-            {generating ? (
+            {stopping ? (
               <Square size={10} fill="currentColor" />
             ) : (
               <ArrowRight size={13} strokeWidth={2.5} />

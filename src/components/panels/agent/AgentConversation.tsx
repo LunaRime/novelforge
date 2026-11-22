@@ -11,6 +11,7 @@ import AgentMessage from './AgentMessage'
 import AgentInputBox from './AgentInputBox'
 import AgentMemoryView from './AgentMemoryView'
 import CompressedBatchCard from './CompressedBatchCard'
+import ManualCompactionCard from './ManualCompactionCard'
 import ContextBudgetBar from './ContextBudgetBar'
 import SubAgentSessionCard from './SubAgentSessionCard'
 import SubAgentConfirmCard from './SubAgentConfirmCard'
@@ -231,6 +232,7 @@ function ActiveConversation({ scope, conversationId }: { scope: string; conversa
   // 原子 selector：generating 为原始布尔；activeConv 订阅活跃会话对象（流式期间消息变化需重渲染）
   const generating = useAgentStore(s => s.generating)
   const activeConv = useAgentStore(s => s.conversations.find(c => c.id === s.activeConversationId) ?? null)
+  const compactionView = useAgentStore(s => s.manualCompaction?.conversationId === conversationId ? s.manualCompaction : null)
   const { t } = useTranslation()
   const scrollRef = useRef<HTMLDivElement>(null)
   const [isAtBottom, setIsAtBottom] = useState(() => readAgentPosition(scope, conversationId)?.following ?? true)
@@ -245,7 +247,7 @@ function ActiveConversation({ scope, conversationId }: { scope: string; conversa
   // 消息变化时自动滚动到底部
   useEffect(() => {
     if (isAtBottom && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight
-  }, [activeConv?.messages, generating, isAtBottom])
+  }, [activeConv?.messages, compactionView, generating, isAtBottom])
 
   // 监听滚动位置判断是否在底部
   const handleScroll = () => {
@@ -417,6 +419,7 @@ function ActiveConversation({ scope, conversationId }: { scope: string; conversa
             if (!lastAssistant || !generating || !lastAssistant.streaming) return null
             return <RunningStatus startTime={lastAssistant.createdAt} running progress={agentProgress} />
           })()}
+          <ManualCompactionCard conversationId={conversationId} />
           {/* 线② 2b：对话内工作流进度入口（单行折叠组，详情在底部任务面板） */}
           <div className="mt-2">
             <WorkflowProgressEntry />
