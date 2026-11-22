@@ -1,6 +1,7 @@
 # i18n 字典重构设计（2026-09-25）
 
 > **状态：✅ 已实施（2026-09-25，路径 A）**
+> 后续的硬编码漏译检查、词条维护与性能验收见[国际化第二阶段计划](../../ai-memory-context-delivery/12-i18n-maintenance-and-coverage.md)。
 > 配套 skill：`.agents/skills/i18n-architecture/SKILL.md`（本地，gitignore）
 > 相关：`i18n-standard`（内容规范）、`src/shared/i18n-key-guard.test.ts`（守卫）
 
