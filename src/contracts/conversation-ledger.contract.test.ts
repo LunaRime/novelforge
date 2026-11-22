@@ -3,9 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
-import { openConversationRepository, type ConversationRepository } from '../../electron/agent-context/conversation-repository'
-import { CONVERSATION_SCHEMA_VERSION } from '../../electron/agent-context/schema'
-import type { ConversationEventInput } from '../core/ports/conversation'
+import { openConversationRepository, ConversationRepository } from '../../electron/agent-context/conversation-repository'
+import { ConversationBlobStore } from '../../electron/agent-context/blob-store'
+import { CONVERSATION_SCHEMA_VERSION, CONVERSATION_SCHEMA_V1 } from '../../electron/agent-context/schema'
+import { submitChatCheckpoint, type ConversationEventInput, type PreparedChatCheckpoint } from '../core'
 
 const branch = { conversationId: 'conversation-a', branchId: 'branch-a', projectId: 'project-a' }
 const roots: string[] = []
@@ -141,8 +142,135 @@ describe('SQLite 会话账本', () => {
 
     const unrelated = tempRoot()
     const unrelatedDb = inspect(unrelated)
-    unrelatedDb.exec('CREATE TABLE other_app (data TEXT); INSERT INTO other_app VALUES (\'保留\')')
+    unrelatedDb.exec('CREATE TABLE sqliteextra (data TEXT); INSERT INTO sqliteextra VALUES (\'保留\')')
     expect(() => open(unrelated)).toThrow(/database/i)
-    expect(unrelatedDb.prepare('SELECT data FROM other_app').get()).toEqual({ data: '保留' })
+    expect(unrelatedDb.prepare('SELECT data FROM sqliteextra').get()).toEqual({ data: '保留' })
+  })
+})
+
+function preparedCheckpoint(repo: ConversationRepository): PreparedChatCheckpoint {
+  const source = repo.readSnapshot(branch)!
+  return {
+    source, checkpointId: 'checkpoint-a', firstEventSeq: 1, lastEventSeq: source.eventWatermark,
+    sourceManifestHash: repo.manifestForRange(source, 1, source.eventWatermark)!,
+  }
+}
+
+describe('SQLite 检查点与独立 schema 升级', () => {
+  it('空库和 v1 升级使用同一 schema，保留旧事件及重试回执', () => {
+    const root = tempRoot()
+    const db = inspect(root)
+    db.exec(CONVERSATION_SCHEMA_V1)
+    const old = new ConversationRepository(db, new ConversationBlobStore(join(root, 'blobs')))
+    const source = old.createChat(branch)!
+    const event = message('legacy')
+    expect(old.appendEvents(source, 'legacy-operation', [event])).toMatchObject({ status: 'appended' })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 1 })
+
+    const upgraded = open(root)
+    const freshRoot = tempRoot()
+    open(freshRoot)
+    const freshDb = inspect(freshRoot)
+    const schema = (connection: DatabaseSync) => connection.prepare(
+      "SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name",
+    ).all()
+    expect(schema(db)).toEqual(schema(freshDb))
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: CONVERSATION_SCHEMA_VERSION })
+    const head = upgraded.readSnapshot(branch)!
+    expect(upgraded.readEvents(head)).toEqual([{ ...event, seq: 1 }])
+    expect(upgraded.appendEvents(source, 'legacy-operation', [event])).toEqual({ status: 'already-appended', snapshot: head })
+  })
+
+  it('升级第二条 DDL 失败时整个迁移回滚，旧版本可重开', () => {
+    const root = tempRoot()
+    const db = inspect(root)
+    db.exec(CONVERSATION_SCHEMA_V1)
+    db.exec('CREATE TABLE conversation_active_checkpoints (test_only INTEGER)')
+    expect(() => open(root)).toThrow(/already exists/)
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 1 })
+    expect(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'conversation_checkpoints'").get()).toBeUndefined()
+    db.exec('DROP TABLE conversation_active_checkpoints')
+    expect(open(root).createChat(branch)).not.toBeNull()
+  })
+
+  it('通过 Core 提交检查点，重启后头指针可读且原始历史可恢复', async () => {
+    const root = tempRoot()
+    const repo = open(root)
+    const initial = repo.createChat(branch)!
+    expect(repo.appendEvents(initial, 'append', [message('original')])).toMatchObject({ status: 'appended' })
+    const checkpoint = preparedCheckpoint(repo)
+    const summary = repo.storeBlob(Buffer.from('待提交摘要'))
+
+    expect(repo.stageCheckpoint(checkpoint, summary)).toEqual({ status: 'staged' })
+    expect(repo.stageCheckpoint(checkpoint, summary)).toEqual({ status: 'already-staged' })
+    expect(repo.readActiveCheckpoint(checkpoint.source)).toBeNull()
+    expect(await submitChatCheckpoint(checkpoint, repo)).toEqual({ status: 'committed', checkpointId: checkpoint.checkpointId })
+    repo.close()
+
+    const recovered = open(root)
+    const head = recovered.readSnapshot(branch)!
+    expect(head).toEqual({ ...checkpoint.source, revision: checkpoint.source.revision + 1 })
+    expect(recovered.readActiveCheckpoint(head)).toEqual({
+      checkpoint, summary, committedRevision: head.revision,
+    })
+    expect(recovered.readActiveCheckpoint(checkpoint.source)).toBeNull()
+    expect(recovered.readEvents(head)).toEqual([{ ...message('original'), seq: 1 }])
+    expect(await submitChatCheckpoint(checkpoint, recovered)).toEqual({
+      status: 'already-committed', checkpointId: checkpoint.checkpointId,
+    })
+    expect(await submitChatCheckpoint({ ...checkpoint, sourceManifestHash: 'wrong' }, recovered)).toEqual({ status: 'conflict' })
+  })
+
+  it('检查点拒绝过期 revision，引用的原文或摘要缺损时拒绝安装', async () => {
+    const root = tempRoot()
+    const repo = open(root)
+    const source = repo.createChat(branch)!
+    const original = repo.storeBlob(Buffer.from('原始回执'))
+    const event: ConversationEventInput = { ...message('m1'), payload: { kind: 'blob', ref: original } }
+    repo.appendEvents(source, 'append', [event])
+    const checkpoint = preparedCheckpoint(repo)
+    const summary = repo.storeBlob(Buffer.from('草稿摘要'))
+    expect(repo.stageCheckpoint({ ...checkpoint, sourceManifestHash: 'wrong' }, summary)).toEqual({ status: 'conflict' })
+    expect(repo.stageCheckpoint(checkpoint, summary)).toEqual({ status: 'staged' })
+    const originalPath = join(root, 'blobs', `${original.sha256}.bin`)
+    rmSync(originalPath)
+    expect(await submitChatCheckpoint(checkpoint, repo)).toEqual({ status: 'conflict' })
+    expect(repo.readSnapshot(branch)).toEqual(checkpoint.source)
+    repo.storeBlob(Buffer.from('原始回执'))
+
+    const summaryPath = join(root, 'blobs', `${summary.sha256}.bin`)
+    writeFileSync(summaryPath, '损坏文件')
+    expect(await submitChatCheckpoint(checkpoint, repo)).toEqual({ status: 'conflict' })
+    expect(repo.readActiveCheckpoint(checkpoint.source)).toBeNull()
+    rmSync(summaryPath)
+    repo.storeBlob(Buffer.from('草稿摘要'))
+
+    expect(repo.appendEvents(checkpoint.source, 'newer', [message('m2')])).toMatchObject({ status: 'appended' })
+    expect(await submitChatCheckpoint(checkpoint, repo)).toEqual({ status: 'conflict' })
+    expect(repo.readEvents(repo.readSnapshot(branch)!)?.map(event => event.eventId)).toEqual(['m1', 'm2'])
+  })
+
+  it('安装检查点末尾写入失败时恢复旧头指针和版本，原请求可重试', async () => {
+    const root = tempRoot()
+    const repo = open(root)
+    const initial = repo.createChat(branch)!
+    repo.appendEvents(initial, 'append', [message('original')])
+    const first = preparedCheckpoint(repo)
+    const summary = repo.storeBlob(Buffer.from('摘要'))
+    repo.stageCheckpoint(first, summary)
+    await submitChatCheckpoint(first, repo)
+    const previous = repo.readSnapshot(branch)!
+    const second = { ...preparedCheckpoint(repo), checkpointId: 'checkpoint-b' }
+    repo.stageCheckpoint(second, summary)
+
+    const db = inspect(root)
+    db.exec(`CREATE TRIGGER fail_rev BEFORE UPDATE OF revision ON conversations
+      BEGIN SELECT RAISE(ABORT, 'test interrupted checkpoint'); END;`)
+    await expect(submitChatCheckpoint(second, repo)).rejects.toThrow('test interrupted checkpoint')
+    expect(repo.readSnapshot(branch)).toEqual(previous)
+    expect(repo.readActiveCheckpoint(previous)?.checkpoint.checkpointId).toBe(first.checkpointId)
+    db.exec('DROP TRIGGER fail_rev')
+    expect(await submitChatCheckpoint(second, repo)).toEqual({ status: 'committed', checkpointId: second.checkpointId })
+    expect(repo.readActiveCheckpoint(repo.readSnapshot(branch)!)?.checkpoint.checkpointId).toBe(second.checkpointId)
   })
 })

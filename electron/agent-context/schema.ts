@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 
 // 独立会话库使用自己的 application_id 和版本，不占用作品库的 user_version。
 const APPLICATION_ID = 0x4e464147
-export const CONVERSATION_SCHEMA_VERSION = 1
+export const CONVERSATION_SCHEMA_VERSION = 2
 
 export function withConversationTransaction<T>(db: DatabaseSync, work: () => T): T {
   db.exec('BEGIN IMMEDIATE')
@@ -22,50 +22,73 @@ export function migrateConversationSchema(db: DatabaseSync): void {
   withConversationTransaction(db, () => {
     const { user_version: version } = db.prepare('PRAGMA user_version').get() as { user_version: number }
     const { application_id: applicationId } = db.prepare('PRAGMA application_id').get() as { application_id: number }
-    const empty = !db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get()
+    const empty = !db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1").get()
 
     // 只初始化空库或本模块已标记的库，保留其他 SQLite 文件和未来版本。
     if (applicationId !== APPLICATION_ID && !(applicationId === 0 && version === 0 && empty)) {
       throw new Error('Not a NovelForge conversation database')
     }
-    if (version > CONVERSATION_SCHEMA_VERSION) throw new Error('Unsupported conversation schema version')
-    if (version !== 0) return
-
-    db.exec(`
-      CREATE TABLE conversations (
-        conversation_id TEXT PRIMARY KEY NOT NULL,
-        project_id TEXT,
-        revision INTEGER NOT NULL CHECK (revision >= 0)
-      ) STRICT;
-      CREATE TABLE conversation_branches (
-        conversation_id TEXT NOT NULL REFERENCES conversations(conversation_id) ON DELETE CASCADE,
-        branch_id TEXT NOT NULL,
-        event_watermark INTEGER NOT NULL CHECK (event_watermark >= 0),
-        PRIMARY KEY (conversation_id, branch_id)
-      ) STRICT;
-      CREATE TABLE conversation_events (
-        conversation_id TEXT NOT NULL,
-        branch_id TEXT NOT NULL,
-        seq INTEGER NOT NULL CHECK (seq > 0),
-        event_id TEXT NOT NULL,
-        event_json TEXT NOT NULL,
-        event_hash TEXT NOT NULL,
-        PRIMARY KEY (conversation_id, branch_id, seq),
-        UNIQUE (conversation_id, branch_id, event_id),
-        FOREIGN KEY (conversation_id, branch_id) REFERENCES conversation_branches ON DELETE CASCADE
-      ) STRICT;
-      CREATE TABLE conversation_append_operations (
-        conversation_id TEXT NOT NULL,
-        branch_id TEXT NOT NULL,
-        operation_id TEXT NOT NULL,
-        request_hash TEXT NOT NULL,
-        result_revision INTEGER NOT NULL,
-        result_watermark INTEGER NOT NULL,
-        PRIMARY KEY (conversation_id, branch_id, operation_id),
-        FOREIGN KEY (conversation_id, branch_id) REFERENCES conversation_branches ON DELETE CASCADE
-      ) STRICT;
-      PRAGMA application_id = ${APPLICATION_ID};
-      PRAGMA user_version = 1;
-    `)
+    if (version < 0 || version > CONVERSATION_SCHEMA_VERSION) throw new Error('Unsupported conversation schema version')
+    // 首建和升级走同一路径。版本声明与所有变更一起提交，失败后保持原版本。
+    if (version === 0) db.exec(CONVERSATION_SCHEMA_V1)
+    if (version < 2) db.exec(CONVERSATION_SCHEMA_V2)
   })
 }
+
+export const CONVERSATION_SCHEMA_V1 = `
+  CREATE TABLE conversations (
+    conversation_id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT,
+    revision INTEGER NOT NULL CHECK (revision >= 0)
+  ) STRICT;
+  CREATE TABLE conversation_branches (
+    conversation_id TEXT NOT NULL REFERENCES conversations(conversation_id) ON DELETE CASCADE,
+    branch_id TEXT NOT NULL,
+    event_watermark INTEGER NOT NULL CHECK (event_watermark >= 0),
+    PRIMARY KEY (conversation_id, branch_id)
+  ) STRICT;
+  CREATE TABLE conversation_events (
+    conversation_id TEXT NOT NULL,
+    branch_id TEXT NOT NULL,
+    seq INTEGER NOT NULL CHECK (seq > 0),
+    event_id TEXT NOT NULL,
+    event_json TEXT NOT NULL,
+    event_hash TEXT NOT NULL,
+    PRIMARY KEY (conversation_id, branch_id, seq),
+    UNIQUE (conversation_id, branch_id, event_id),
+    FOREIGN KEY (conversation_id, branch_id) REFERENCES conversation_branches ON DELETE CASCADE
+  ) STRICT;
+  CREATE TABLE conversation_append_operations (
+    conversation_id TEXT NOT NULL,
+    branch_id TEXT NOT NULL,
+    operation_id TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    result_revision INTEGER NOT NULL,
+    result_watermark INTEGER NOT NULL,
+    PRIMARY KEY (conversation_id, branch_id, operation_id),
+    FOREIGN KEY (conversation_id, branch_id) REFERENCES conversation_branches ON DELETE CASCADE
+  ) STRICT;
+  PRAGMA application_id = ${APPLICATION_ID};
+  PRAGMA user_version = 1;
+`
+
+const CONVERSATION_SCHEMA_V2 = `
+  CREATE TABLE conversation_checkpoints (
+    conversation_id TEXT NOT NULL,
+    branch_id TEXT NOT NULL,
+    checkpoint_id TEXT NOT NULL,
+    intent_json TEXT NOT NULL,
+    intent_hash TEXT NOT NULL,
+    committed_revision INTEGER CHECK (committed_revision > 0),
+    PRIMARY KEY (conversation_id, branch_id, checkpoint_id),
+    FOREIGN KEY (conversation_id, branch_id) REFERENCES conversation_branches ON DELETE CASCADE
+  ) STRICT;
+  CREATE TABLE conversation_active_checkpoints (
+    conversation_id TEXT NOT NULL,
+    branch_id TEXT NOT NULL,
+    checkpoint_id TEXT NOT NULL,
+    PRIMARY KEY (conversation_id, branch_id),
+    FOREIGN KEY (conversation_id, branch_id, checkpoint_id) REFERENCES conversation_checkpoints ON DELETE CASCADE
+  ) STRICT;
+  PRAGMA user_version = 2;
+`

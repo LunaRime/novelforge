@@ -3,9 +3,10 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
-  hasIdentity, isEventSequence,
+  hasIdentity, isChatBranchSnapshot, isEventSequence, isPreparedChatCheckpoint,
   type ChatBranchKey, type ChatBranchSnapshot, type ConversationAppendResult, type ConversationBlobRef,
-  type ConversationEvent, type ConversationEventInput, type NewChatBranch,
+  type ConversationCheckpointPort, type ConversationCheckpointResult,
+  type ConversationEvent, type ConversationEventInput, type NewChatBranch, type PreparedChatCheckpoint,
 } from '../../src/core'
 import { ConversationBlobStore, isConversationBlobRef } from './blob-store'
 import { migrateConversationSchema, withConversationTransaction } from './schema'
@@ -13,6 +14,11 @@ import { migrateConversationSchema, withConversationTransaction } from './schema
 type HeadRow = { project_id: string | null; revision: number; event_watermark: number }
 type AppendRow = { request_hash: string; result_revision: number; result_watermark: number }
 type EventRow = { seq: number; event_id: string; event_json: string; event_hash: string }
+type CheckpointRow = { intent_json: string; intent_hash: string; committed_revision: number | null }
+type CheckpointIntent = { checkpoint: PreparedChatCheckpoint; summary: ConversationBlobRef }
+
+type CheckpointStageResult = { status: 'staged' | 'already-staged' | 'invalid-source' | 'unavailable-blob' | 'conflict' }
+type ActiveCheckpoint = CheckpointIntent & { committedRevision: number }
 
 const hashText = (text: string) => createHash('sha256').update(text).digest('hex')
 const eventKinds = ['message', 'message-edited', 'message-deleted', 'tool-receipt']
@@ -21,10 +27,6 @@ const roles = ['system', 'user', 'assistant', 'tool']
 function validBranch(branch: NewChatBranch): boolean {
   return hasIdentity(branch.conversationId) && hasIdentity(branch.branchId)
     && (branch.projectId === null || hasIdentity(branch.projectId))
-}
-
-function validSnapshot(source: ChatBranchSnapshot): boolean {
-  return source.kind === 'chat' && validBranch(source) && isEventSequence(source.revision) && isEventSequence(source.eventWatermark)
 }
 
 function encodeEvent(event: ConversationEventInput): string | null {
@@ -48,7 +50,29 @@ function toSnapshot(key: ChatBranchKey, head: HeadRow): ChatBranchSnapshot {
   }
 }
 
-export class ConversationRepository {
+function checkpointIdentity(checkpoint: PreparedChatCheckpoint): PreparedChatCheckpoint {
+  const { source, checkpointId, firstEventSeq, lastEventSeq, sourceManifestHash } = checkpoint
+  return {
+    checkpointId,
+    source: toSnapshot(source, {
+      project_id: source.projectId, revision: source.revision, event_watermark: source.eventWatermark,
+    }),
+    firstEventSeq, lastEventSeq, sourceManifestHash,
+  }
+}
+
+function readCheckpointIntent(row: CheckpointRow): CheckpointIntent | null {
+  if (hashText(row.intent_json) !== row.intent_hash) return null
+  try {
+    const intent = JSON.parse(row.intent_json) as CheckpointIntent
+    return intent && isPreparedChatCheckpoint(intent.checkpoint) && isConversationBlobRef(intent.summary)
+      ? intent : null
+  } catch {
+    return null
+  }
+}
+
+export class ConversationRepository implements ConversationCheckpointPort {
   private closed = false
 
   constructor(private readonly db: DatabaseSync, private readonly blobs: ConversationBlobStore) {}
@@ -93,7 +117,7 @@ export class ConversationRepository {
 
   appendEvents(source: ChatBranchSnapshot, operationId: string,
     events: readonly ConversationEventInput[]): ConversationAppendResult {
-    if (!validSnapshot(source) || !hasIdentity(operationId) || events.length === 0) return { status: 'invalid-event' }
+    if (!isChatBranchSnapshot(source) || !hasIdentity(operationId) || events.length === 0) return { status: 'invalid-event' }
     const encoded: Array<{ event: ConversationEventInput; json: string; hash: string }> = []
     const eventIds = new Set<string>()
     for (const event of events) {
@@ -150,7 +174,7 @@ export class ConversationRepository {
 
   /** 历史读取沿用调用方的水位，并核验连续事件和序列化内容。 */
   readEvents(source: ChatBranchSnapshot, first = 1, last = source.eventWatermark): ConversationEvent[] | null {
-    if (!validSnapshot(source) || !isEventSequence(first) || first === 0
+    if (!isChatBranchSnapshot(source) || !isEventSequence(first) || first === 0
         || !isEventSequence(last) || last > source.eventWatermark) return null
     const head = this.readSnapshot(source)
     if (!head || head.projectId !== source.projectId || head.revision < source.revision
@@ -177,6 +201,104 @@ export class ConversationRepository {
       events.push({ ...event, seq: row.seq })
     }
     return events
+  }
+
+  /** 原文清单绑定会话、分支和有序事件，引用的分卷需要逐个通过校验。 */
+  manifestForRange(source: ChatBranchSnapshot, first: number, last: number): string | null {
+    const events = this.readEvents(source, first, last)
+    if (!events?.length) return null
+    const manifest: Array<[number, string]> = []
+    for (const event of events) {
+      if (event.payload.kind === 'blob' && !this.blobs.read(event.payload.ref)) return null
+      manifest.push([event.seq, hashText(encodeEvent(event)!)])
+    }
+    return hashText(JSON.stringify([source.projectId, source.conversationId, source.branchId, manifest]))
+  }
+
+  stageCheckpoint(checkpoint: PreparedChatCheckpoint, summary: ConversationBlobRef): CheckpointStageResult {
+    if (!isPreparedChatCheckpoint(checkpoint)) return { status: 'invalid-source' }
+    if (!isConversationBlobRef(summary) || !summary.bytes) return { status: 'unavailable-blob' }
+    const { source, checkpointId, firstEventSeq, lastEventSeq, sourceManifestHash } = checkpoint
+    const payload = JSON.stringify({
+      checkpoint: checkpointIdentity(checkpoint), summary: { sha256: summary.sha256, bytes: summary.bytes },
+    })
+    const intentHash = hashText(payload)
+    return withConversationTransaction(this.db, () => {
+      const row = this.checkpointRow(source, checkpointId)
+      if (row) {
+        return row.intent_hash === intentHash && row.intent_json === payload
+          ? { status: 'already-staged' } : { status: 'conflict' }
+      }
+      if (!this.isCurrentSnapshot(source)) return { status: 'conflict' }
+      if (!this.blobs.read(summary)) return { status: 'unavailable-blob' }
+      if (this.manifestForRange(source, firstEventSeq, lastEventSeq) !== sourceManifestHash) return { status: 'conflict' }
+      this.db.prepare(`
+        INSERT INTO conversation_checkpoints (conversation_id, branch_id, checkpoint_id, intent_json, intent_hash)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(source.conversationId, source.branchId, checkpointId, payload, intentHash)
+      return { status: 'staged' }
+    })
+  }
+
+  async commitCheckpoint(checkpoint: PreparedChatCheckpoint): Promise<ConversationCheckpointResult> {
+    if (!isPreparedChatCheckpoint(checkpoint)) return { status: 'conflict' }
+    const { source, checkpointId, firstEventSeq, lastEventSeq, sourceManifestHash } = checkpoint
+    const { conversationId, branchId } = source
+    return withConversationTransaction(this.db, () => {
+      const row = this.checkpointRow(source, checkpointId)
+      const intent = row && readCheckpointIntent(row)
+      if (!intent || JSON.stringify(checkpointIdentity(intent.checkpoint)) !== JSON.stringify(checkpointIdentity(checkpoint))) {
+        return { status: 'conflict' }
+      }
+      if (row.committed_revision !== null) return { status: 'already-committed', checkpointId }
+      const revision = source.revision + 1
+      if (!isEventSequence(revision) || !this.isCurrentSnapshot(source) || !this.blobs.read(intent.summary)
+          || this.manifestForRange(source, firstEventSeq, lastEventSeq) !== sourceManifestHash) return { status: 'conflict' }
+
+      // 提交回执、活动指针和会话版本一起变更，原始事件不做裁剪。
+      this.db.prepare(`
+        UPDATE conversation_checkpoints SET committed_revision = ?
+        WHERE conversation_id = ? AND branch_id = ? AND checkpoint_id = ?
+      `).run(revision, conversationId, branchId, checkpointId)
+      this.db.prepare(`
+        INSERT INTO conversation_active_checkpoints (conversation_id, branch_id, checkpoint_id)
+        VALUES (?, ?, ?)
+        ON CONFLICT (conversation_id, branch_id) DO UPDATE SET checkpoint_id = excluded.checkpoint_id
+      `).run(conversationId, branchId, checkpointId)
+      this.db.prepare('UPDATE conversations SET revision = ? WHERE conversation_id = ?').run(revision, conversationId)
+      return { status: 'committed', checkpointId }
+    })
+  }
+
+  readActiveCheckpoint(snapshot: ChatBranchSnapshot): ActiveCheckpoint | null {
+    if (!isChatBranchSnapshot(snapshot) || !this.isCurrentSnapshot(snapshot)) return null
+    const row = this.db.prepare(`
+      SELECT c.intent_json, c.intent_hash, c.committed_revision
+      FROM conversation_active_checkpoints a
+      JOIN conversation_checkpoints c USING (conversation_id, branch_id, checkpoint_id)
+      WHERE a.conversation_id = ? AND a.branch_id = ?
+    `).get(snapshot.conversationId, snapshot.branchId) as CheckpointRow | undefined
+    if (!row || row.committed_revision === null || row.committed_revision > snapshot.revision) return null
+    const intent = readCheckpointIntent(row)
+    if (!intent || !this.blobs.read(intent.summary)) return null
+    const { source, firstEventSeq, lastEventSeq, sourceManifestHash } = intent.checkpoint
+    if (source.projectId !== snapshot.projectId || source.conversationId !== snapshot.conversationId
+        || source.branchId !== snapshot.branchId
+        || this.manifestForRange(source, firstEventSeq, lastEventSeq) !== sourceManifestHash) return null
+    return { ...intent, committedRevision: row.committed_revision }
+  }
+
+  private isCurrentSnapshot(source: ChatBranchSnapshot): boolean {
+    const live = this.readSnapshot(source)
+    return !!live && live.projectId === source.projectId
+      && live.revision === source.revision && live.eventWatermark === source.eventWatermark
+  }
+
+  private checkpointRow(source: ChatBranchKey, checkpointId: string): CheckpointRow | undefined {
+    return this.db.prepare(`
+      SELECT intent_json, intent_hash, committed_revision FROM conversation_checkpoints
+      WHERE conversation_id = ? AND branch_id = ? AND checkpoint_id = ?
+    `).get(source.conversationId, source.branchId, checkpointId) as CheckpointRow | undefined
   }
 }
 

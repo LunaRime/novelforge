@@ -7,7 +7,7 @@ export { collectRetrievalCandidates } from './application/collect-retrieval-cand
 export type { RetrievalCandidatePort, RetrievalCandidateRequest, LocatedRetrievalCandidate } from './ports/retrieval'
 export { enqueueMemorySourceChange } from './application/enqueue-memory-source-change'
 export type { CommittedStorySourceChange, MemorySourceScope, MemorySourceJobPort, MemorySourceEnqueueResult } from './ports/memory'
-export { createCompressionExperimentBranch, submitChatCheckpoint } from './application/submit-chat-checkpoint'
+export { createCompressionExperimentBranch, isChatBranchSnapshot, isPreparedChatCheckpoint, submitChatCheckpoint } from './application/submit-chat-checkpoint'
 export type {
   ChatBranchKey, NewChatBranch, ChatBranchSnapshot, CompressionExperimentBranch,
   ConversationBlobRef, ConversationEventInput, ConversationEvent, ConversationAppendResult,
