@@ -48,7 +48,7 @@ import { buildSubAgentPrompt } from '../services/agent/subagent/prompt'
 import { stripDsmlMarkup } from '../services/agent/dsml-tool-calls'
 import type { LLMGenerateFn } from '../services/agent/agent-engine'
 import { isCompactCommand, selectClosedCompactionBatch } from '../services/agent/compact-command'
-import { createChatInputMeter, getChatInputLimits, planAutomaticCompaction } from '../services/agent/auto-compaction-budget'
+import { createChatInputMeter, getChatInputLimits, needsAutomaticCompaction, planAutomaticCompaction } from '../services/agent/auto-compaction-budget'
 import type { ManualCompactionView } from '../services/agent/manual-compaction'
 import { createManualCompactionSession } from '../services/agent/manual-compaction-session'
 import { toast } from '../components/ui/Toast'
@@ -998,164 +998,178 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
         chatModel?.contextWindowSource === 'fallback' ? undefined : chatModel?.contextWindow,
         contextPolicy.historyCeilingTokens,
       )
-      if (totalHistoryTokens > HISTORY_MAX_TOKENS || requestPlan?.stage === 'compact') {
+      // 首轮和工具续行共用摘要额度、原文归档及提交规则。
+      const attemptAutomaticCompaction = async (
+        source: AgentConversation, batch: AgentMessage[], rest: AgentMessage[], beforeTokens: number,
+        continuation?: { sentById: ReadonlyMap<string, LLMMessage>; requiredExtraInput: number },
+      ): Promise<boolean> => {
+        if (!batch.length || compressionAttempted) return false
         try {
-          let retainedInput = initialHistoryInput
-          let retainedTokens = totalHistoryTokens
-          const legacyBatch = requestPlan ? undefined : selectCompressionBatch(currentConv.messages, HISTORY_MAX_TOKENS)
-          const { batch, rest } = legacyBatch
-            // 目录未就绪时沿用旧选取范围，本轮用户原文仍留在摘要批次之外。
-            ? {
-              batch: legacyBatch.batch.filter(m => m.id !== userMsg.id),
-              rest: [...legacyBatch.batch.filter(m => m.id === userMsg.id), ...legacyBatch.rest],
+          compressionAttempted = true
+          const matchesSource = captureCompactionSource(source)
+          const dependencyHash = computeConversationDependencyHash({ messages: batch })
+          const summaryModelId = runtime.models.forPurpose('summarize') ?? modelId
+          // 摘要和分卷写盘都会让出执行权。提交前确认这轮仍持有同一份历史和摘要。
+          const isSourceCurrent = () => {
+            const state = get()
+            return state.generating && state.activeConversationId === convId && mySeq === generationSeq && projectSource.isCurrent()
+              && resolveChatModelId(source) === modelId
+              && (runtime.models.forPurpose('summarize') ?? modelId) === summaryModelId
+              && matchesSource(state.conversations.find(c => c.id === convId))
+          }
+          if (!isSourceCurrent()) throw new Error(t('ccr.regenerateSourceChanged'))
+          const summary = await generateConversationSummary({
+            oldSummary: source.rollingSummaryInvalidated ? '' : source.rollingSummary ?? '',
+            batch,
+            modelId,
+            // 自学习压缩：激活规则的保留/省略提示（关闭或无激活规则 → 空数组，prompt 逐字同引入前）
+            hints: composeLearningHints(learning),
+            // W1 批 2：生成长度指令与注入上限同源（强档 400 / 弱档 200），避免"死额度"
+            maxTokens: contextPolicy.m1BudgetTokens,
+            isSourceCurrent,
+          })
+          const batchTokens = batch.reduce((sum, m) => sum + messageTokens(m), 0)
+
+          // ===== B5 副作用回执：**头插**进摘要（评审 I6）=====
+          // 尾部会被 M1 注入的 300-token 保头截断整段吃掉 → 防重放内容到不了模型
+          const summaryWithReceipts = prependCompactionReceipts(batch, summary)
+
+          // ===== P1-2：零成本保真检查（实体保留率）——只告警不拦截 =====
+          // 摘要丢关键实体（写入目标 / 角色名 / 章节号）时留痕 + 批次卡标注；
+          // 不阻断替换：阻断会造成「为了完美而丢更多」（与 B2 可证明性取舍一致）
+          const fidelityEntities = collectBatchEntities(batch, {
+            characterNames: useCharacterStore.getState().characters.map(c => c.name),
+          })
+          const fidelity = checkSummaryFidelity(fidelityEntities, summaryWithReceipts)
+          fidelityMissingKinds = fidelity.missingKinds
+          fidelityWarned = shouldWarnFidelity(fidelity)
+          if (fidelityWarned) {
+            renderLog('warn', 'Agent', t('ccr.fidelityWarn')
+              .replace('{retained}', String(fidelity.retained))
+              .replace('{extracted}', String(fidelity.extracted)))
+          }
+
+          // ===== B2 可证明性：压缩后重算降幅，无收益则不替换历史 =====
+          // "压完即信"是本节的原病：摘要比原文还长时照样替换，等于白丢上下文。
+          // ⚠️ 口径必须含回执（评审 I9）：否则"有收益"可能是净增长
+          const summaryTokens = estimateTokens(summaryWithReceipts)
+          const changeTokens = batchTokens - summaryTokens
+          if (changeTokens < effectiveMinChange) {
+            compressionSkipped = true
+            // B2：跳过必须留痕（spec §3.2，评审 I11）—— renderLog 是 agent-store 唯一的
+            // 用户可见通道（落盘 + LogsView 展示）；否则用户不知道上下文已靠硬截断在丢消息
+            renderLog('warn', 'Agent', t('ccr.compressionSkipped')
+              .replace('{before}', String(batchTokens))
+              .replace('{after}', String(summaryTokens)))
+            return false
+          }
+
+          // ⚠️ 批号必须取**历史最大值 + 1**，不能用 length+1 ——
+          // "移除某压缩"会造成数组空洞，length 回落后新批号会与既有批次**撞号**，
+          // 而分卷写入是同号覆盖 → 另一批原文被永久销毁（评审 C1）
+          const batchNum = Math.max(0, ...(source.compressed ?? []).map(b => b.batch)) + 1
+          const nextSummarySection = buildRollingSummarySection({ rollingSummary: summaryWithReceipts }, contextPolicy.m1BudgetTokens)
+          const nextSystemPrompt = buildSystem(nextSummarySection)
+          if (meter && inputLimits) {
+            // 候选必须确实进入提示词，并在本轮的发送历史中节省空间。
+            const inputOf = (messages: AgentMessage[]) => historyInput(continuation
+              ? messages.filter(message => continuation.sentById.has(message.id)) : messages)
+            const nextFixedInput = meter.requiredInput(nextSystemPrompt)
+            if (!nextSystemPrompt.includes(nextSummarySection)
+              || nextFixedInput + inputOf(rest) >= meter.requiredInput(systemPrompt) + inputOf(source.messages)
+              || nextFixedInput + (continuation?.requiredExtraInput ?? 0) > inputLimits.hard) {
+              throw new Error(t('ccr.compactionFailed'))
             }
-            : selectClosedCompactionBatch(currentConv.messages, turn => {
-              if (retainedTokens <= HISTORY_MAX_TOKENS
-                && (requestPlan?.stage !== 'compact' || retainedInput <= requestPlan.targetHistoryInput)) return false
-              retainedInput -= historyInput(turn)
-              retainedTokens -= turn.filter(isHistoryMessage).reduce((sum, message) => sum + messageTokens(message), 0)
-              return true
-            })
-          if (batch.length > 0) {
-            compressionAttempted = true
-            const matchesSource = captureCompactionSource(currentConv)
-            const dependencyHash = computeConversationDependencyHash({ messages: batch })
-            const summaryModelId = runtime.models.forPurpose('summarize') ?? modelId
-            // 摘要和分卷写盘都会让出执行权。提交前确认这轮仍持有同一份历史和摘要。
-            const isSourceCurrent = () => {
-              const state = get()
-              return state.generating && mySeq === generationSeq && projectSource.isCurrent()
-                && resolveChatModelId(currentConv) === modelId
-                && (runtime.models.forPurpose('summarize') ?? modelId) === summaryModelId
-                && matchesSource(state.conversations.find(c => c.id === convId))
-            }
-            if (!isSourceCurrent()) throw new Error(t('ccr.regenerateSourceChanged'))
-            const summary = await generateConversationSummary({
-              oldSummary: currentConv.rollingSummaryInvalidated ? '' : currentConv.rollingSummary ?? '',
-              batch,
-              modelId,
-              // 自学习压缩：激活规则的保留/省略提示（关闭或无激活规则 → 空数组，prompt 逐字同引入前）
-              hints: composeLearningHints(learning),
-              // W1 批 2：生成长度指令与注入上限同源（强档 400 / 弱档 200），避免"死额度"
-              maxTokens: contextPolicy.m1BudgetTokens,
-              isSourceCurrent,
-            })
-            const batchTokens = batch.reduce((sum, m) => sum + messageTokens(m), 0)
+          }
 
-            // ===== B5 副作用回执：**头插**进摘要（评审 I6）=====
-            // 尾部会被 M1 注入的 300-token 保头截断整段吃掉 → 防重放内容到不了模型
-            const summaryWithReceipts = prependCompactionReceipts(batch, summary)
+          // 分卷确认落盘且来源仍有效，才把原消息移出会话。
+          if (!isSourceCurrent()) throw new Error('compaction-source-changed')
+          if (!await writeBatchOriginal(convId, batchNum, batch)) throw new Error('compaction-original-write-failed')
+          if (!isSourceCurrent()) throw new Error('compaction-source-changed')
 
-            // ===== P1-2：零成本保真检查（实体保留率）——只告警不拦截 =====
-            // 摘要丢关键实体（写入目标 / 角色名 / 章节号）时留痕 + 批次卡标注；
-            // 不阻断替换：阻断会造成「为了完美而丢更多」（与 B2 可证明性取舍一致）
-            const fidelityEntities = collectBatchEntities(batch, {
-              characterNames: useCharacterStore.getState().characters.map(c => c.name),
-            })
-            const fidelity = checkSummaryFidelity(fidelityEntities, summaryWithReceipts)
-            fidelityMissingKinds = fidelity.missingKinds
-            fidelityWarned = shouldWarnFidelity(fidelity)
-            if (fidelityWarned) {
-              renderLog('warn', 'Agent', t('ccr.fidelityWarn')
-                .replace('{retained}', String(fidelity.retained))
-                .replace('{extracted}', String(fidelity.extracted)))
-            }
+          const newBatch: CompressedBatch = {
+            batch: batchNum,
+            original: [],                                   // 不再内联（旧字段保留仅为兼容读取）
+            summary: summaryWithReceipts,
+            compressedAt: Date.now(),
+            originalTokens: batchTokens,
+            originalBytes: new TextEncoder().encode(JSON.stringify(batch)).byteLength,
+            // 卡片文案说"已折叠 N 条历史"——原文不再内联，故在此记下条数（评审 I8）
+            originalCount: batch.length,
+            recoverable: true,
+            beforeTokens,
+            afterTokens: beforeTokens - changeTokens,
+            changeTokens,
+            dependencyHash,
+            // P1-2：保真检查结果（批次卡标注「可能丢细节」+ 自学习信号源）
+            fidelity: { extracted: fidelity.extracted, retained: fidelity.retained, ratio: fidelity.ratio },
+          }
+          const batches = [...(source.compressed ?? []), newBatch]
+          const firstManualCheckpoint = batches.findIndex(item => item.manualCheckpoint !== undefined)
+          const countOverLimit = prefs.keepBatches > 0 ? Math.max(0, batches.length - prefs.keepBatches) : 0
+          // 恢复手动检查点需要其后的原文，自动清理止于最早的手动检查点。
+          const pruneCount = firstManualCheckpoint < 0 ? countOverLimit : Math.min(firstManualCheckpoint, countOverLimit)
+          const retainedBatches = batches.slice(pruneCount)
+          set(state => ({
+            conversations: state.conversations.map(c =>
+              c.id === convId
+                ? { ...c, messages: rest, compressed: retainedBatches, rollingSummary: summaryWithReceipts, rollingSummaryInvalidated: undefined, updatedAt: Date.now() }
+                : c
+            ),
+          }))
+          summarySection = nextSummarySection
+          systemPrompt = nextSystemPrompt
+          compressionSucceeded = true
+          compressionGainRatio = batchTokens > 0 ? changeTokens / batchTokens : undefined
+          const persisted = get().persistCurrent(convId)
 
-            // ===== B2 可证明性：压缩后重算降幅，无收益则不替换历史 =====
-            // "压完即信"是本节的原病：摘要比原文还长时照样替换，等于白丢上下文。
-            // ⚠️ 口径必须含回执（评审 I9）：否则"有收益"可能是净增长
-            const summaryTokens = estimateTokens(summaryWithReceipts)
-            const changeTokens = batchTokens - summaryTokens
-            if (changeTokens < effectiveMinChange) {
-              compressionSkipped = true
-              // B2：跳过必须留痕（spec §3.2，评审 I11）—— renderLog 是 agent-store 唯一的
-              // 用户可见通道（落盘 + LogsView 展示）；否则用户不知道上下文已靠硬截断在丢消息
-              renderLog('warn', 'Agent', t('ccr.compressionSkipped')
-                .replace('{before}', String(batchTokens))
-                .replace('{after}', String(summaryTokens)))
-            } else {
-              // ⚠️ 批号必须取**历史最大值 + 1**，不能用 length+1 ——
-              // "移除某压缩"会造成数组空洞，length 回落后新批号会与既有批次**撞号**，
-              // 而分卷写入是同号覆盖 → 另一批原文被永久销毁（评审 C1）
-              const batchNum = Math.max(0, ...(currentConv.compressed ?? []).map(b => b.batch)) + 1
-              const nextSummarySection = buildRollingSummarySection({ rollingSummary: summaryWithReceipts }, contextPolicy.m1BudgetTokens)
-              const nextSystemPrompt = buildSystem(nextSummarySection)
-              // 旧降级链可能移除整个摘要。按厂商封套复核，只有摘要确实替代了原文且释放空间时才提交。
-              if (meter && (!nextSystemPrompt.includes(nextSummarySection)
-                || meter.requiredInput(nextSystemPrompt) + historyInput(rest) >= meter.requiredInput(systemPrompt) + initialHistoryInput)) {
-                throw new Error(t('ccr.compactionFailed'))
-              }
-
-              // 分卷确认落盘且来源仍有效，才把原消息移出会话。
-              if (!isSourceCurrent()) throw new Error('compaction-source-changed')
-              if (!await writeBatchOriginal(convId, batchNum, batch)) throw new Error('compaction-original-write-failed')
-              if (!isSourceCurrent()) throw new Error('compaction-source-changed')
-
-              const newBatch: CompressedBatch = {
-                batch: batchNum,
-                original: [],                                   // 不再内联（旧字段保留仅为兼容读取）
-                summary: summaryWithReceipts,
-                compressedAt: Date.now(),
-                originalTokens: batchTokens,
-                originalBytes: new TextEncoder().encode(JSON.stringify(batch)).byteLength,
-                // 卡片文案说"已折叠 N 条历史"——原文不再内联，故在此记下条数（评审 I8）
-                originalCount: batch.length,
-                recoverable: true,
-                beforeTokens: totalHistoryTokens,
-                afterTokens: totalHistoryTokens - changeTokens,
-                changeTokens,
-                dependencyHash,
-                // P1-2：保真检查结果（批次卡标注「可能丢细节」+ 自学习信号源）
-                fidelity: { extracted: fidelity.extracted, retained: fidelity.retained, ratio: fidelity.ratio },
-              }
-              const batches = [...(currentConv.compressed ?? []), newBatch]
-              const firstManualCheckpoint = batches.findIndex(item => item.manualCheckpoint !== undefined)
-              const countOverLimit = prefs.keepBatches > 0 ? Math.max(0, batches.length - prefs.keepBatches) : 0
-              // 恢复手动检查点需要其后的原文，自动清理止于最早的手动检查点。
-              const pruneCount = firstManualCheckpoint < 0 ? countOverLimit : Math.min(firstManualCheckpoint, countOverLimit)
-              const retainedBatches = batches.slice(pruneCount)
+          // 用户配置保留上限时，等新归档确认后再释放旧分卷，避免重启读到悬空引用。
+          if (pruneCount > 0) {
+            if (!await persisted) {
               set(state => ({
-                conversations: state.conversations.map(c =>
-                  c.id === convId
-                    ? { ...c, messages: rest, compressed: retainedBatches, rollingSummary: summaryWithReceipts, rollingSummaryInvalidated: undefined, updatedAt: Date.now() }
-                    : c
-                ),
+                conversations: state.conversations.map(c => c.id === convId && c.compressed === retainedBatches
+                  ? { ...c, compressed: batches }
+                  : c),
               }))
-              summarySection = nextSummarySection
-              systemPrompt = nextSystemPrompt
-              compressionSucceeded = true
-              compressionGainRatio = batchTokens > 0 ? changeTokens / batchTokens : undefined
-              const persisted = get().persistCurrent(convId)
-
-              // 用户配置保留上限时，等新归档确认后再释放旧分卷，避免重启读到悬空引用。
-              if (pruneCount > 0) {
-                if (!await persisted) {
-                  set(state => ({
-                    conversations: state.conversations.map(c => c.id === convId && c.compressed === retainedBatches
-                      ? { ...c, compressed: batches }
-                      : c),
-                  }))
-                  renderLog('warn', 'Save:Agent', t('ccr.retentionArchiveFailed'))
-                } else if (get().conversations.find(c => c.id === convId)?.compressed === retainedBatches) {
-                  const dropped = batches.slice(0, pruneCount)
-                  try {
-                    await deleteBatchOriginals(convId, dropped.map(b => b.batch))
-                    renderLog('info', 'Agent', t('ccr.batchesPruned')
-                      .replace('{n}', String(dropped.length))
-                      .replace('{keep}', String(prefs.keepBatches)))
-                  } catch (e) {
-                    renderLog('warn', 'Agent', t('ccr.batchesPruneOriginalsFailed')
-                      .replace('{n}', String(dropped.length))
-                      .replace('{error}', String(e)))
-                  }
-                }
+              renderLog('warn', 'Save:Agent', t('ccr.retentionArchiveFailed'))
+            } else if (get().conversations.find(c => c.id === convId)?.compressed === retainedBatches) {
+              const dropped = batches.slice(0, pruneCount)
+              try {
+                await deleteBatchOriginals(convId, dropped.map(b => b.batch))
+                renderLog('info', 'Agent', t('ccr.batchesPruned')
+                  .replace('{n}', String(dropped.length))
+                  .replace('{keep}', String(prefs.keepBatches)))
+              } catch (e) {
+                renderLog('warn', 'Agent', t('ccr.batchesPruneOriginalsFailed')
+                  .replace('{n}', String(dropped.length))
+                  .replace('{error}', String(e)))
               }
             }
           }
+          return true
         } catch {
-          // 提交前失败时保留当前历史，仅按下方预算裁剪本轮发送副本。
           renderLog('warn', 'Agent', t('ccr.compactionFailed'))
+          return false
         }
+      }
+      if (totalHistoryTokens > HISTORY_MAX_TOKENS || requestPlan?.stage === 'compact') {
+        let retainedInput = initialHistoryInput
+        let retainedTokens = totalHistoryTokens
+        const legacyBatch = requestPlan ? undefined : selectCompressionBatch(currentConv.messages, HISTORY_MAX_TOKENS)
+        const { batch, rest } = legacyBatch
+          // 目录未就绪时沿用旧选取范围，本轮用户原文仍留在摘要批次之外。
+          ? {
+            batch: legacyBatch.batch.filter(m => m.id !== userMsg.id),
+            rest: [...legacyBatch.batch.filter(m => m.id === userMsg.id), ...legacyBatch.rest],
+          }
+          : selectClosedCompactionBatch(currentConv.messages, turn => {
+            if (retainedTokens <= HISTORY_MAX_TOKENS
+              && (requestPlan?.stage !== 'compact' || retainedInput <= requestPlan.targetHistoryInput)) return false
+            retainedInput -= historyInput(turn)
+            retainedTokens -= turn.filter(isHistoryMessage).reduce((sum, message) => sum + messageTokens(message), 0)
+            return true
+          })
+        await attemptAutomaticCompaction(currentConv, batch, rest, totalHistoryTokens)
       }
 
       if (mySeq !== generationSeq || !get().generating) return
@@ -1215,7 +1229,8 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       // 信号全部来自本轮已发生事件（跳过 / 截断 / 保真缺失），零新增 LLM 调用；
       // 只在状态真的变化时写回配置（纯截断计数不单独触发——防长对话每轮 config:set），
       // 每条决策经 renderLog 留痕（LogsView 可回放「学习器何时改了什么」）
-      if (learning.enabled && (compressionAttempted || droppedMessages > 0)) {
+      const recordCompressionOutcome = () => {
+        if (!learning.enabled || mySeq !== generationSeq || (!compressionAttempted && droppedMessages === 0)) return
         const update = applyCompressionOutcome(learning, {
           attempted: compressionAttempted,
           skipped: compressionSkipped,
@@ -1370,6 +1385,46 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       const agentDeps: AgentEngineDeps = {
         runtime,
         isCurrent: projectSource.isCurrent,
+        compactHistory: meter && inputLimits ? async ({ actualExtraInput, projectedExtraInput, requiredExtraInput }) => {
+          if (get().activeConversationId !== convId || mySeq !== generationSeq || !projectSource.isCurrent()) return null
+          flushChunkBuffer()
+          const source = get().conversations.find(conversation => conversation.id === convId)
+          if (!source) return null
+
+          const previousPrompt = systemPrompt
+          let retainedInput = historyInput(sent)
+          // 先计算移除自动召回后的容量，可用已归档历史再决定是否需要摘要。
+          if (useAutomaticRecall && (retrievedContext || systemSegments.autoRecall)
+            && meter.requiredInput(systemPrompt) + actualExtraInput + retainedInput > inputLimits.hard) {
+            useAutomaticRecall = false
+            systemPrompt = buildSystem(summarySection)
+          }
+          const fixedInput = meter.requiredInput(systemPrompt)
+          const baseInput = fixedInput + retainedInput
+          if (!compressionAttempted && fixedInput + requiredExtraInput <= inputLimits.hard && needsAutomaticCompaction(
+            baseInput + actualExtraInput, baseInput + projectedExtraInput, inputLimits.preferred, inputLimits.hard,
+          )) {
+            const projectedPlan = planAutomaticCompaction(
+              fixedInput + Math.max(actualExtraInput, projectedExtraInput), retainedInput, inputLimits.preferred, inputLimits.hard,
+            )
+            const sentById = new Map(sent.map((message, index) => [message.id, historyMessages[index]]))
+            const { batch, rest } = selectClosedCompactionBatch(source.messages, turn => {
+              if (retainedInput <= projectedPlan.targetHistoryInput) return false
+              retainedInput -= historyInput(turn.filter(message => sentById.has(message.id)))
+              return true
+            })
+            const beforeTokens = source.messages.filter(isHistoryMessage).reduce((sum, message) => sum + messageTokens(message), 0)
+            if (await attemptAutomaticCompaction(source, batch, rest, beforeTokens, { sentById, requiredExtraInput })) {
+              // 仅移除本次归档原文在引擎历史中的引用，不重新运行当前工具。
+              const archivedHistory = batch.flatMap(message => {
+                const original = sentById.get(message.id)
+                return original ? [original] : []
+              })
+              return { systemPrompt, archivedHistory }
+            }
+          }
+          return systemPrompt === previousPrompt ? null : { systemPrompt, archivedHistory: [] }
+        } : undefined,
         writeResult: async (content) => {
           try {
             return await ipc.invoke('fs:agent-result-write', content)
@@ -1547,13 +1602,18 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
           budgetPercent: prefs.budgetPercent,
           maxMessageBudgetTokens: contextPolicy.historyCeilingTokens,
           initialRequestBudgeted: Boolean(inputLimits),
-          textInputBudget: chatModel && inputLimits ? { protocol: chatModel.protocol, limit: inputLimits.hard } : undefined,
+          textInputBudget: chatModel && inputLimits
+            ? { protocol: chatModel.protocol, limit: inputLimits.hard, preferred: inputLimits.preferred }
+            : undefined,
           // W4（批 3）：仅弱档开启未完成自检（每会话至多一次；强/标准档自己做得到）
           unfinishedCheck: contextPolicy.unfinishedCheck,
           allowedTools: writingPrompt ? WRITING_READ_TOOLS : undefined,
         },
         agentDeps,
-      ).finally(unsubscribeProject)
+      ).finally(() => {
+        unsubscribeProject()
+        recordCompressionOutcome()
+      })
     } catch (error) {
       updateAssistantMsg(m => ({
         ...m,

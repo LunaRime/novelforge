@@ -351,15 +351,50 @@ describe('自动压缩的首轮请求预算', () => {
     expect(generate).not.toHaveBeenCalled()
 
     const convId = seed(history, Math.ceil(fullInput / 0.9))
+    const afterFirstCompaction = vi.fn()
+    vi.mocked(runAgentLoop).mockImplementationOnce(async (...[, , , , , callbacks, , , deps]) => {
+      afterFirstCompaction(await deps?.compactHistory?.({
+        actualExtraInput: 100, projectedExtraInput: fullInput, requiredExtraInput: 100,
+      }))
+      callbacks.onDone('工具完成', [], [])
+    })
     await useAgentStore.getState().sendMessage(user)
     const compressed = useAgentStore.getState().conversations.find(conversation => conversation.id === convId)!
     expect(generate).toHaveBeenCalledOnce()
+    expect(afterFirstCompaction).toHaveBeenCalledWith(null)
     expect(compressed.compressed).toHaveLength(1)
     expect(compressed.messages.slice(0, -2).map(message => message.id)).toEqual(history.slice(-4).map(message => message.id))
     const actual = vi.mocked(runAgentLoop).mock.lastCall!
     expect(actual[0]).toContain('这轮生成的新压缩摘要')
     expect(actual[1].map(message => message.content)).toEqual(history.slice(-4).map(message => message.content))
     expect(actual[2]).toBe(user)
+  })
+
+  it('工具闭合后的预测压力生成归档摘要并返回被替换的发送历史', async () => {
+    seed(history)
+    await useAgentStore.getState().sendMessage(user)
+    const system = vi.mocked(runAgentLoop).mock.lastCall![0]
+    const fullInput = measure(system, history)
+    const limit = Math.ceil(fullInput / 0.78)
+    const id = seed(history, limit)
+    const onCompacted = vi.fn()
+    vi.mocked(runAgentLoop).mockImplementationOnce(async (...[, sent, , , , callbacks, , , deps]) => {
+      expect(generate).not.toHaveBeenCalled()
+      const patch = await deps?.compactHistory?.({
+        projectedExtraInput: limit - fullInput + 2000, actualExtraInput: 200, requiredExtraInput: 200,
+      })
+      onCompacted(patch, sent)
+      callbacks.onDone('工具完成', [], [])
+    })
+    await useAgentStore.getState().sendMessage(user)
+
+    expect(generate).toHaveBeenCalledOnce()
+    const [patch, sent] = onCompacted.mock.lastCall!
+    expect(patch.systemPrompt).toContain('这轮生成的新压缩摘要')
+    expect(patch.archivedHistory).toEqual(sent.slice(0, 4))
+    const conversation = useAgentStore.getState().getActiveConversation()!
+    expect(conversation.messages.slice(0, -2)).toEqual(history.slice(-4))
+    expect(await readBatchOriginal(id, 1)).toEqual(history.slice(0, 4))
   })
 
   it('系统提示和当前任务超过硬上限时提示缺口，不调用摘要或聊天模型', async () => {
