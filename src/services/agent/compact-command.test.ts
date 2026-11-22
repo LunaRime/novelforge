@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentMessage } from '../../shared/agent-conversation'
-import { parseCompactArgs, selectManualCompactionBatch } from './compact-command'
+import { parseCompactArgs, selectClosedCompactionBatch } from './compact-command'
 
 const message = (id: string, role: AgentMessage['role'], flags: Partial<AgentMessage> = {}): AgentMessage =>
   ({ id, role, content: id, createdAt: 0, ...flags })
@@ -27,7 +27,7 @@ describe('/compact 的闭合历史', () => {
     const system = message('system', 'system')
     const active = [message('u4', 'user'), message('a4', 'assistant', { streaming: true })]
     const history = [system, ...turn(1), ...turn(2), ...turn(3), ...active]
-    expect(selectManualCompactionBatch(history)).toMatchObject({
+    expect(selectClosedCompactionBatch(history)).toMatchObject({
       batch: turn(1),
       rest: [system, ...turn(2), ...turn(3), ...active],
     })
@@ -38,10 +38,18 @@ describe('/compact 的闭合历史', () => {
       toolCalls: [{ id: 'tool', toolName: 'write_file', arguments: {}, status: 'waiting_confirm' }],
     })]
     const history = [...turn(1), ...incomplete, ...turn(3), ...turn(4), ...turn(5)]
-    expect(selectManualCompactionBatch(history)).toMatchObject({
+    expect(selectClosedCompactionBatch(history)).toMatchObject({
       batch: turn(1),
       rest: [...incomplete, ...turn(3), ...turn(4), ...turn(5)],
     })
-    expect(selectManualCompactionBatch([...turn(1), ...turn(2)]).batch).toHaveLength(0)
+    expect(selectClosedCompactionBatch([...turn(1), ...turn(2)]).batch).toHaveLength(0)
+  })
+
+  it('目标已经达到后不再移动更多旧回合', () => {
+    const history = [...turn(1), ...turn(2), ...turn(3), ...turn(4)]
+    expect(selectClosedCompactionBatch(history, messages => messages[0].id === 'u1')).toMatchObject({
+      batch: turn(1),
+      rest: [...turn(2), ...turn(3), ...turn(4)],
+    })
   })
 })

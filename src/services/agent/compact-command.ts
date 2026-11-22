@@ -57,7 +57,9 @@ export function parseCompactArgs(input: string): CompactRequest | null {
 }
 
 /** 只选连续闭合的旧回合。未完成回合是边界，最近两个闭合回合保留原文。 */
-export function selectManualCompactionBatch(messages: AgentMessage[]) {
+export function selectClosedCompactionBatch(
+  messages: AgentMessage[], canTake?: (turn: AgentMessage[]) => boolean,
+) {
   const turns: Array<{ start: number; end: number; complete: boolean }> = []
   let start = -1
   let replied = false
@@ -82,6 +84,7 @@ export function selectManualCompactionBatch(messages: AgentMessage[]) {
   let end = first
   for (const turn of turns) {
     if (available <= 0 || !turn.complete) break
+    if (canTake && !canTake(messages.slice(turn.start, turn.end))) break
     end = turn.end
     available--
   }

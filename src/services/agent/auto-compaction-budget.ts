@@ -1,0 +1,53 @@
+import { planRequestBudget } from '../../core'
+import type { AgentMessage } from '../../shared/agent-conversation'
+import type { ModelProfile } from '../../shared/ipc-channels'
+import type { LLMProtocol } from '../../shared/llm-protocols'
+import { snapshotModelRequestLimits } from '../../shared/llm-request-budget'
+import { providerTextInput } from '../../shared/llm-text-input'
+
+// 首轮规划给正文输出留空间。未指定输出时，主进程仍可用剩余量决定真正的上限。
+const CHAT_OUTPUT_RESERVE = 1024
+const encoder = new TextEncoder()
+
+export function getChatInputLimits(model: ModelProfile) {
+  const limits = snapshotModelRequestLimits(model)
+  const inputLimit = (outputTokens: number) => planRequestBudget(limits, {
+    outputTokens, counting: 'estimated', requiredInputTokens: 0,
+  }).inputLimit
+  return { preferred: inputLimit(CHAT_OUTPUT_RESERVE), hard: inputLimit(1) }
+}
+
+/** 预备阶段只计算本地目标；真正超出厂商边界时按必需内容判定能否发送。 */
+export function planAutomaticCompaction(
+  required: number, history: number, preferredLimit: number, hardLimit: number,
+) {
+  const input = required + history
+  const stage = required > hardLimit ? 'blocked'
+    : input > hardLimit || input >= Math.ceil(preferredLimit * 0.85) ? 'compact'
+      : input >= Math.ceil(preferredLimit * 0.7) ? 'prepare' : 'normal'
+  return {
+    stage,
+    targetHistoryInput: Math.max(0, Math.floor(preferredLimit * 0.55) - required),
+    availableHistoryInput: Math.max(0, hardLimit - required),
+  }
+}
+
+/** 文本历史按实际厂商封套计量，在同一轮内复用未变化消息的字节数。 */
+export function createChatInputMeter(protocol: LLMProtocol | undefined, user: string) {
+  const count = (messages: Parameters<typeof providerTextInput>[1]) =>
+    encoder.encode(JSON.stringify(providerTextInput(protocol, messages))).byteLength
+  const emptyInput = count([])
+  const lengths = new WeakMap<AgentMessage, number>()
+
+  return {
+    requiredInput: (system: string) => count([{ role: 'system', content: system }, { role: 'user', content: user }]),
+    historyInput(message: AgentMessage) {
+      const known = lengths.get(message)
+      if (known !== undefined) return known
+      // 历史只含普通 user/assistant。单条封套减去空封套后，加上已有本轮 user 的分隔逗号。
+      const length = count([{ role: message.role, content: message.content }]) - emptyInput + 1
+      lengths.set(message, length)
+      return length
+    },
+  }
+}

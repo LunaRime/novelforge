@@ -5,7 +5,7 @@ import { localeVariants, t } from '../../shared/locale'
 import { computeConversationDependencyHash, prependCompactionReceipts, type CompressedBatch } from './archive-codec'
 import { checkSummaryFidelity, collectBatchEntities } from './ccr-fidelity'
 import { generateConversationSummary } from './ccr-summary'
-import { selectManualCompactionBatch, type CompactRequest } from './compact-command'
+import { selectClosedCompactionBatch, type CompactRequest } from './compact-command'
 import { readOriginalsForRestore } from './compaction-originals'
 import { resolveContextPolicyFor } from './context-policy'
 import { computePrefixFingerprint } from './prefix-accounting'
@@ -51,7 +51,7 @@ export async function prepareManualCompaction(
   conv: AgentConversation, modelId: string | undefined, request: CompactOptions,
   characterNames: string[], isSourceCurrent: () => boolean,
 ): Promise<ManualCandidate | null> {
-  const { batch, rest, startIndex } = selectManualCompactionBatch(conv.messages)
+  const { batch, rest, startIndex } = selectClosedCompactionBatch(conv.messages)
   if (batch.length === 0) return null
   if (!modelId) throw new Error(t('ccr.regenerateNoModel'))
   const oldSummary = conv.rollingSummaryInvalidated ? '' : conv.rollingSummary ?? ''
