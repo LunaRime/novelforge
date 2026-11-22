@@ -36,6 +36,32 @@ vi.mock('./utils/logger', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), getLogDir: () => '' },
 }))
 
+it('真实 LanceDB 的 L2 返回平方距离，现有向量分数截断负余弦', async () => {
+  const projectPath = fs.mkdtempSync(path.join(os.tmpdir(), 'nf-l2-distance-'))
+  try {
+    const result = await addChunks(projectPath, randomUUID(), 'unit-vectors.txt',
+      ['同向', '六十度', '垂直', '反向'], [[1, 0], [0.5, Math.sqrt(0.75)], [0, 1], [-1, 0]])
+    expect(result.success).toBe(true)
+    const db = await getConnection(projectPath)
+    const table = await db.openTable('chunks')
+    const raw = await table.search([1, 0]).limit(4).toArray()
+    expect(raw.map(row => row.text)).toEqual(['同向', '六十度', '垂直', '反向'])
+    raw.forEach((row, index) => expect(row._distance).toBeCloseTo([0, 1, 2, 4][index]))
+
+    const ranked = await searchWithScope(projectPath, '匹配不到的词', [1, 0], 4)
+    expect(ranked).toHaveLength(4)
+    expect(ranked.every(hit => hit.source === 'vector')).toBe(true)
+    const scores = new Map(ranked.map(hit => [hit.text, hit.score]))
+    expect(scores.get('同向')).toBeCloseTo(1)
+    expect(scores.get('六十度')).toBeCloseTo(0.5)
+    expect(scores.get('垂直')).toBeCloseTo(0)
+    expect(scores.get('反向')).toBeCloseTo(0)
+  } finally {
+    await closeConnection(projectPath)
+    fs.rmSync(projectPath, { recursive: true, force: true })
+  }
+}, 30_000)
+
 describe('computeFTSRelevance（P1-1 FTS 相关性打分）', () => {
   it('空输入返回基础分 0.5', () => {
     expect(computeFTSRelevance('', '查询')).toBe(0.5)

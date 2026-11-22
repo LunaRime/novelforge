@@ -1,4 +1,6 @@
 export { ChapterError } from './domain/chapter'
+export { admitsRetrievalCandidate } from './retrieval/evidence-scope'
+export type { EmbeddingSpaceId, RetrievalCandidate, RetrievalScope, StoryBranchRef } from './retrieval/evidence-scope'
 export { applyCharacterDelta, hasCharacterChanges, planCharacterEdits, redirectCharacterMergeRelations, remapCharacterNameList, remapCharacterNames, remapCharacterRelations, CharacterEditConflict, CharacterNameConflict } from './application/commit-character-edits'
 export type { CharacterData, CharacterStateData } from './domain/character'
 export type { CharacterEdit, CharacterEditSnapshot, CharacterEditsInput, CharacterEditsResult, CharacterFieldWrite, CharacterMergeInput, CharacterWriteScope } from './ports/character-edits'
