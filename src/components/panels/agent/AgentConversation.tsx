@@ -3,25 +3,19 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useCallba
 import { GitFork, Trash2, Pin, Pencil, Archive, ChevronRight, MoreHorizontal, History, Folder, X } from 'lucide-react'
 import { useAgentStore } from '../../../stores/agent-store'
 import { useLayoutStore } from '../../../stores/layout-store'
-import { useLLMStore } from '../../../stores/llm-store'
 import { useProjectStore } from '../../../stores/project-store'
-import { useThinkingStore } from '../../../stores/thinking-store'
-import { thinkingLevelSpec } from '../../../shared/thinking-level'
 import AgentMessage from './AgentMessage'
 import AgentInputBox from './AgentInputBox'
 import AgentMemoryView from './AgentMemoryView'
 import CompressedBatchCard from './CompressedBatchCard'
 import ManualCompactionCard from './ManualCompactionCard'
-import ContextBudgetBar from './ContextBudgetBar'
+import ConversationContextBudget from './ConversationContextBudget'
 import SubAgentSessionCard from './SubAgentSessionCard'
 import SubAgentConfirmCard from './SubAgentConfirmCard'
 import RunningStatus from './RunningStatus'
 import PendingToolConfirmation from './PendingToolConfirmation'
 import WorkflowProgressEntry from './WorkflowProgressEntry'
 import type { SubAgentSession } from '../../../services/agent/subagent/types'
-import { computeContextUsage, type ContextSegment } from '../../../services/agent/context-usage'
-import { buildAgentSystemSegments, buildAgentSystemSegmentsAsync } from '../../../services/agent/context-builder'
-import { resolveContextPolicyFor } from '../../../services/agent/context-policy'
 import { ipc } from '../../../services/ipc-client'
 import { formatRelativeTime } from '../../../utils/time'
 import { useTranslation } from '../../../hooks/useTranslation'
@@ -31,7 +25,7 @@ import { ContextMenu, type ContextMenuEntry } from '../../ui/ContextMenu'
 import CountBadge from '../../ui/CountBadge'
 import { SemanticIcon } from '../../ui/SemanticLabel'
 import './agent-history.css'
-import { readAgentPosition, rememberAgentPosition, useAgentComposerDraft, useAgentPanelScope } from './agent-panel-session'
+import { readAgentPosition, rememberAgentPosition, useAgentPanelScope } from './agent-panel-session'
 
 /**
  * 对话区域主组件
@@ -175,58 +169,13 @@ function EmptyState() {
           {t('agent.disclaimer')}
         </div>
         <AgentInputBox />
+        <ConversationContextBudget onlyWhenOpen />
       </div>
     </div>
   )
 }
 
 // ===== 活跃对话视图 =====
-
-/**
- * 预算条记忆段数据源（F3）：与真实注入共用 buildAgentSystemSegmentsAsync——
- * 注入实际含 M1+M2（~1.1k tokens），此前预算条走同步 M1-only（~300）显示与实况不符。
- * 竞态/卸载安全：cancelled 标志丢弃过期响应；loaded 携带 key（会话/思考等级/项目），
- * 过期响应即使已 setState 也在渲染时按 key 丢弃——避免 effect 内同步 setState 级联渲染。
- */
-type AsyncSegments = {
-  base: string
-  memoryM1: string
-  memoryM2: string
-  /** C 档第一轮：常驻记忆段（独立预算，须计入记忆段总量） */
-  memoryResident: string
-  /** C 档第一轮：逐段明细（含常驻/目录/手动三段） */
-  segments: ContextSegment[]
-}
-
-function useAsyncSegments(activeConv: { id?: string; modelId?: string | null } | null): AsyncSegments | null {
-  const [loaded, setLoaded] = useState<{ key: string; segments: AsyncSegments } | null>(null)
-  const projectPath = useProjectStore.getState().currentProject?.path ?? null
-  const convId = activeConv?.id ?? ''
-  // 运行时口径：思考等级（全局）→ Agent 模式；会话自身的 mode 不再参与（仅归档兼容）
-  const level = useThinkingStore(s => s.level)
-  const mode = thinkingLevelSpec(level).agentMode
-  // W1 批 2：面板预览与真实发送**同口径**（按模型档位取段预算）；否则强档面板显示 M1 300、
-  // 实发却是 400（弱档反之），用户看到的分段数字会与真实请求不符
-  const modelId = activeConv?.modelId ?? useLLMStore.getState().defaultModelId ?? undefined
-  const key = `${convId}|${level}|${modelId ?? ''}|${projectPath}`
-
-  useEffect(() => {
-    if (!convId) return
-    let cancelled = false
-    const policy = resolveContextPolicyFor(modelId)
-    buildAgentSystemSegmentsAsync(mode, '', {
-      toolBudgetTokens: policy.toolBudgetTokens,
-      m1BudgetTokens: policy.m1BudgetTokens,
-      l1BudgetTokens: policy.l1BudgetTokens,
-      autoRecall: policy.autoRecall,
-    })
-      .then(segments => { if (!cancelled) setLoaded({ key, segments }) })
-      .catch(() => { /* M2 读盘失败降级：保持同步兜底 */ })
-    return () => { cancelled = true }
-  }, [convId, level, mode, modelId, projectPath, key])
-
-  return loaded && loaded.key === key ? loaded.segments : null
-}
 
 function ActiveConversation({ scope, conversationId }: { scope: string; conversationId: string }) {
   // 原子 selector：generating 为原始布尔；activeConv 订阅活跃会话对象（流式期间消息变化需重渲染）
@@ -236,8 +185,7 @@ function ActiveConversation({ scope, conversationId }: { scope: string; conversa
   const { t } = useTranslation()
   const scrollRef = useRef<HTMLDivElement>(null)
   const [isAtBottom, setIsAtBottom] = useState(() => readAgentPosition(scope, conversationId)?.following ?? true)
-  const [currentInput] = useAgentComposerDraft()
-  const asyncSegments = useAsyncSegments(activeConv)
+  const currentProjectName = useProjectStore(s => s.currentProject?.name ?? null)
 
   useLayoutEffect(() => {
     const position = readAgentPosition(scope, conversationId)
@@ -287,10 +235,6 @@ function ActiveConversation({ scope, conversationId }: { scope: string; conversa
   // ⚠️ 两个 hook 必须放在 `if (!activeConv) return null` **之前**（条件调用 useMemo 会被
   //    react-hooks/rules-of-hooks 拦下）；故此处对 activeConv 做可空处理
   const subSessions = activeConv?.subSessions
-  // P0-1：本轮实发口径（发送后写入；未发送过/历史变更后被清空 → undefined，保持旧行为）
-  const sendObs = useAgentStore(s => (activeConv ? s.sendObservations[activeConv.id] : undefined))
-  /** S1：token 引擎降级标记（预算偏保守，需在面板可见） */
-  const tokenEngineDegraded = useAgentStore(s => s.tokenEngineDegraded)
   /** 约束③：引擎实时进度（阶段 + 工具轮次），此前引擎在发、store 未接、UI 无消费 */
   const agentProgress = useAgentStore(s => s.agentProgress)
   // 可见消息列表（过滤 system——显示层与 store 层独立：store 按物理序截断，展示按可见序）
@@ -319,59 +263,10 @@ function ActiveConversation({ scope, conversationId }: { scope: string; conversa
     return map
   }, [visibleMessages, subSessions])
 
-  // 面板预算/模型信息改响应式订阅（供 syncSegments useMemo 作稳定依赖；此前 getState() 靠频繁重渲染兜底）
-  const defaultModelId = useLLMStore(s => s.defaultModelId)
-  const projectPath = useProjectStore(s => s.currentProject?.path ?? null)
-  // 全局思考等级：同步兜底与异步分段同源（会话 mode 不再参与运行时）
-  const thinkingLevel = useThinkingStore(s => s.level)
-  // 同步分段兜底（P0 近似）：档位/modelId 稳定时复用上次结果——buildAgentSystemSegments 含
-  // L0 项目上下文 + L1 编辑上下文 + 工具提示词截断（estimateTokens 编码），流式每 50ms 重算开销大
-  const syncSegments = useMemo(() => {
-    if (!activeConv) return null
-    const mid = activeConv.modelId ?? defaultModelId
-    const policy = resolveContextPolicyFor(mid ?? undefined)
-    return buildAgentSystemSegments(thinkingLevelSpec(thinkingLevel).agentMode, {
-      toolBudgetTokens: policy.toolBudgetTokens,
-      m1BudgetTokens: policy.m1BudgetTokens,
-      l1BudgetTokens: policy.l1BudgetTokens,
-      autoRecall: policy.autoRecall,
-    })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [thinkingLevel, activeConv?.modelId, defaultModelId, projectPath])
-
   if (!activeConv) return null
 
   /** 末条可见消息 id（F6/D1）：rewind 到末条无内容可截断（store 静默 no-op）——按钮禁用 + 解释性 tooltip */
   const lastVisibleId = visibleMessages.length > 0 ? visibleMessages[visibleMessages.length - 1].id : null
-
-  // 上下文占用分段（P0 近似：history 用当前 messages 估算，非实际发送副本）
-  // F3：与注入共用 async 数据源（M1+M2 真实值）；async 未就绪时同步 M1-only 兜底，避免闪烁
-  // W1 批 2：同步兜底同样按档位取段预算（与 useAsyncSegments / 真实发送同口径）
-  const modelId = activeConv.modelId ?? defaultModelId
-  // syncSegments 见上方 useMemo（流式期间 mode/modelId 稳定，复用缓存结果）
-  const usageSegments: AsyncSegments = asyncSegments ?? {
-    base: syncSegments!.base, memoryM1: syncSegments!.memory, memoryM2: '', memoryResident: '', segments: syncSegments!.segments,
-  }
-  const currentProjectName = useProjectStore.getState().currentProject?.name ?? null
-  // 占用条的分母是**上下文窗口**，不是最大输出（2026-09-25 拆字段前二者混用同一个 maxTokens）。
-  // contextWindow 由 llm-store.loadModels 的归一化保证存在，故不再需要 ?? 兜底。
-  const modelMax = useLLMStore.getState().models.find(m => m.id === modelId)?.contextWindow ?? 0
-  const contextUsage = computeContextUsage({
-    base: usageSegments.base,
-    // 记忆段 = 常驻 + 名字目录 + 本轮手动 + M1（与 assembleFinalPrompt 的拼装口径一致）
-    memory: [usageSegments.memoryResident, usageSegments.memoryM2, usageSegments.memoryM1].filter(Boolean).join('\n\n---\n\n'),
-    historyMessages: activeConv.messages
-      .filter(m => m.role !== 'system' && !m.error)
-      .map(m => ({ role: m.role, content: m.content })),
-    currentContent: currentInput,
-    modelMax,
-    // B6 明细：改取 async 段（含常驻/目录/手动三段；此前只有同步段，M2 缺席）
-    segments: usageSegments.segments,
-    // P0-1：实发口径 + 前缀状态（两者都来自最近一次发送的观测快照；无记录时不传 → 不渲染）
-    historySentTokens: sendObs?.historySentTokens,
-    historyPanelTokens: sendObs?.panelHistoryTokens,
-    prefix: sendObs?.prefix,
-  })
 
   return (
     <div className="flex flex-col h-full relative">
@@ -467,7 +362,7 @@ function ActiveConversation({ scope, conversationId }: { scope: string; conversa
         <PendingToolConfirmation />
         <AgentInputBox />
         <div className="mt-1.5 flex items-center justify-between gap-2 px-0.5">
-          <ContextBudgetBar usage={contextUsage} tokenEngineDegraded={tokenEngineDegraded} />
+          <ConversationContextBudget />
           <AgentToolbar />
         </div>
       </div>

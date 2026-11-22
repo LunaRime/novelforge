@@ -14,7 +14,7 @@ import { detectWritingIntent, type WritingIntent } from '../services/agent/writi
 import { buildRoleplaySystemPrompt } from '../services/roleplay-prompt'
 import { useCharacterStore } from './character-store'
 import { skillRegistry } from '../services/agent/skill-registry'
-import { getAllSlashCommands, parseSlashCommand, parseMentions, mentionsToToolCalls, writingSlashCommands } from '../services/agent/intent-router'
+import { getAllSlashCommands, isContextCommand, parseSlashCommand, parseMentions, mentionsToToolCalls, writingSlashCommands } from '../services/agent/intent-router'
 import { toolRegistry } from '../services/agent/tool-registry'
 import { captureAgentProject, getAgentRuntimePorts, type AgentRuntimePorts } from '../services/agent/runtime-ports'
 import { evaluateApproval, loadApprovalRules, appendApprovalRule, ruleFromApproval, type ApprovalDecision } from '../services/agent/approval'
@@ -95,6 +95,9 @@ interface AgentState {
    * 切换会话 / `/clear` / rewind / 恢复归档 / 移除压缩时清空（历史已变，读数即失效）。
    */
   sendObservations: Record<string, SendObservation>
+  /** 上下文明细仅在打开它的项目会话和对话中生效。 */
+  contextDetails: { projectSession: number; projectPath: string | undefined; conversationId: string | null } | null
+  setContextDetailsOpen: (open: boolean) => void
   /**
    * S1：token 引擎是否**降级**（tiktoken 不可用 → CJK 启发式）。
    * 该模式下全部预算按保守口径判定（中文高估 ≈1.7× → 压缩更早触发），必须在面板可见，
@@ -211,11 +214,11 @@ interface AgentState {
 /** 生成唯一 ID */
 const genId = () => crypto.randomUUID()
 
-function resolveChatModelId(
-  conversation: AgentConversation, mode = thinkingLevelSpec(useThinkingStore.getState().level).agentMode,
+export function resolveChatModelId(
+  conversation: Pick<AgentConversation, 'modelId'> | null, mode = thinkingLevelSpec(useThinkingStore.getState().level).agentMode,
 ): string | undefined {
   const llm = useLLMStore.getState()
-  return conversation.modelId ?? (llm.modelRoutes?.strategy === 'dynamic'
+  return conversation?.modelId ?? (llm.modelRoutes?.strategy === 'dynamic'
     ? llm.getModelForTier(agentModeToTier(mode)) : llm.defaultModelId) ?? undefined
 }
 
@@ -441,6 +444,12 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
   sendObservations: {},
   tokenEngineDegraded: false,
   manualCompaction: null,
+  contextDetails: null,
+  setContextDetailsOpen: (open) => {
+    if (open) get().initializeTools()
+    const { currentProject, projectSession } = useProjectStore.getState()
+    set({ contextDetails: open ? { projectSession, projectPath: currentProject?.path, conversationId: get().activeConversationId } : null })
+  },
 
   ...createManualCompactionSession({
     get,
@@ -524,6 +533,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       activeConversationId: newConv.id,
       showHistory: false,
       memoryView: false,
+      contextDetails: null,
       // P0-1：切到新会话，旧读数即失效（仅内存态观测）
       sendObservations: {},
     }))
@@ -536,7 +546,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
 
   selectConversation: (id) => {
     // P0-1：切换会话清空实发观测（不串数据）
-    set({ activeConversationId: id, showHistory: false, memoryView: false, sendObservations: {} })
+    set({ activeConversationId: id, showHistory: false, memoryView: false, sendObservations: {}, contextDetails: null })
     // 切换会话后清空读去重状态：新会话的重复读应重新全量注入（上下文不同）
     clearReadState()
     resetPrefixBaseline()   // P0-1：切换会话后首轮不与上一会话的前缀比较
@@ -550,7 +560,10 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
         ? (filtered[0]?.id ?? null)
         : state.activeConversationId
       // P0-1：删除可能改变活跃会话 → 实发观测一并清空
-      return { conversations: filtered, activeConversationId: nextId, sendObservations: {} }
+      return {
+        conversations: filtered, activeConversationId: nextId, sendObservations: {},
+        contextDetails: nextId === state.activeConversationId ? state.contextDetails : null,
+      }
     })
     // 清空读去重状态：删除活跃会话时 activeConversationId 会切换到既有会话——
     // 新活跃会话从未读过该文件，却会命中上一会话的 file_unchanged 桩（零内容）。
@@ -562,7 +575,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
 
   clearAll: () => {
     const ids = get().conversations.map(c => c.id)
-    set({ conversations: [], activeConversationId: null, sendObservations: {} })
+    set({ conversations: [], activeConversationId: null, sendObservations: {}, contextDetails: null })
     // 清空所有会话后同步清空读去重状态（防会话间模块级状态残留）
     clearReadState()
     resetPrefixBaseline()   // P0-1：会话全清 → 前缀基线同清
@@ -572,19 +585,19 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
   },
 
   toggleHistory: () => {
-    set(state => ({ showHistory: !state.showHistory, memoryView: false }))
+    set(state => ({ showHistory: !state.showHistory, memoryView: false, contextDetails: null }))
   },
 
   setShowHistory: (show) => {
-    set({ showHistory: show, memoryView: false })
+    set({ showHistory: show, memoryView: false, contextDetails: null })
   },
 
   toggleMemoryView: () => {
-    set(state => ({ memoryView: !state.memoryView, showHistory: false }))
+    set(state => ({ memoryView: !state.memoryView, showHistory: false, contextDetails: null }))
   },
 
   setMemoryView: (show) => {
-    set({ memoryView: show, showHistory: false })
+    set({ memoryView: show, showHistory: false, contextDetails: null })
   },
 
   setModelId: (modelId) => {
@@ -600,6 +613,19 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
   sendMessage: async (content) => {
     const trimmedContent = content.trim()
     if (!trimmedContent) return
+    if (isContextCommand(trimmedContent)) {
+      if (trimmedContent !== '/context') {
+        toast.info(t('cmd.contextUsage'))
+        return
+      }
+      const modelId = resolveChatModelId(get().getActiveConversation())
+      if (!useLLMStore.getState().models.some(model => model.id === modelId && model.contextWindow > 0)) {
+        toast.info(t('agent.noModel'))
+        return
+      }
+      get().setContextDetailsOpen(true)
+      return
+    }
     if (isCompactCommand(trimmedContent)) return get().requestManualCompaction(trimmedContent.slice('/compact'.length))
     const state = get()
     if (state.generating || (state.manualCompaction?.stage === 'saving'
@@ -1880,6 +1906,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       // updatedAt 排序故视觉不受影响，但 deleteConversation 的 filtered[0] 回退激活依赖该序
       conversations: [newConv, ...s.conversations],
       activeConversationId: newConv.id,
+      contextDetails: null,
     }))
     get().persistCurrent(newConv.id)
     // B3：分卷随 fork 复制 —— 派生会话按**自己的 id** 寻址分卷，不复制则展开必然 ENOENT（评审 I12）
@@ -2178,7 +2205,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       archived: false,
       messages: src.messages.map(m => ({ ...m, id: genId() })),
     }
-    set(state => ({ conversations: [copy, ...state.conversations], activeConversationId: copy.id }))
+    set(state => ({ conversations: [copy, ...state.conversations], activeConversationId: copy.id, contextDetails: null }))
     get().persistCurrent(copy.id)
     // B3：分卷随 duplicate 复制（同 fork 的理由，评审 I12）
     void copyAllOriginals(id, copy.id).catch(() => { /* 复制失败不阻断 */ })

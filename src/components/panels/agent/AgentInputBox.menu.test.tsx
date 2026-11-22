@@ -11,7 +11,8 @@ import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
 import { createRoot } from 'react-dom/client'
 import { act } from 'react'
 
-vi.mock('../../../services/agent/intent-router', () => ({
+vi.mock(import('../../../services/agent/intent-router'), async (importOriginal) => ({
+  ...await importOriginal(),
   getAllSlashCommands: () => [
     { name: 'clear', displayName: '清空对话', description: '清空当前对话', source: 'builtin_command' },
     { name: 'compact', displayName: '压缩会话', description: '压缩旧回合', source: 'builtin_command', takesArgs: true },

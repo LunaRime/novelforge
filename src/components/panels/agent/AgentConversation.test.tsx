@@ -162,6 +162,44 @@ describe('AgentConversation 预算条记忆段（F3）', () => {
     return parts[1] === undefined ? -1 : Number(parts[1])
   }
 
+  it('/context 在空会话和生成中的会话打开同样的明细，不添加消息', async () => {
+    const conversation: AgentConv = {
+      id: 'context-command', title: '上下文命令', modelId: null, createdAt: 1, updatedAt: 1,
+      messages: [{ id: 'previous', role: 'user', content: '已有对话', createdAt: 1 }],
+    }
+    useAgentStore.setState({ conversations: [conversation], activeConversationId: null, showHistory: false, memoryView: false, generating: false })
+    const view = render(<AgentConversation />)
+    const dialog = () => view.container.querySelector('[role="dialog"]')
+    try {
+      await act(async () => { await useAgentStore.getState().sendMessage('/context') })
+      expect(dialog()).not.toBeNull()
+      expect(view.container.querySelector('[data-budget-rows]')).not.toBeNull()
+      expect(useAgentStore.getState().activeConversationId).toBeNull()
+      expect(useAgentStore.getState().conversations).toEqual([conversation])
+      act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+      expect(dialog()).toBeNull()
+
+      act(() => useAgentStore.getState().selectConversation(conversation.id))
+      act(() => useAgentStore.setState({ generating: true }))
+      const textarea = view.container.querySelector('textarea')!
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, '/context')
+        textarea.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await act(async () => { view.container.querySelector<HTMLButtonElement>('.nf-agent-send')!.click() })
+      expect(dialog()).not.toBeNull()
+      expect(useAgentStore.getState().generating).toBe(true)
+      expect(useAgentStore.getState().getActiveConversation()?.messages).toEqual(conversation.messages)
+
+      act(() => useProjectStore.setState(state => ({ projectSession: state.projectSession + 1 })))
+      expect(dialog()).toBeNull()
+    } finally {
+      act(() => view.root.unmount())
+      view.container.remove()
+      useAgentStore.setState({ generating: false, conversations: [], activeConversationId: null, contextDetails: null })
+    }
+  })
+
   it('async 加载后记忆段反映 M2 真实值（与注入共用数据源）', async () => {
     const conv = useAgentStore.getState().createConversation({ title: 'T' })
     useAgentStore.setState(state => ({

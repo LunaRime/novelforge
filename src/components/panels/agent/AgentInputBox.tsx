@@ -35,6 +35,7 @@ import '../runtime-panels.css'
 import './agent-popovers.css'
 import {
   getAllSlashCommands,
+  isContextCommand,
   type SlashCommand,
   type MentionTarget,
 } from '../../../services/agent/intent-router'
@@ -191,19 +192,21 @@ function AgentComposer() {
     textareaRef.current?.focus()
   }, [setInputText])
 
-  // 生成期间提交压缩命令会排队。普通输入仍沿用发送键的停止行为。
-  const stopping = generating && !isCompactCommand(inputText)
+  // 生成中可以查看上下文明细或排队压缩，普通输入仍保留发送键的停止行为。
+  const viewingContext = isContextCommand(inputText)
+  const stopping = generating && !isCompactCommand(inputText) && !viewingContext
+  const savingBlocksSend = savingCompaction && !viewingContext
   const handleSendOrStop = useCallback(async () => {
     if (stopping) {
       await cancelGeneration()
       return
     }
-    if (!inputText.trim() || savingCompaction) return
+    if (!inputText.trim() || savingBlocksSend) return
     const text = inputText
     setPreviewFormat(false)
     setInputText('')
     await sendMessage(text)
-  }, [stopping, savingCompaction, inputText, sendMessage, cancelGeneration, setInputText])
+  }, [stopping, savingBlocksSend, inputText, sendMessage, cancelGeneration, setInputText])
 
   /** 键盘事件：Enter 发送，Shift+Enter 换行 */
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -225,7 +228,7 @@ function AgentComposer() {
     }
   }
 
-  const canSend = !savingCompaction && inputText.trim().length > 0
+  const canSend = !savingBlocksSend && inputText.trim().length > 0
 
   return (
     <div

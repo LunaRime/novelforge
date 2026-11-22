@@ -571,7 +571,7 @@ export async function buildAgentSystemSegmentsAsync(
   const parts = [layers.catalog].filter(Boolean)
   const m2 = parts.length > 0 ? `${t('memory.injectedHeader')}\n\n${parts.join('\n\n')}` : ''
   // S2/W2 任务锚点：只依赖「本轮用户消息 + 最近回执」，每轮重建、不进历史、不参与压缩。
-  // 面板预览（AgentConversation 的 useAsyncSegments）不传 userMessage → 锚点为空串（见接口注释）。
+  // 上下文明细按无任务的本地预估组装，空用户输入不会注入任务锚点。
   const taskAnchor = buildTaskAnchor({
     userMessage,
     messages: runtime.conversation.active()?.messages ?? [],
