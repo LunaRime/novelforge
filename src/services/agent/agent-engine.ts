@@ -14,6 +14,7 @@ import type { RuntimeEvent } from '../../core'
 
 import { t } from '../../shared/locale'
 import { LLMRequestBudgetError } from '../../shared/llm-request-budget'
+import type { LLMProtocol } from '../../shared/llm-protocols'
 import { canExecuteConcurrently, requiresToolApproval, waitForToolApproval } from '../../core'
 import type { AgentRuntimePorts } from './runtime-ports'
 import { toolRegistry, type AgentTool, type ToolResult } from './tool-registry'
@@ -22,6 +23,7 @@ import { OutputPostProcessor, outputPostProcessor } from './output-post-processo
 import { looksMultiStep } from './task-anchor'
 import { ProgressTracker, type AgentProgress } from './progress-tracker'
 import { estimateTokens, truncateToTokenBudget } from './token-budget'
+import { createChatInputMeter } from './auto-compaction-budget'
 // 只读批并发上限的唯一来源（2026-10-17 起抽到 tool-scheduling.ts，提示词 {maxParallel} 同源注入）
 import { MAX_PARALLEL_READ_TOOLS } from './tool-scheduling'
 import { createToolProtocolStreamFilter } from './tool-protocol-stream-filter'
@@ -143,6 +145,8 @@ export interface AgentEngineOptions {
   maxMessageBudgetTokens?: number
   /** 调用方已按厂商封套规划首轮，首轮无需再按引擎的估算裁剪历史。 */
   initialRequestBudgeted?: boolean
+  /** 后续工具轮发送前使用同一份厂商协议和模型硬上限。 */
+  textInputBudget?: { protocol: LLMProtocol; limit: number }
   /**
    * W4（批 3）：弱档"未完成自检"——模型在**多步请求**上返回"无工具调用"时，注入一次提醒再走一轮。
    * 每会话至多一次；缺省关闭（强/标准档不注入：它们自己会检查）。
@@ -210,8 +214,16 @@ export async function runAgentLoop(
     { role: 'user', content: userMessage },
   ]
   // 本轮原始任务与有副作用的工具结果必须保留，包含拒绝、失败和成功回执。
+  const taskMessage = messages[messages.length - 1]
+  const systemMessage = messages[0]
   const protectedIndices = new Set([0, messages.length - 1])
   const toolResultIndices = new Set<number>()
+  const textBudget = options?.textInputBudget
+  const meter = textBudget && createChatInputMeter(textBudget.protocol, userMessage)
+  const fixedInput = meter?.requiredInput(systemPrompt) ?? 0
+  // 系统提示与原始任务已一起计量，其余消息按厂商封套计算增量。
+  const wireCost = meter && ((message: LLMMessage) => message === systemMessage ? fixedInput
+    : message === taskMessage ? 0 : meter.historyInput(message))
 
   // 初始化进度追踪
   const progress = new ProgressTracker()
@@ -232,9 +244,10 @@ export async function runAgentLoop(
    * 若解析器没能还原出可执行调用，注入一次诊断让模型改用规定的 XML 协议；一次性防烧步骤。
    */
   let dsmlDiagnosticUsed = false
-  let currentBudget = computeMessageBudget(
+  const initialBudget = computeMessageBudget(
     options?.modelContextWindow, options?.budgetPercent, options?.maxMessageBudgetTokens,
   )
+  let currentBudget = initialBudget
   let retryWithRequiredOnly = false
 
   while (steps < MAX_STEPS) {
@@ -247,9 +260,17 @@ export async function runAgentLoop(
     // 发送前按当前预算压缩消息副本（完整 messages 仍保留给后处理使用）
     const required = requiredRequestMessages(messages, protectedIndices)
     const initialRequestBudgeted = steps === 1 && options?.initialRequestBudgeted
+    const wireLimit = textBudget ? Math.min(textBudget.limit, Math.floor(textBudget.limit * currentBudget / initialBudget)) : undefined
     const budgetedMessages = retryWithRequiredOnly
       ? messages.filter((_, index) => required.has(index))
-      : initialRequestBudgeted ? messages : compressMessagesToBudget(messages, currentBudget, required, toolResultIndices)
+      : initialRequestBudgeted ? messages
+        : compressMessagesToBudget(messages, wireLimit ?? currentBudget, required, toolResultIndices, wireCost)
+    // 工具结果齐备后先检查完整发送副本。放不下必需内容时结束当前请求，避免重跑写入。
+    if (!initialRequestBudgeted && textBudget && wireCost
+      && budgetedMessages.reduce((size, message) => size + wireCost(message), 0) > textBudget.limit) {
+      callbacks.onError(t('error.llmContextBudgetExceeded'))
+      return
+    }
     let llmResponse: string
     let streamed = false
     // DSML 流式守卫（2026-10-17）：DeepSeek V4.1 会把原生工具调用标记（<｜｜DSML｜｜ ...>）
@@ -992,16 +1013,17 @@ function requiredRequestMessages(messages: LLMMessage[], protectedIndices: Reado
   return required
 }
 
-/** 从尾部选择可装入的历史。必需输入交给发送前预算完整校验。 */
+/** 从尾部选择可装入的历史，并保留必需消息和工具调用与结果的配对。 */
 function compressMessagesToBudget(
   messages: LLMMessage[], budget: number, required: ReadonlySet<number>, toolResultIndices: ReadonlySet<number>,
+  measure = (message: LLMMessage) => estimateTokens(message.content),
 ): LLMMessage[] {
-  const tokenCounts = messages.map(message => estimateTokens(message.content))
-  const total = tokenCounts.reduce((sum, tokens) => sum + tokens, 0)
+  const costs = messages.map(measure)
+  const total = costs.reduce((sum, cost) => sum + cost, 0)
   if (total <= budget) return messages
 
   const kept = new Set(required)
-  let used = [...required].reduce((sum, index) => sum + tokenCounts[index], 0)
+  let used = [...required].reduce((sum, index) => sum + costs[index], 0)
   for (let i = messages.length - 1; i >= 1; i--) {
     if (kept.has(i)) continue
     const m = messages[i]
@@ -1009,9 +1031,9 @@ function compressMessagesToBudget(
     const pairsWithPrevious = !kept.has(i - 1) && (toolResultIndices.has(i)
       || (m.role === 'assistant' && messages[i - 1]?.role === 'user' && !toolResultIndices.has(i - 1)))
     if (m.role !== 'user' && !pairsWithPrevious) continue
-    const tokens = tokenCounts[i] + (pairsWithPrevious ? tokenCounts[i - 1] : 0)
-    if (used + tokens > budget) break
-    used += tokens
+    const cost = costs[i] + (pairsWithPrevious ? costs[i - 1] : 0)
+    if (used + cost > budget) break
+    used += cost
     kept.add(i)
     if (pairsWithPrevious) kept.add(--i)
   }

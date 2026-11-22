@@ -32,19 +32,19 @@ export function planAutomaticCompaction(
   }
 }
 
-/** 文本历史按实际厂商封套计量，在同一轮内复用未变化消息的字节数。 */
+/** 按实际厂商封套计量，同一轮内复用未变化消息的字节数。 */
 export function createChatInputMeter(protocol: LLMProtocol | undefined, user: string) {
   const count = (messages: Parameters<typeof providerTextInput>[1]) =>
     encoder.encode(JSON.stringify(providerTextInput(protocol, messages))).byteLength
   const emptyInput = count([])
-  const lengths = new WeakMap<AgentMessage, number>()
+  const lengths = new WeakMap<Pick<AgentMessage, 'role' | 'content'>, number>()
 
   return {
     requiredInput: (system: string) => count([{ role: 'system', content: system }, { role: 'user', content: user }]),
-    historyInput(message: AgentMessage) {
+    historyInput(message: Pick<AgentMessage, 'role' | 'content'>) {
       const known = lengths.get(message)
       if (known !== undefined) return known
-      // 历史只含普通 user/assistant。单条封套减去空封套后，加上已有本轮 user 的分隔逗号。
+      // 增量消息均为 user 或 assistant。单条封套减去空封套，再计入与本轮用户消息之间的逗号。
       const length = count([{ role: message.role, content: message.content }]) - emptyInput + 1
       lengths.set(message, length)
       return length

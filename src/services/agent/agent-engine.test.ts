@@ -396,6 +396,38 @@ function sumTokens(msgs: LLMMessage[]): number {
 }
 
 describe('动态预算与恢复阶梯（D7-1）', () => {
+  it.each([2500, 350])('工具轮按厂商输入上限 %d 预检，始终保留写入回执', async limit => {
+    const execute = vi.fn(async () => ({ success: true, content: `写入回执 receipt-42 ${'detail '.repeat(250)}` }))
+    const tool = buildAgentTool({
+      name: 'budget_write', description: '测试写入', source: 'builtin',
+      inputSchema: { type: 'object', properties: {} }, isReadOnly: false, requiresConfirmation: false, execute,
+    })
+    const generate = vi.fn<(messages: LLMMessage[]) => Promise<string>>()
+      .mockResolvedValueOnce('<tool_call>{"name":"budget_write","arguments":{}}</tool_call>')
+      .mockResolvedValueOnce('写入已完成')
+    const callbacks = createCallbacks()
+    const oldHistory: LLMMessage[] = [
+      { role: 'user', content: '旧对话 ' + 'material '.repeat(250) }, { role: 'assistant', content: '旧答复' },
+    ]
+    await runAgentLoop('system', limit === 350 ? [] : oldHistory, '当前任务', 'test-model', generate, callbacks, undefined, {
+      initialRequestBudgeted: true, textInputBudget: { protocol: 'openai', limit },
+    }, { tools: { get: name => name === tool.name ? tool : undefined, listAll: () => [tool] } })
+
+    expect(execute).toHaveBeenCalledOnce()
+    if (limit === 350) {
+      expect(generate).toHaveBeenCalledOnce()
+      expect(callbacks.onError).toHaveBeenCalledWith(expect.stringContaining(t('error.llmContextBudgetExceeded')))
+    } else {
+      expect(generate).toHaveBeenCalledTimes(2)
+      const request = generate.mock.calls[1][0]
+      expect(request.map(message => message.role)).toEqual(['system', 'user', 'assistant', 'user'])
+      expect(request[1].content).toBe('当前任务')
+      expect(request[2].content).toContain('budget_write')
+      expect(request[3].content).toContain('receipt-42')
+      expect(callbacks.onError).not.toHaveBeenCalled()
+    }
+  })
+
   it('已按厂商预算规划的首轮保留完整历史', async () => {
     const history: LLMMessage[] = [
       { role: 'user', content: '上一轮的原文 '.repeat(4000) },

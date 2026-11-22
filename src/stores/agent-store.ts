@@ -1521,6 +1521,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
           budgetPercent: prefs.budgetPercent,
           maxMessageBudgetTokens: contextPolicy.historyCeilingTokens,
           initialRequestBudgeted: Boolean(inputLimits),
+          textInputBudget: chatModel && inputLimits ? { protocol: chatModel.protocol, limit: inputLimits.hard } : undefined,
           // W4（批 3）：仅弱档开启未完成自检（每会话至多一次；强/标准档自己做得到）
           unfinishedCheck: contextPolicy.unfinishedCheck,
           allowedTools: writingPrompt ? WRITING_READ_TOOLS : undefined,
