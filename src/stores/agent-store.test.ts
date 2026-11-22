@@ -482,7 +482,10 @@ describe('压缩产物失效语义（B 档第二轮 T4）', () => {
     useAgentStore.setState(state => ({
       conversations: state.conversations.map(c => c.id === conv.id ? {
         ...c,
-        messages: [{ id: 'm-live', role: 'user' as const, content: '当前历史', createdAt: 9 }],
+        messages: [
+          { id: 'm-live', role: 'user' as const, content: '当前历史', createdAt: 9 },
+          { id: 'm-next', role: 'assistant' as const, content: '后续回复', createdAt: 10 },
+        ],
         rollingSummary: '旧摘要',
         compressed: [{
           batch: 1, original: [], summary: '批摘要', compressedAt: 1, originalTokens: 100,
@@ -506,6 +509,23 @@ describe('压缩产物失效语义（B 档第二轮 T4）', () => {
     const conv = useAgentStore.getState().conversations[0]
     expect(conv.compressed?.[0].invalidated).toBeFalsy()
     expect(conv.rollingSummaryInvalidated).toBeFalsy()
+  })
+
+  it('回退一条会话只使该会话的摘要和观测失效', () => {
+    const otherId = withBatch()
+    const activeId = withBatch()
+    const observation = { historySentTokens: 1, panelHistoryTokens: 2, at: 0 }
+    useAgentStore.setState({ sendObservations: { [otherId]: observation, [activeId]: observation } })
+
+    expect(useAgentStore.getState().rewindToMessage('m-live')).toBe(true)
+
+    const state = useAgentStore.getState()
+    const active = state.conversations.find(c => c.id === activeId)!
+    const other = state.conversations.find(c => c.id === otherId)!
+    expect(active.rollingSummaryInvalidated).toBe(true)
+    expect(other.rollingSummaryInvalidated).toBeFalsy()
+    expect(other.compressed?.[0].invalidated).toBeFalsy()
+    expect(state.sendObservations).toEqual({ [otherId]: observation })
   })
 
   it('无压缩产物的会话不受影响（幂等且安全）', () => {
@@ -1707,6 +1727,39 @@ describe('P1-3：regenerateBatchSummary', () => {
     expect(err).toContain('LLM 挂了')
     expect(renderLogMock).toHaveBeenCalledWith('error', 'Agent', expect.stringContaining('LLM 挂了'))
   })
+
+  it.each(['删除来源批次', '切换项目会话', '更换默认模型', '修改相同 ID 的正文'] as const)(
+    '等待模型时%s，迟到摘要不得成为当前摘要',
+    async change => {
+      const conv = await seedBatches()
+      const generate = vi.fn(async () => {
+        if (change === '删除来源批次') {
+          await useAgentStore.getState().removeCompaction(1)
+        } else if (change === '切换项目会话') {
+          useProjectStore.setState(state => ({ projectSession: state.projectSession + 1 }))
+        } else if (change === '更换默认模型') {
+          useLLMStore.setState({ defaultModelId: 'new-model' })
+        } else {
+          useAgentStore.setState(state => ({
+            conversations: state.conversations.map(c => c.id === conv.id
+              ? { ...c, messages: c.messages.map(m => ({ ...m, content: '相同 ID 的新正文' })) }
+              : c),
+          }))
+        }
+        return { success: true, content: '迟到摘要', usage: undefined }
+      })
+      useLLMStore.setState({ generate: generate as never })
+
+      const result = await useAgentStore.getState().regenerateBatchSummary(1)
+
+      expect(generate).toHaveBeenCalledOnce()
+      expect(result).toBe(t('ccr.regenerateSourceChanged'))
+      const after = useAgentStore.getState().conversations.find(c => c.id === conv.id)!
+      expect(after.rollingSummary).toBe('链式旧摘要')
+      expect(after.compressed?.some(batch => batch.summary === '迟到摘要')).toBe(false)
+      if (change === '删除来源批次') expect(after.rollingSummaryInvalidated).toBe(true)
+    },
+  )
 
   it('分卷不可用（recoverable=false）→ 可读错误，不产生状态变化', async () => {
     const conv = useAgentStore.getState().createConversation({ title: 'T' })

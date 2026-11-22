@@ -85,6 +85,7 @@ export const agentTexts = {
   'ccr.regenerateSummary': { 'zh-CN': '重生成摘要', 'en-US': 'Regenerate summary', 'ru-RU': 'Сгенерировать сводку заново' },
   'ccr.regenerating': { 'zh-CN': '重生成中…', 'en-US': 'Regenerating…', 'ru-RU': 'Повторная генерация…' },
   'ccr.regenerateFailed': { 'zh-CN': '摘要重生成失败：{error}', 'en-US': 'Failed to regenerate summary: {error}', 'ru-RU': 'Не удалось перегенерировать сводку: {error}' },
+  'ccr.regenerateSourceChanged': { 'zh-CN': '会话、项目或模型已变化，请重新生成摘要。', 'en-US': 'The conversation, project, or model changed. Regenerate the summary again.', 'ru-RU': 'Диалог, проект или модель изменились. Сформируйте сводку заново.' },
   'ccr.regenerateNoOriginal': { 'zh-CN': '原文不可用（分卷已丢失），无法重生成', 'en-US': 'Original unavailable (shard lost); cannot regenerate', 'ru-RU': 'Оригинал недоступен (фрагмент утерян); регенерация невозможна' },
   'ccr.regenerateNoModel': { 'zh-CN': '未配置可用模型，无法重生成摘要', 'en-US': 'No model available; cannot regenerate the summary', 'ru-RU': 'Нет доступной модели; невозможно перегенерировать сводку' },
   // 卡片内联反馈（此前失败只进 LogsView，按钮复位后用户看不到任何提示）

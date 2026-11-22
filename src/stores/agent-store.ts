@@ -21,7 +21,7 @@ import type { RuntimeEvent } from '../core'
 import { estimateTokens, truncateToTokenBudget, initTokenEngine } from '../services/agent/token-budget'
 import { retrieveContextForQuery, DEFAULT_RAG_CONFIG, getRAGSummary } from '../services/agent/rag-context-provider'
 import { calculateCost } from '../services/llm/prompt-cache'
-import { serializeArchive, parseArchive, selectCompressionBatch, extractSideEffectReceipts, computeConversationDependencyHash, type CompressedBatch } from '../services/agent/archive-codec'
+import { serializeArchive, parseArchive, selectCompressionBatch, extractSideEffectReceipts, computeConversationDependencyHash, captureCompactionSource, type CompressedBatch } from '../services/agent/archive-codec'
 import { writeBatchOriginal, readBatchOriginal, deleteBatchOriginal, deleteBatchOriginals, deleteAllOriginals, copyAllOriginals } from '../services/agent/compaction-originals'
 import { computePrefixFingerprint } from '../services/agent/prefix-accounting'
 import {
@@ -173,7 +173,7 @@ interface AgentState {
    *  返回是否成功；无活跃会话或 messageId 无效返回 false */
   rewindToMessage: (messageId: string) => boolean
   /** B7：把压缩产物标为失效（历史变更后调用 —— rewind / 恢复原文 / 编辑消息） */
-  invalidateCompactions: () => void
+  invalidateCompactions: (conversationId?: string) => void
   /** B3：按需读某批次的分卷原文（展开压缩卡片时调用） */
   loadBatchOriginal: (batch: number) => Promise<AgentMessage[] | null>
   /** B3：移除该压缩 —— 原文插回历史、批次移出 compressed、摘要重算 */
@@ -884,17 +884,15 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
           const { batch, rest } = selectCompressionBatch(currentConv.messages, HISTORY_MAX_TOKENS)
           if (batch.length > 0) {
             compressionAttempted = true
-            const sourceHash = computeConversationDependencyHash(currentConv)
+            const matchesSource = captureCompactionSource(currentConv)
             const dependencyHash = computeConversationDependencyHash({ messages: batch })
+            const summaryModelId = runtime.models.forPurpose('summarize') ?? modelId
             // 摘要和分卷写盘都会让出执行权。提交前确认这轮仍持有同一份历史和摘要。
             const isSourceCurrent = () => {
               const state = get()
-              const live = state.conversations.find(c => c.id === convId)
               return state.generating && mySeq === generationSeq && projectSource.isCurrent()
-                && live?.messages === currentConv.messages && live.compressed === currentConv.compressed
-                && live.rollingSummary === currentConv.rollingSummary
-                && live.rollingSummaryInvalidated === currentConv.rollingSummaryInvalidated
-                && computeConversationDependencyHash(live) === sourceHash
+                && (runtime.models.forPurpose('summarize') ?? modelId) === summaryModelId
+                && matchesSource(state.conversations.find(c => c.id === convId))
             }
             const summary = await generateConversationSummary({
               oldSummary: currentConv.rollingSummaryInvalidated ? '' : currentConv.rollingSummary ?? '',
@@ -1747,19 +1745,25 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
    * 回退或恢复消息改变历史，直接标记已有摘要失效。批次指纹记录生成时使用的输入，
    * 旧归档的指纹含义不同，因此归档恢复时沿用原有事件标记。
    */
-  invalidateCompactions: () => {
-    set(state => ({
-      // P0-1：历史已变（rewind / 恢复原文）→ 实发观测同源失效
-      sendObservations: {},
-      conversations: state.conversations.map(conv => {
-        if (!conv.compressed?.length) return conv
-        return {
-          ...conv,
-          compressed: conv.compressed.map(batch => ({ ...batch, invalidated: true })),
-          rollingSummaryInvalidated: true,
-        }
-      }),
-    }))
+  invalidateCompactions: (conversationId) => {
+    const id = conversationId ?? get().activeConversationId
+    if (!id) return
+    set(state => {
+      // 观测和摘要都绑定到产生它们的会话。
+      const sendObservations = { ...state.sendObservations }
+      delete sendObservations[id]
+      return {
+        sendObservations,
+        conversations: state.conversations.map(conv => {
+          if (conv.id !== id || (!conv.compressed?.length && !conv.rollingSummary)) return conv
+          return {
+            ...conv,
+            compressed: conv.compressed?.map(batch => ({ ...batch, invalidated: true })),
+            rollingSummaryInvalidated: true,
+          }
+        }),
+      }
+    })
   },
 
   /** B3：按需读该批次的分卷原文 */
@@ -1822,14 +1826,30 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     if (get().generating) return t('ccr.regenerateBusy')
     const target = (conv.compressed ?? []).find(b => b.batch === batch)
     if (!target) return t('ccr.regenerateNoBatch')
+    const runtime = getAgentRuntimePorts()
+    const project = captureAgentProject(runtime)
+    const matchesSource = captureCompactionSource(conv)
+    const initialGeneration = generationSeq
+    const modelId = conv.modelId ?? useLLMStore.getState().defaultModelId
+    const summaryModelId = runtime.models.forPurpose('summarize') ?? modelId
+    // 分卷、配置和模型响应均可能迟到。会话、项目或摘要模型变化后，本次结果即失效。
+    const isSourceCurrent = () => !get().generating && generationSeq === initialGeneration && project.isCurrent()
+      && matchesSource(get().getActiveConversation() ?? undefined)
+      && (runtime.models.forPurpose('summarize') ?? (conv.modelId ?? useLLMStore.getState().defaultModelId)) === summaryModelId
+
+    const reportSourceChanged = () => {
+      const message = t('ccr.regenerateSourceChanged')
+      renderLog('warn', 'Agent', message)
+      return message
+    }
 
     // 分卷缺失 / 标记不可恢复 → 可读错误（不静默）
     const originals = target.recoverable === false ? null : await readBatchOriginal(conv.id, batch)
+    if (!isSourceCurrent()) return reportSourceChanged()
     if (!originals || originals.length === 0) {
       renderLog('error', 'Agent', t('ccr.regenerateNoOriginal'))
       return t('ccr.regenerateNoOriginal')
     }
-    const modelId = conv.modelId ?? useLLMStore.getState().defaultModelId ?? undefined
     if (!modelId) {
       renderLog('error', 'Agent', t('ccr.regenerateNoModel'))
       return t('ccr.regenerateNoModel')
@@ -1843,6 +1863,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       const cfg = await ipc.invoke('config:get') as { compactionLearning?: unknown } | null
       hints = composeLearningHints(resolveCompressionLearning(cfg?.compactionLearning))
     } catch { /* 读配置失败：不带提示（降级） */ }
+    if (!isSourceCurrent()) return reportSourceChanged()
 
     let summary: string
     try {
@@ -1857,6 +1878,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       renderLog('error', 'Agent', msg)
       return msg
     }
+    if (!isSourceCurrent()) return reportSourceChanged()
     // 回执与压缩主路径同口径（头插，防重放）
     const receipts = extractSideEffectReceipts(originals)
     const summaryWithReceipts = receipts.length > 0
@@ -1904,7 +1926,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       ),
     }))
     // B7：截断历史 → 既有压缩产物与当前历史不符，标失效（不注入）
-    get().invalidateCompactions()
+    get().invalidateCompactions(conv.id)
     get().persistCurrent(conv.id)
     return true
   },
@@ -1923,7 +1945,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       ),
     }))
     // B7：恢复被截断的消息 → 历史变了，压缩产物同样失效
-    get().invalidateCompactions()
+    get().invalidateCompactions(conv.id)
     get().persistCurrent(conv.id)
     return true
   },

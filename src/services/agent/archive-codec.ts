@@ -40,6 +40,15 @@ export function computeConversationDependencyHash(conv: { messages: AgentMessage
   return history.length > 0 ? computePrefixFingerprint(JSON.stringify(history)) : ''
 }
 
+/** 旧归档没有持久 revision。在当前渲染进程中记录此次压缩依赖的会话快照。 */
+export function captureCompactionSource(source: AgentConversation): (live: AgentConversation | undefined) => boolean {
+  const { id, messages, compressed, rollingSummary, rollingSummaryInvalidated, modelId } = source
+  const historyHash = computeConversationDependencyHash(source)
+  return live => live?.id === id && live.messages === messages && live.compressed === compressed
+    && live.rollingSummary === rollingSummary && live.rollingSummaryInvalidated === rollingSummaryInvalidated
+    && live.modelId === modelId && computeConversationDependencyHash(live) === historyHash
+}
+
 /** 副作用回执（B5）：随压缩保留，供后续轮次核对"这批做过什么" */
 export interface SideEffectReceipt {
   tool: string
