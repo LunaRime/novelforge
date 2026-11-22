@@ -103,7 +103,7 @@ export const agentTexts = {
   'ccr.commandWorking': { 'zh-CN': '正在准备压缩候选', 'en-US': 'Preparing compaction candidate', 'ru-RU': 'Подготовка варианта сжатия' },
   'ccr.commandSaving': { 'zh-CN': '正在保存会话', 'en-US': 'Saving the conversation', 'ru-RU': 'Сохранение диалога' },
   'ccr.commandPreview': { 'zh-CN': '压缩预览', 'en-US': 'Compaction preview', 'ru-RU': 'Предпросмотр сжатия' },
-  'ccr.commandPreviewTokens': { 'zh-CN': '预计折叠 {count} 条消息，历史 token 从 {before} 降至 {after}。', 'en-US': 'Collapse {count} messages. Estimated history tokens: {before} → {after}.', 'ru-RU': 'Будет свёрнуто сообщений: {count}. Оценка токенов истории: {before} → {after}.' },
+  'ccr.commandPreviewTokens': { 'zh-CN': '预计折叠 {count} 条消息，历史 token 估算为 {before} → {after}。', 'en-US': 'Collapse {count} messages. Estimated history tokens: {before} → {after}.', 'ru-RU': 'Будет свёрнуто сообщений: {count}. Оценка токенов истории: {before} → {after}.' },
   'ccr.commandPreviewCost': { 'zh-CN': '本次生成估计费用 {cost}', 'en-US': 'Estimated generation cost {cost}', 'ru-RU': 'Оценка стоимости генерации: {cost}' },
   'ccr.commandUnpriced': { 'zh-CN': '模型未提供可计算的费用。', 'en-US': 'Generation cost is unavailable.', 'ru-RU': 'Стоимость генерации недоступна.' },
   'ccr.commandPreviewMissing': { 'zh-CN': '检测到 {count} 个需复核的缺项。', 'en-US': '{count} missing items detected for review.', 'ru-RU': 'Обнаружено пропусков для проверки: {count}.' },

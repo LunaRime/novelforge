@@ -20,7 +20,7 @@ type PreviewDetails = {
   before: number
   after: number
   cost: number | null
-  missing: number
+  missing: string[]
   blockingError?: string
 }
 
@@ -78,9 +78,9 @@ export async function prepareManualCompaction(
   const after = restTokens + estimateTokens(withReceipts)
   const fidelity = checkSummaryFidelity(collectBatchEntities(batch, { characterNames }), withReceipts)
   const headings = new Set(summary.split('\n').map(line => line.trim()))
-  const missingSections = SECTION_KEYS.filter(key => !localeVariants(key).some(title => headings.has(title))).length
+  const missingSections = SECTION_KEYS.filter(key => !localeVariants(key).some(title => headings.has(title)))
   // 确认前检查结构、写入目标和压缩后的预算。其他可检测缺项仍在预览里展示。
-  const blockingError = missingSections > 0 || fidelity.missingKinds.includes('write-target')
+  const blockingError = missingSections.length > 0 || fidelity.missingKinds.includes('write-target')
     ? t('ccr.commandInvalidSummary')
     : after > target ? t('ccr.commandTargetTooSmall')
       : after >= before ? t('ccr.commandNoGain') : undefined
@@ -93,11 +93,15 @@ export async function prepareManualCompaction(
     fidelity: { extracted: fidelity.extracted, retained: fidelity.retained, ratio: fidelity.ratio },
     manualCheckpoint: { id: crypto.randomUUID(), nextMessageId: conv.messages[startIndex + batch.length].id, originalHash: originalHash(batch) },
   }
+  const missing = [...new Set([
+    ...missingSections.map(key => t(key).replace(/^##\s+/u, '')),
+    ...fidelity.misses.map(item => item.value),
+  ])]
   return {
     originals: batch,
     checkpoint,
     patch: { messages: rest, compressed: [...(conv.compressed ?? []), checkpoint], rollingSummary: withReceipts, rollingSummaryInvalidated: undefined },
-    details: { summary: withReceipts, count: batch.length, before, after, missing: missingSections + fidelity.misses.length, cost, blockingError },
+    details: { summary: withReceipts, count: batch.length, before, after, missing, cost, blockingError },
   }
 }
 

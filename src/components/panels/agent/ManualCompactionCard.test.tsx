@@ -20,7 +20,7 @@ describe('手动压缩卡片', () => {
   it('显示待确认的摘要和预算，允许应用或取消', async () => {
     state.manualCompaction = {
       id: 'candidate', conversationId: 'chat', stage: 'preview',
-      details: { summary: '缩短的摘要', before: 100, after: 30, count: 2, missing: 1, cost: 0.01 },
+      details: { summary: '缩短的摘要', before: 100, after: 30, count: 2, missing: ['林晚'], cost: 0.01 },
     }
     const element = document.createElement('div')
     const root = createRoot(element)
@@ -30,6 +30,7 @@ describe('手动压缩卡片', () => {
       expect(element.textContent).toContain('100')
       expect(element.textContent).toContain('30')
       expect(element.textContent).toContain('$0.0100')
+      expect(element.querySelector('li')?.textContent).toBe('林晚')
       const buttons = [...element.querySelectorAll('button')]
       await act(async () => { buttons.find(button => button.textContent === t('ccr.commandApply'))?.click() })
       act(() => { buttons.find(button => button.textContent === t('common.cancel'))?.click() })

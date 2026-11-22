@@ -46,7 +46,14 @@ export default function ManualCompactionCard({ conversationId }: { conversationI
       <p className="text-[var(--color-text-muted)]">
         {price === null ? t('ccr.commandUnpriced') : t('ccr.commandPreviewCost').replace('{cost}', () => price)}
       </p>
-      {details.missing > 0 && <p>{t('ccr.commandPreviewMissing').replace('{count}', String(details.missing))}</p>}
+      {details.missing.length > 0 && (
+        <div>
+          <p>{t('ccr.commandPreviewMissing').replace('{count}', String(details.missing.length))}</p>
+          <ul className="max-h-28 list-disc overflow-y-auto ps-4">
+            {details.missing.map(item => <li key={item} className="break-words">{item}</li>)}
+          </ul>
+        </div>
+      )}
       {details.blockingError && <p role="alert" className="text-[var(--color-warning)]">{details.blockingError}</p>}
       <div className="max-h-52 overflow-y-auto whitespace-pre-wrap break-words">{details.summary}</div>
       <div className="flex flex-wrap gap-2">
