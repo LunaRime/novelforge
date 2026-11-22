@@ -5,6 +5,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { FileNode, WorkflowOutputTailOptions } from '../../src/shared/ipc-channels'
+import { AGENT_RESULT_MAX_CHARS, isAgentResultSourceHash, type AgentResultWriteReceipt } from '../../src/shared/agent-result-reference'
 import { NOVELFORGE_HOME } from '../utils/config-utils'
 import { getCurrentProjectPath } from '../database'
 import {
@@ -44,6 +45,22 @@ import { assertFileProjectWritePath } from '../security/file-project-write-path'
 const EXTERNAL_MAX_BYTES = 1_048_576 // 1MB
 const INTERNAL_MAX_BYTES = 5 * 1_048_576 // 5MB（项目内读取上限）
 const EXTERNAL_READABLE_EXTS = new Set(['.md', '.txt', '.json', '.yaml', '.yml', '.csv', '.markdown'])
+const AGENT_RESULT_DIR = path.join(NOVELFORGE_HOME, 'agent-results')
+
+/** 只识别已按新格式保存的结果；旧引用仍按原授权路径回读。 */
+function managedAgentResultHash(filePath: string): string | undefined {
+  if (path.dirname(filePath) !== AGENT_RESULT_DIR || path.extname(filePath) !== '.txt') return
+  const hash = path.basename(filePath, '.txt')
+  return isAgentResultSourceHash(hash) ? hash : undefined
+}
+
+async function readVerifiedAgentResult(filePath: string, hash: string): Promise<Buffer | null> {
+  const stat = await fsPromises.lstat(filePath)
+  // UTF-8 每个 UTF-16 代码单元最多占三字节；先验证文件类型和读取上限。
+  if (!stat.isFile() || stat.size > AGENT_RESULT_MAX_CHARS * 3) return null
+  const bytes = await fsPromises.readFile(filePath)
+  return createHash('sha256').update(bytes).digest('hex') === hash ? bytes : null
+}
 
 // ===== C1 窗口读（read_file offset/limit 流式化）： =====
 // - 无 offset/limit → 既有全量读路径（大小上限 = 安全网，行为兼容）；
@@ -281,11 +298,21 @@ export function registerFSController() {
       if (!EXTERNAL_READABLE_EXTS.has(ext)) {
         return { success: false, content: '', error: `不支持的文件类型「${ext}」（仅支持文本文件）` }
       }
+      const spec = parseReadWindow(options)
+      const resultHash = managedAgentResultHash(resolved)
+      if (resultHash) {
+        const verified = await readVerifiedAgentResult(resolved, resultHash)
+        if (!verified) return { success: false, content: '', error: t('error.agentResultIntegrity') }
+        if (spec.windowed) return { success: true, ...windowFromFullText(verified.toString('utf8'), spec) }
+        if (verified.byteLength > EXTERNAL_MAX_BYTES) {
+          return { success: false, content: '', error: `文件过大（超过 ${Math.round(EXTERNAL_MAX_BYTES / 1024)}KB），拒绝读取` }
+        }
+        return { success: true, content: verified.toString('utf8') }
+      }
       const stat = await fsPromises.stat(filePath)
       if (!stat.isFile()) {
         return { success: false, content: '', error: '目标不是文件' }
       }
-      const spec = parseReadWindow(options)
       if (!spec.windowed) {
         if (stat.size > EXTERNAL_MAX_BYTES) {
           return { success: false, content: '', error: `文件过大（超过 ${Math.round(EXTERNAL_MAX_BYTES / 1024)}KB），拒绝读取` }
@@ -520,27 +547,25 @@ export function registerFSController() {
     }
   })
 
-  // ===== Agent 长工具结果落盘（~/.novelforge/agent-results/<sha1-12>.txt，P0-1 写盘引用） =====
-  // 同内容同哈希同文件（确定性命名 + wx 防重 = 决策冻结）；文件保留（rewind/fork/存档重放需引用仍在）
-  guardedHandle('fs:agent-result-write', async (_e, content: unknown): Promise<{ success: boolean; path?: string; error?: string }> => {
+  // Agent 工具结果使用内容哈希寻址；并发请求在同一路径的写入和校验完成后才共享回执。
+  guardedHandle('fs:agent-result-write', async (_e, content: unknown): Promise<AgentResultWriteReceipt> => {
     try {
-      const text = typeof content === 'string' ? content : String(content ?? '')
-      const dir = path.join(NOVELFORGE_HOME, 'agent-results')
-      await fsPromises.mkdir(dir, { recursive: true })
-      const hash = createHash('sha1').update(text).digest('hex').slice(0, 12)
-      const target = path.join(dir, `${hash}.txt`)
-      try {
-        await fsPromises.writeFile(target, text, { encoding: 'utf-8', flag: 'wx' })
-      } catch (error) {
-        // EEXIST = 同内容已落盘（同哈希）→ 幂等成功；其他错误上抛
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      }
-      // P0-1 再读授权（L4 S8 保留）：read_file 的绝对路径分支走 fs:read-external-file，
-      //   而该通道只放行**精确登记过**的路径（见 hasGrantFor）。这里由**主进程自己**登记刚写的
-      //   spill 文件（不是渲染层上报），否则 LLM 按注入文案「用 read_file 读取」必被拒。
-      //   ⚠️ 删除这行会让 spill 链路整体失效——评审专门点名的「必须保留」项。
-      grantExternalFile(path.resolve(target))
-      return { success: true, path: target }
+      if (typeof content !== 'string' || content.length > AGENT_RESULT_MAX_CHARS) return { success: false }
+      const bytes = Buffer.from(content, 'utf8')
+      const sourceHash = createHash('sha256').update(bytes).digest('hex')
+      const target = path.join(AGENT_RESULT_DIR, `${sourceHash}.txt`)
+      return await withFileMutex(target, async (): Promise<AgentResultWriteReceipt> => {
+        await fsPromises.mkdir(AGENT_RESULT_DIR, { recursive: true })
+        try {
+          await fsPromises.writeFile(target, bytes, { flag: 'wx' })
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        }
+        if (!await readVerifiedAgentResult(target, sourceHash)) return { success: false, error: t('error.agentResultIntegrity') }
+        // 回读沿用主进程签发的精确路径授权，仍通过 read_file 的只读分支。
+        grantExternalFile(target)
+        return { success: true, path: target, sourceHash }
+      })
     } catch (error) {
       return { success: false, error: safeErrorMessage(error) }
     }

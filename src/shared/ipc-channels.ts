@@ -492,10 +492,10 @@ export interface FileChannels {
     args: [id: string];
     return: { success: boolean };
   },
-  /** Agent 长工具结果落盘（P0-1 写盘引用）：主进程 sha1-12 哈希命名 + wx 防重；返回落盘绝对路径 */
+  /** Agent 工具结果按 SHA-256 落盘，主进程确认内容后返回绝对路径和哈希。 */
   'fs:agent-result-write': {
     args: [content: string];
-    return: { success: boolean; path?: string; error?: string };
+    return: import('./agent-result-reference').AgentResultWriteReceipt;
   },
   /**
    * 工作流任务输出落盘（M2，CC 对比 §三.4）——渲染层在既有 100ms 共享 flush 点把步骤流式

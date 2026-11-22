@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, vi } from 'vitest'
@@ -36,5 +37,31 @@ test('a directory grant allows reading candidate chapters but cannot bypass the 
   } finally {
     revokeGrantedPath(root)
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('Agent 工具结果并发落盘后可凭原授权回读，内容校验失败时拒绝继续引用', async () => {
+  registerFSController()
+  const storeResult = handlers.get('fs:agent-result-write')!
+  const readExternal = handlers.get('fs:read-external-file')!
+  const content = `完整结果：${randomUUID()}\n保留原始字节 📚`
+  const hash = createHash('sha256').update(content).digest('hex')
+  const written = await Promise.all([storeResult(null, content), storeResult(null, content)]) as Array<{
+    success: boolean; path: string; sourceHash?: string
+  }>
+  const path = written[0].path
+  try {
+    expect(written).toEqual(Array.from({ length: 2 }, () => ({ success: true, path, sourceHash: hash })))
+    expect(path.endsWith(`${hash}.txt`)).toBe(true)
+    expect(await readExternal(null, path)).toMatchObject({ success: true, content })
+    expect(await readExternal(null, path, { offset: 0, limit: 4 })).toMatchObject({ success: true, content: content.slice(0, 4) })
+    await writeFile(path, '正文已变化', 'utf8')
+    expect(await readExternal(null, path)).toMatchObject({ success: false, content: '' })
+    expect(await storeResult(null, content)).toMatchObject({ success: false })
+  } finally {
+    if (path) {
+      revokeGrantedPath(path)
+      await rm(path, { force: true })
+    }
   }
 })
