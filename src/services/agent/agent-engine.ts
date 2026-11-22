@@ -13,6 +13,7 @@ import type { RuntimeEvent } from '../../core'
  */
 
 import { t } from '../../shared/locale'
+import { AGENT_RESULT_MAX_CHARS, type AgentResultWriteReceipt } from '../../shared/agent-result-reference'
 import { LLMRequestBudgetError } from '../../shared/llm-request-budget'
 import type { LLMProtocol } from '../../shared/llm-protocols'
 import { canExecuteConcurrently, requiresToolApproval, waitForToolApproval } from '../../core'
@@ -28,13 +29,13 @@ import { createChatInputMeter, needsAutomaticCompaction } from './auto-compactio
 import { MAX_PARALLEL_READ_TOOLS } from './tool-scheduling'
 import { createToolProtocolStreamFilter } from './tool-protocol-stream-filter'
 import { parseBareJsonToolCalls } from './bare-json-tool-calls'
+import { formatToolObservation, sanitizeObservation, stageToolObservationReferences, type ToolObservationBatch, type ToolObservationPart } from './tool-observation'
 import {
   buildUnparsedDsmlError,
   containsDsmlMarkup,
   createDsmlStreamFilter,
   parseDsmlToolCalls,
   stripDsmlMarkup,
-  stripDsmlTokens,
 } from './dsml-tool-calls'
 
 // ===== 常量 =====
@@ -74,8 +75,6 @@ const MAX_CONSECUTIVE_RECOVERY_FAILURES = 3
 
 /** 写盘引用摘要上限（tokens）——路径+摘要合计 ≤ ~250 tokens，远小于 800 截断注入 */
 const RESULT_SUMMARY_MAX_TOKENS = 200
-/** 写盘内容上限（字符）——超出回退截断注入（read_file 再读受 fs:read-external-file 1MB 限制） */
-const MAX_SPILL_CHARS = 512 * 1024
 
 // ===== 类型 =====
 
@@ -128,8 +127,8 @@ export interface AgentEngineDeps {
   tools?: Pick<typeof toolRegistry, 'get' | 'listAll'>
   runtime?: AgentRuntimePorts
   isCurrent?: () => boolean
-  /** 长工具结果写盘（>800 tokens 落盘引用；失败返回 success:false 时引擎回退截断注入） */
-  writeResult?: (content: string) => Promise<{ success: boolean; path?: string; error?: string }>
+  /** 长结果和超预算只读结果复用同一份写盘回执。 */
+  writeResult?: (content: string) => Promise<AgentResultWriteReceipt>
   /** 只在工具批次闭合时替换已归档的旧历史，同时保留本轮请求与工具回执。 */
   compactHistory?: (pressure: ToolRoundBudgetPressure) => Promise<{ systemPrompt: string; archivedHistory: LLMMessage[] } | null>
   /**
@@ -236,6 +235,7 @@ export async function runAgentLoop(
   const wireCost = meter && ((message: LLMMessage) => message === systemMessage ? fixedInput
     : message === taskMessage ? 0 : meter.historyInput(message))
   const observedToolInput = new Map<string, number>()
+  const toolObservations = new Map<LLMMessage, ToolObservationBatch>()
   let checkedToolCompaction = false
 
   // 初始化进度追踪
@@ -274,15 +274,30 @@ export async function runAgentLoop(
     const required = requiredRequestMessages(messages, protectedIndices)
     const initialRequestBudgeted = steps === 1 && options?.initialRequestBudgeted
     const wireLimit = textBudget ? Math.min(textBudget.limit, Math.floor(textBudget.limit * currentBudget / initialBudget)) : undefined
-    const budgetedMessages = retryWithRequiredOnly
+    const selectBudgetedMessages = () => retryWithRequiredOnly
       ? messages.filter((_, index) => required.has(index))
       : initialRequestBudgeted ? messages
         : compressMessagesToBudget(messages, wireLimit ?? currentBudget, required, toolResultIndices, wireCost)
-    // 工具结果齐备后先检查完整发送副本。放不下必需内容时结束当前请求，避免重跑写入。
-    if (!initialRequestBudgeted && textBudget && wireCost
-      && budgetedMessages.reduce((size, message) => size + wireCost(message), 0) > textBudget.limit) {
-      callbacks.onError(t('error.llmContextBudgetExceeded'))
-      return
+    let budgetedMessages = selectBudgetedMessages()
+    if (!initialRequestBudgeted && textBudget && wireCost) {
+      const deficit = budgetedMessages.reduce((size, message) => size + wireCost(message), -textBudget.limit)
+      if (deficit > 0) {
+        const replacements = deps?.writeResult && await stageToolObservationReferences(
+          budgetedMessages, toolObservations, deficit, wireCost, deps.writeResult, stopped,
+        )
+        if (stopped()) return finishStopped()
+        if (!replacements) {
+          callbacks.onError(t('error.llmContextBudgetExceeded'))
+          return
+        }
+        // 只替换成功只读结果的发送副本，工具状态、调用顺序和写入回执保持原样。
+        messages = messages.map(message => replacements.get(message)?.message ?? message)
+        for (const [original, replacement] of replacements) {
+          toolObservations.delete(original)
+          toolObservations.set(replacement.message, replacement.batch)
+        }
+        budgetedMessages = selectBudgetedMessages()
+      }
     }
     let llmResponse: string
     let streamed = false
@@ -486,7 +501,7 @@ export async function runAgentLoop(
     // 将 LLM 的完整回复加入历史（包含 tool_call 标签）
     messages.push({ role: 'assistant', content: llmResponse })
 
-    const observationParts: string[] = []
+    const observationParts: ToolObservationPart[] = []
 
     progress.setPhase('tool_execution')
     progress.setCurrentTool(toolCalls[0].name, toolCalls.length)
@@ -521,7 +536,10 @@ export async function runAgentLoop(
       : undefined
     // 白名单与 options 同源透传给执行层（供「不在白名单」观察文案列可用集合）——
     // 两条执行路径（单元素批 / 只读并行批）共用同一个 execDeps，避免只补一处
-    const execDeps = { ...deps, tools, allowedTools: options?.allowedTools ?? deps?.allowedTools, stopped, signal: abortSignal }
+    const execDeps = {
+      ...deps, tools, allowedTools: options?.allowedTools ?? deps?.allowedTools, stopped, signal: abortSignal,
+      retainReadResults: Boolean(textBudget && deps?.writeResult),
+    }
 
     // 分批使用显式并发元数据；只读只是必要条件，task 等有共享状态的工具仍串行。
     // 1. 连续只读且并发安全工具归入当前只读批，满 MAX_PARALLEL_READ_TOOLS 封批
@@ -558,7 +576,7 @@ export async function runAgentLoop(
       if (batch.length === 1) {
         // 单工具批（写/需确认/未知工具 + 单个只读——现状串行路径逐字节等价）
         const outcome = await executeToolJob(batch[0], callbacks, execDeps)
-        observationParts.push(outcome.observation)
+        observationParts.push(outcome)
         if (outcome.artifacts.length > 0) allArtifacts.push(...outcome.artifacts)
         continue
       }
@@ -567,7 +585,7 @@ export async function runAgentLoop(
       // 不影响同批其他工具；每个工具仍走 executeToolWithTimeout 超时包装
       const outcomes = await Promise.all(batch.map(job => executeToolJob(job, callbacks, execDeps)))
       for (const outcome of outcomes) {
-        observationParts.push(outcome.observation)
+        observationParts.push(outcome)
         if (outcome.artifacts.length > 0) allArtifacts.push(...outcome.artifacts)
       }
     }
@@ -575,8 +593,13 @@ export async function runAgentLoop(
 
     // 将所有 tool 结果作为 user role 的 observation 注入
     // 加上明确提示，防止 LLM 误以为这是用户新发言
-    const observation = formatToolObservation(observationParts, parseFeedbackForObservation)
-    messages.push({ role: 'user', content: observation })
+    const observation: LLMMessage = {
+      role: 'user', content: formatToolObservation(observationParts.map(part => part.observation), parseFeedbackForObservation),
+    }
+    messages.push(observation)
+    if (observationParts.some(part => part.readResult)) {
+      toolObservations.set(observation, { parts: observationParts, diagnosis: parseFeedbackForObservation })
+    }
     const resultIndex = messages.length - 1
     toolResultIndices.add(resultIndex)
     if (jobs.some(job => job.tool && !job.tool.isReadOnly)) {
@@ -586,7 +609,7 @@ export async function runAgentLoop(
 
     if (forecastToolInput !== undefined && meter && wireCost && textBudget && deps?.compactHistory) {
       for (const [index, job] of jobs.entries()) {
-        const size = meter.historyInput({ role: 'user', content: observationParts[index] })
+        const size = meter.historyInput({ role: 'user', content: observationParts[index].observation })
         observedToolInput.set(job.tc.name, Math.max(size, observedToolInput.get(job.tc.name) ?? 0))
       }
       const extra = messages.slice(messages.indexOf(taskMessage) + 1)
@@ -660,15 +683,8 @@ interface ToolCallJob {
 }
 
 /** 单工具执行产出（供分批器按 tool_call 原始顺序拼接 observation / 产物） */
-interface ToolJobOutcome {
-  observation: string
+interface ToolJobOutcome extends ToolObservationPart {
   artifacts: RuntimeEvent[]
-}
-
-/** 结果与预测共用同一组观察说明和解析诊断。 */
-function formatToolObservation(parts: string[], diagnosis?: string | null): string {
-  const content = diagnosis ? [`${t('engine.parsePartialDiagnosis')}\n${diagnosis}`, ...parts] : parts
-  return `${t('engine.observationHeader')}\n\n${content.join('\n\n')}\n\n${t('engine.observationFooter')}`
 }
 
 /**
@@ -684,7 +700,7 @@ function formatToolObservation(parts: string[], diagnosis?: string | null): stri
 async function executeToolJob(
   job: ToolCallJob,
   callbacks: AgentEngineCallbacks,
-  deps: AgentEngineDeps & { tools: NonNullable<AgentEngineDeps['tools']>; stopped: () => boolean; signal?: AbortSignal },
+  deps: AgentEngineDeps & { tools: NonNullable<AgentEngineDeps['tools']>; stopped: () => boolean; signal?: AbortSignal; retainReadResults: boolean },
 ): Promise<ToolJobOutcome> {
   const { tc, tool, info } = job
   const artifacts: RuntimeEvent[] = []
@@ -749,13 +765,9 @@ async function executeToolJob(
     callbacks.onToolCallComplete(info)
 
     if (result.success) {
-      // 长结果写盘引用（P0-1）：原始内容 > 注入上限且 ≤ 512KB → 全文落盘，
-      // 上下文只进「路径 + 摘要」，LLM 按需用 read_file 再读（绝对路径分支）。
-      // read_file 工具天然豁免：自身按引擎截断线校准（READ_MAX_CHARS=440），结果永不超限。
-      // M1 并行批多个大结果可并发 spill——fs:agent-result-write 内容寻址（sha1-12 定名 +
-      // wx 防重：同内容 EEXIST 幂等成功，异内容异文件），并发写盘无竞态（见 D6 注）。
+      // 超过单项阈值的长结果沿用写盘引用；主进程以内容哈希管理并校验同一文件的写入。
       const rawContent = result.content ?? ''
-      const shouldSpill = estimateTokens(rawContent) > TOOL_RESULT_MAX_TOKENS && rawContent.length <= MAX_SPILL_CHARS
+      const shouldSpill = estimateTokens(rawContent) > TOOL_RESULT_MAX_TOKENS && rawContent.length <= AGENT_RESULT_MAX_CHARS
       if (shouldSpill && deps?.writeResult) {
         const writeRes = await deps.writeResult(rawContent)
         if (writeRes.success && writeRes.path) {
@@ -778,6 +790,10 @@ async function executeToolJob(
       return {
         observation: `<tool_result name="${tc.name}">\n${content}\n</tool_result>`,
         artifacts,
+        // read_file 已分段，并承担回读引用的职责，避免把其结果反复变成新引用。
+        readResult: deps.retainReadResults && tool.isReadOnly && !requiresToolApproval(tool) && tc.name !== 'read_file'
+          && !shouldSpill && rawContent.length <= AGENT_RESULT_MAX_CHARS && rawContent.trim()
+          ? { toolName: tc.name, content: rawContent } : undefined,
       }
     }
     return {
@@ -997,23 +1013,6 @@ function sanitizeErrorText(err: unknown): string {
     .replace(/[a-zA-Z]:[\\/][^"'\s,;]+/g, '[path]')          // Windows 绝对路径
     .replace(/\/(?:Users|home|root|tmp|Users)\/[^"'\s,;]+/g, '[path]') // Unix/家目录路径
   return masked.length > 300 ? masked.slice(0, 300) + '…' : masked
-}
-
-/**
- * 清洗注入 observation 的工具结果，防止结果内容包含
- * <tool_result> / <tool_call> 标签时破坏 XML 结构（注入污染，P2 修复）。
- * 历史事故：只剥离 tool_result 未剥离 tool_call——读到含 <tool_call> 指令的不可信文件
- * （外部导入草稿/知识库文档）原样回喂 LLM，下一轮可能被 parseToolCalls 当真实工具调用执行。
- *
- * 2026-10-17 补 DSML token（安全核查反例 A）：DSML repair 让「工具结果 → 模型回吐」这条
- * 既有防守路径多了一种可被解析的调用格式；只剥 token、不整块删（不污染 read_file 正文）。
- */
-function sanitizeObservation(content: string): string {
-  return stripDsmlTokens(content)
-    .replace(/<\/tool_result>/gi, '')
-    .replace(/<tool_result/gi, '')
-    .replace(/<\/tool_call>/gi, '')
-    .replace(/<tool_call/gi, '')
 }
 
 /**

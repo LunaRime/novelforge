@@ -268,10 +268,10 @@ describe('长结果写盘引用（D6-2）', () => {
   const LONG_TOOL_NAME = 'long_tool'
   const SHORT_TOOL_NAME = 'short_tool'
   const longContent = '中'.repeat(1200) // 中文 1.5 token/字 ≈ 1800 tokens > 800
-  // 长度 > 512KB 且估计 tokens > 800 的内容：空格分词（非连续词）保证启发式不把整串
+  // 长度超过 512 Ki UTF-16 代码单元且估计 tokens > 800：空格分词保证启发式不把整串
   // 低估为 1 个词（estimateTokensHeuristic 的 wordRegex 按 [a-zA-Z0-9]+ 计词），
   // 从而应触发的 shouldSpill 判定落在「length 超限」而非「est 不足」条件上
-  const overSpill = 'x '.repeat(262_145) // 524,290 字符 > MAX_SPILL_CHARS 524,288；est ≈ 314,574
+  const overSpill = 'x '.repeat(262_145) // 524,290 个代码单元，超过全文保存上限 524,288。
   const OVER_TOOL_NAME = 'over_limit_tool'
 
   beforeEach(() => {
@@ -357,9 +357,8 @@ describe('长结果写盘引用（D6-2）', () => {
     expect(lastUser?.content).toContain('<tool_result')
   })
 
-  it('>512KB 结果 → 长度超限不写盘，回退截断注入（MAX_SPILL_CHARS 上限守卫）', async () => {
-    // shouldSpill = est > 800 && length <= MAX_SPILL_CHARS：此处 est 超限但 length 超限 →
-    // 必须回退「截断注入」路径，不得调用 writeResult（512KB 上限之外不做写盘引用）
+  it('全文超过保存长度上限时回退到截断注入', async () => {
+    // 内容估算超过正文注入上限，但代码单元总数也超过全文保存上限。
     const spy = vi.fn(async (content: string) => { void content; return { success: true, path: 'C:\\Users\\test\\.novelforge\\agent-results\\abc123.txt' } })
     const { messagesLog } = await runLoopWithResponses(
       [`<tool_call>{"name":"${OVER_TOOL_NAME}","arguments":{}}</tool_call>`, '最终回复'],
@@ -387,6 +386,53 @@ describe('长结果写盘引用（D6-2）', () => {
     expect(spy).toHaveBeenCalledTimes(2)
     const [first, second] = spy.mock.calls.map(c => c[0])
     expect(first).toBe(second)
+  })
+})
+
+describe('工具续行按预算引用只读结果', () => {
+  it.each(['fits', 'stored', 'failed', 'unchecked'] as const)('仅在实际超限且可靠落盘时替换只读结果（%s）', async mode => {
+    const content = `回读证据。${'甲'.repeat(425)}末尾原文`
+    expect(estimateTokens(content)).toBeLessThan(800)
+    const read = buildAgentTool({
+      name: 'budget_read', description: '读取', source: 'builtin', requiresConfirmation: false, isReadOnly: true,
+      inputSchema: { type: 'object', properties: {} }, execute: vi.fn(async () => ({ success: true, content })),
+    })
+    const write = buildAgentTool({
+      name: 'budget_write', description: '写入', source: 'builtin', requiresConfirmation: false, isReadOnly: false,
+      inputSchema: { type: 'object', properties: {} },
+      execute: vi.fn(async () => ({ success: true, content: '完成写入，回执 receipt-W' })),
+    })
+    const sourceHash = 'a'.repeat(64)
+    const writeResult = vi.fn(async () => mode === 'failed' ? { success: false } : {
+      success: true, path: `C:\\Local\\agent-results\\${sourceHash}.txt`, sourceHash: mode === 'unchecked' ? undefined : sourceHash,
+    })
+    const results = await runLoopWithResponses([
+      '<tool_call>{"name":"budget_read","arguments":{}}</tool_call>\n<tool_call>{"name":"budget_write","arguments":{}}</tool_call>',
+      '继续完成',
+    ], { writeResult, tools: { get: name => [read, write].find(tool => tool.name === name), listAll: () => [read, write] } }, {
+      initialRequestBudgeted: true, textInputBudget: { protocol: 'openai', limit: mode === 'fits' ? 4000 : 1250 },
+    })
+
+    expect(read.execute).toHaveBeenCalledOnce()
+    expect(write.execute).toHaveBeenCalledOnce()
+    if (mode === 'fits') {
+      expect(writeResult).not.toHaveBeenCalled()
+      expect(lastUserMessage(results.messagesLog, 1)).toContain(content)
+    } else {
+      expect(writeResult).toHaveBeenCalledExactlyOnceWith(content)
+      if (mode === 'failed' || mode === 'unchecked') {
+        expect(results.generateFn).toHaveBeenCalledOnce()
+        expect(results.callbacks.onError).toHaveBeenCalledWith(t('error.llmContextBudgetExceeded'))
+      } else {
+        const reply = lastUserMessage(results.messagesLog, 1)
+        expect(reply).toContain('回读证据')
+        expect(reply).toContain(`${sourceHash}.txt`)
+        expect(reply).toContain(`SHA-256: ${sourceHash}`)
+        expect(reply).toContain('完成写入，回执 receipt-W')
+        expect(reply).not.toContain('末尾原文')
+        expect(results.callbacks.onError).not.toHaveBeenCalled()
+      }
+    }
   })
 })
 
