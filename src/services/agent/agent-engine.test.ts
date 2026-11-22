@@ -396,6 +396,57 @@ function sumTokens(msgs: LLMMessage[]): number {
 }
 
 describe('动态预算与恢复阶梯（D7-1）', () => {
+  it('预测工具结果超窗后等写入回执齐备，再用压缩历史续行一次', async () => {
+    const timeline: string[] = []
+    const write = buildAgentTool({
+      name: 'forecast_write', description: '测试写入', source: 'builtin',
+      inputSchema: { type: 'object', properties: {} }, isReadOnly: false, requiresConfirmation: false,
+      execute: vi.fn(async () => { timeline.push('write'); return { success: true, content: '写入回执 W' } }),
+    })
+    const history: LLMMessage[] = [
+      { role: 'user', content: '旧原文 ' + 'archive '.repeat(230) }, { role: 'assistant', content: '旧回合答复' },
+    ]
+    const requests: LLMMessage[][] = []
+    const generate = vi.fn(async (messages: LLMMessage[]) => {
+      requests.push(messages.map(message => ({ ...message })))
+      return requests.length <= 2 ? '<tool_call>{"name":"forecast_write","arguments":{}}</tool_call>' : '完成'
+    })
+    const compactHistory = vi.fn(async () => {
+      timeline.push('compact')
+      return { systemPrompt: '新摘要', archivedHistory: history }
+    })
+    await runAgentLoop('system', history, '当前任务', 'test-model', generate, createCallbacks(), undefined, {
+      initialRequestBudgeted: true, textInputBudget: { protocol: 'openai', limit: 3500, preferred: 3500 },
+    }, { compactHistory, tools: { get: name => name === write.name ? write : undefined, listAll: () => [write] } })
+
+    expect(timeline).toEqual(['write', 'compact', 'write'])
+    expect(compactHistory).toHaveBeenCalledOnce()
+    expect(requests[1][0]).toEqual({ role: 'system', content: '新摘要' })
+    expect(requests[1].map(message => message.content).join('\n')).toContain('写入回执 W')
+    expect(requests[1].map(message => message.content).join('\n')).not.toContain('旧原文')
+    expect(requests[2].at(-4)?.content).toContain('forecast_write')
+    expect(requests[2].at(-3)?.content).toContain('写入回执 W')
+  })
+
+  it('同一工具已有小结果样本时，重复读取沿用实测结果而不触发摘要', async () => {
+    const read = buildAgentTool({
+      name: 'forecast_read', description: '测试读取', source: 'builtin',
+      inputSchema: { type: 'object', properties: {} }, isReadOnly: true, requiresConfirmation: false,
+      execute: vi.fn(async () => ({ success: true, content: '少量结果' })),
+    })
+    const readCall = '<tool_call>{"name":"forecast_read","arguments":{}}</tool_call>'
+    const generate = vi.fn().mockResolvedValueOnce(readCall).mockResolvedValueOnce(`${readCall}\n${readCall}`).mockResolvedValueOnce('完成')
+    const compactHistory = vi.fn()
+    const history: LLMMessage[] = [{ role: 'user', content: 'history '.repeat(80) }]
+    await runAgentLoop('system', history, '当前任务', 'test-model', generate, createCallbacks(), undefined, {
+      initialRequestBudgeted: true, textInputBudget: { protocol: 'openai', limit: 4500 },
+    }, { compactHistory, tools: { get: name => name === read.name ? read : undefined, listAll: () => [read] } })
+
+    expect(read.execute).toHaveBeenCalledTimes(3)
+    expect(generate).toHaveBeenCalledTimes(3)
+    expect(compactHistory).not.toHaveBeenCalled()
+  })
+
   it.each([2500, 350])('工具轮按厂商输入上限 %d 预检，始终保留写入回执', async limit => {
     const execute = vi.fn(async () => ({ success: true, content: `写入回执 receipt-42 ${'detail '.repeat(250)}` }))
     const tool = buildAgentTool({

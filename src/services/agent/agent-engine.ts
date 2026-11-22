@@ -23,7 +23,7 @@ import { OutputPostProcessor, outputPostProcessor } from './output-post-processo
 import { looksMultiStep } from './task-anchor'
 import { ProgressTracker, type AgentProgress } from './progress-tracker'
 import { estimateTokens, truncateToTokenBudget } from './token-budget'
-import { createChatInputMeter } from './auto-compaction-budget'
+import { createChatInputMeter, needsAutomaticCompaction } from './auto-compaction-budget'
 // 只读批并发上限的唯一来源（2026-10-17 起抽到 tool-scheduling.ts，提示词 {maxParallel} 同源注入）
 import { MAX_PARALLEL_READ_TOOLS } from './tool-scheduling'
 import { createToolProtocolStreamFilter } from './tool-protocol-stream-filter'
@@ -54,6 +54,8 @@ const TOOL_TIMEOUT_MS = 30_000
 
 /** Tool 返回内容最大 Token 数（read-file.tool 的 READ_MAX_CHARS 按此校准，见其锁定用例） */
 export const TOOL_RESULT_MAX_TOKENS = 800
+// 没有同工具样本时，按中文 UTF-8 的常见量级预留。预测只触发规划，实发仍按封套计量。
+const DEFAULT_TOOL_OBSERVATION_INPUT = TOOL_RESULT_MAX_TOKENS * 3
 
 /** 默认消息压缩预算（无模型窗口信息 / 小窗口模型）——与既有行为一致 */
 const DEFAULT_MESSAGE_BUDGET_TOKENS = 16_000
@@ -128,6 +130,8 @@ export interface AgentEngineDeps {
   isCurrent?: () => boolean
   /** 长工具结果写盘（>800 tokens 落盘引用；失败返回 success:false 时引擎回退截断注入） */
   writeResult?: (content: string) => Promise<{ success: boolean; path?: string; error?: string }>
+  /** 只在工具批次闭合时替换已归档的旧历史，同时保留本轮请求与工具回执。 */
+  compactHistory?: (pressure: ToolRoundBudgetPressure) => Promise<{ systemPrompt: string; archivedHistory: LLMMessage[] } | null>
   /**
    * 与 `AgentEngineOptions.allowedTools` **同源**（C 档第二轮）：仅供「未知工具 / 不在白名单」
    * 两条观察文案列出可用集合。运行路径不读它（执行与否由 options 决定）。
@@ -146,7 +150,7 @@ export interface AgentEngineOptions {
   /** 调用方已按厂商封套规划首轮，首轮无需再按引擎的估算裁剪历史。 */
   initialRequestBudgeted?: boolean
   /** 后续工具轮发送前使用同一份厂商协议和模型硬上限。 */
-  textInputBudget?: { protocol: LLMProtocol; limit: number }
+  textInputBudget?: { protocol: LLMProtocol; limit: number; preferred?: number }
   /**
    * W4（批 3）：弱档"未完成自检"——模型在**多步请求**上返回"无工具调用"时，注入一次提醒再走一轮。
    * 每会话至多一次；缺省关闭（强/标准档不注入：它们自己会检查）。
@@ -163,6 +167,13 @@ export interface AgentEngineOptions {
 export interface LLMMessage {
   role: 'system' | 'user' | 'assistant'
   content: string
+}
+
+export interface ToolRoundBudgetPressure {
+  /** 三个读数均为系统提示、原始用户输入与会话历史之外的模型输入增量。 */
+  actualExtraInput: number
+  projectedExtraInput: number
+  requiredExtraInput: number
 }
 
 /** LLM 生成函数签名（由 agent-store 提供实际实现）
@@ -208,22 +219,24 @@ export async function runAgentLoop(
   const finishStopped = () => callbacks.onDone(fullAssistantText + '\n\n_' + t('agent.stoppedGenerating') + '_', allToolCalls, allArtifacts)
 
   // 构建消息列表
-  const messages: LLMMessage[] = [
+  let messages: LLMMessage[] = [
     { role: 'system', content: systemPrompt },
     ...historyMessages,
     { role: 'user', content: userMessage },
   ]
   // 本轮原始任务与有副作用的工具结果必须保留，包含拒绝、失败和成功回执。
   const taskMessage = messages[messages.length - 1]
-  const systemMessage = messages[0]
-  const protectedIndices = new Set([0, messages.length - 1])
-  const toolResultIndices = new Set<number>()
+  let systemMessage = messages[0]
+  let protectedIndices = new Set([0, messages.length - 1])
+  let toolResultIndices = new Set<number>()
   const textBudget = options?.textInputBudget
   const meter = textBudget && createChatInputMeter(textBudget.protocol, userMessage)
-  const fixedInput = meter?.requiredInput(systemPrompt) ?? 0
+  let fixedInput = meter?.requiredInput(systemPrompt) ?? 0
   // 系统提示与原始任务已一起计量，其余消息按厂商封套计算增量。
   const wireCost = meter && ((message: LLMMessage) => message === systemMessage ? fixedInput
     : message === taskMessage ? 0 : meter.historyInput(message))
+  const observedToolInput = new Map<string, number>()
+  let checkedToolCompaction = false
 
   // 初始化进度追踪
   const progress = new ProgressTracker()
@@ -501,6 +514,11 @@ export async function runAgentLoop(
       if (tool) info.source = tool.source
       return { tc, tool, deniedByAllowlist: Boolean(registered) && !permitted, info }
     })
+    // 在执行工具前按同工具已观测的最大结果预估；完整结果返回后再决定是否摘要。
+    const forecastToolInput = wireCost && textBudget && deps?.compactHistory && !checkedToolCompaction
+      && historyMessages.length > 0 && steps < MAX_STEPS
+      ? jobs.reduce((total, job) => total + (observedToolInput.get(job.tc.name) ?? DEFAULT_TOOL_OBSERVATION_INPUT), 0)
+      : undefined
     // 白名单与 options 同源透传给执行层（供「不在白名单」观察文案列可用集合）——
     // 两条执行路径（单元素批 / 只读并行批）共用同一个 execDeps，避免只补一处
     const execDeps = { ...deps, tools, allowedTools: options?.allowedTools ?? deps?.allowedTools, stopped, signal: abortSignal }
@@ -557,16 +575,44 @@ export async function runAgentLoop(
 
     // 将所有 tool 结果作为 user role 的 observation 注入
     // 加上明确提示，防止 LLM 误以为这是用户新发言
-    const observationPartsWithDiagnosis = parseFeedbackForObservation
-      ? [`${t('engine.parsePartialDiagnosis')}\n${parseFeedbackForObservation}`, ...observationParts]
-      : observationParts
-    const observation = `${t('engine.observationHeader')}\n\n${observationPartsWithDiagnosis.join('\n\n')}\n\n${t('engine.observationFooter')}`
+    const observation = formatToolObservation(observationParts, parseFeedbackForObservation)
     messages.push({ role: 'user', content: observation })
     const resultIndex = messages.length - 1
     toolResultIndices.add(resultIndex)
     if (jobs.some(job => job.tool && !job.tool.isReadOnly)) {
       protectedIndices.add(resultIndex - 1)
       protectedIndices.add(resultIndex)
+    }
+
+    if (forecastToolInput !== undefined && meter && wireCost && textBudget && deps?.compactHistory) {
+      for (const [index, job] of jobs.entries()) {
+        const size = meter.historyInput({ role: 'user', content: observationParts[index] })
+        observedToolInput.set(job.tc.name, Math.max(size, observedToolInput.get(job.tc.name) ?? 0))
+      }
+      const extra = messages.slice(messages.indexOf(taskMessage) + 1)
+      const actualExtraInput = extra.reduce((sum, message) => sum + wireCost(message), 0)
+      const observationEnvelope = meter.historyInput({ role: 'user', content: formatToolObservation([], parseFeedbackForObservation) })
+      const projectedExtraInput = actualExtraInput - wireCost(messages[resultIndex]) + forecastToolInput + observationEnvelope
+      const baseInput = fixedInput + historyMessages.reduce((sum, message) => sum + wireCost(message), 0)
+      if (needsAutomaticCompaction(baseInput + actualExtraInput, baseInput + projectedExtraInput,
+        textBudget.preferred ?? textBudget.limit, textBudget.limit)) {
+        checkedToolCompaction = true
+        const required = requiredRequestMessages(messages, protectedIndices)
+        const requiredExtraInput = [...required].reduce((sum, index) => sum + wireCost(messages[index]), -fixedInput)
+        const compacted = await deps.compactHistory({ actualExtraInput, projectedExtraInput, requiredExtraInput }).catch(() => null)
+        if (stopped()) return finishStopped()
+        if (compacted) {
+          systemMessage = { role: 'system', content: compacted.systemPrompt }
+          fixedInput = meter.requiredInput(compacted.systemPrompt)
+          const archived = new Set(compacted.archivedHistory)
+          const retained = historyMessages.filter(message => !archived.has(message))
+          const removed = historyMessages.length - retained.length
+          // 保护索引只指向系统和本轮。历史缩短后，成对移动本轮调用、结果及回执的索引。
+          messages = [systemMessage, ...retained, ...messages.slice(1 + historyMessages.length)]
+          protectedIndices = new Set([...protectedIndices].map(index => index === 0 ? 0 : index - removed))
+          toolResultIndices = new Set([...toolResultIndices].map(index => index - removed))
+        }
+      }
     }
   }
 
@@ -617,6 +663,12 @@ interface ToolCallJob {
 interface ToolJobOutcome {
   observation: string
   artifacts: RuntimeEvent[]
+}
+
+/** 结果与预测共用同一组观察说明和解析诊断。 */
+function formatToolObservation(parts: string[], diagnosis?: string | null): string {
+  const content = diagnosis ? [`${t('engine.parsePartialDiagnosis')}\n${diagnosis}`, ...parts] : parts
+  return `${t('engine.observationHeader')}\n\n${content.join('\n\n')}\n\n${t('engine.observationFooter')}`
 }
 
 /**

@@ -7,6 +7,7 @@ import { providerTextInput } from '../../shared/llm-text-input'
 
 // 首轮规划给正文输出留空间。未指定输出时，主进程仍可用剩余量决定真正的上限。
 const CHAT_OUTPUT_RESERVE = 1024
+const HARD_COMPACTION_FRACTION = 0.85
 const encoder = new TextEncoder()
 
 export function getChatInputLimits(model: ModelProfile) {
@@ -23,13 +24,18 @@ export function planAutomaticCompaction(
 ) {
   const input = required + history
   const stage = required > hardLimit ? 'blocked'
-    : input > hardLimit || input >= Math.ceil(preferredLimit * 0.85) ? 'compact'
+    : needsAutomaticCompaction(input, input, preferredLimit, hardLimit) ? 'compact'
       : input >= Math.ceil(preferredLimit * 0.7) ? 'prepare' : 'normal'
   return {
     stage,
     targetHistoryInput: Math.max(0, Math.floor(preferredLimit * 0.55) - required),
     availableHistoryInput: Math.max(0, hardLimit - required),
   }
+}
+
+/** 预测只比较硬上限，实际输入仍使用常规压缩阈值。 */
+export function needsAutomaticCompaction(actual: number, projected: number, preferred: number, hard: number): boolean {
+  return Math.max(actual, projected) > hard || actual >= Math.ceil(preferred * HARD_COMPACTION_FRACTION)
 }
 
 /** 按实际厂商封套计量，同一轮内复用未变化消息的字节数。 */
