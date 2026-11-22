@@ -1,14 +1,42 @@
-export interface ChatBranchSnapshot {
-  kind: 'chat'
+export interface ChatBranchKey {
   conversationId: string
   branchId: string
+}
+
+export interface NewChatBranch extends ChatBranchKey {
   /** 未绑定到作品的会话为 null。 */
   projectId: string | null
+}
+
+export interface ChatBranchSnapshot extends NewChatBranch {
+  kind: 'chat'
   /** 会话写入比较使用的持久版本，与事件序号分别递进。 */
   revision: number
   /** 该聊天分支可见的最后一条事件序号。 */
   eventWatermark: number
 }
+
+export interface ConversationBlobRef {
+  sha256: string
+  /** 原始编码后的字节数。 */
+  bytes: number
+}
+
+export interface ConversationEventInput {
+  eventId: string
+  kind: 'message' | 'message-edited' | 'message-deleted' | 'tool-receipt'
+  role: 'system' | 'user' | 'assistant' | 'tool' | null
+  createdAtMs: number
+  payload: { kind: 'inline'; text: string } | { kind: 'blob'; ref: ConversationBlobRef }
+}
+
+export interface ConversationEvent extends ConversationEventInput {
+  seq: number
+}
+
+export type ConversationAppendResult =
+  | { status: 'appended' | 'already-appended'; snapshot: ChatBranchSnapshot }
+  | { status: 'conflict' | 'invalid-event' | 'unavailable-blob' }
 
 export interface CompressionExperimentBranch {
   kind: 'compression-experiment'
