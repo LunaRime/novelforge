@@ -186,8 +186,8 @@ interface AgentState {
   /** 恢复第 entryIndex 个 rewind 归档：归档消息 append 回 messages（rewind 可逆）；
    *  返回是否成功；无归档或索引无效返回 false */
   restoreRewound: (entryIndex: number) => boolean
-  /** 持久化会话（防抖 500ms，fire-and-forget）；convId 缺省取当前活跃会话 */
-  persistCurrent: (convId?: string) => Promise<void>
+  /** 立即排队保存并返回本次写入回执，500ms 后补写最新状态。 */
+  persistCurrent: (convId?: string) => Promise<boolean>
   /** 设置某条消息的反馈（满意/不满意）；再次传入相同值即取消该反馈 */
   setMessageFeedback: (messageId: string, feedback: 'up' | 'down') => void
   /** 线② 2b D5：工作流完成回执——往活跃会话追加一条 workflow_completed 产物消息（对话内卡片为主） */
@@ -367,6 +367,33 @@ let generationSeq = 0
 /** archive 恢复请求序号 — 快速启动/重复调用时旧请求晚到不覆盖新状态 */
 let archiveLoadSeq = 0
 let persistTimer: ReturnType<typeof setTimeout> | null = null
+const pendingArchiveMutations = new Map<string, Promise<boolean>>()
+
+/** 同一会话的归档写入和删除按调用顺序执行，防止旧快照覆盖已确认的新快照。 */
+async function mutateArchive(id: string, action: () => Promise<{ success: boolean }>): Promise<boolean> {
+  const pending = pendingArchiveMutations.get(id)
+  const run = async () => {
+    try {
+      if ((await action())?.success === true) return true
+    } catch { /* IPC 拒绝和主进程失败回执都需要报告。 */ }
+    console.warn('[Agent] 会话归档操作失败:', id)
+    return false
+  }
+  const mutation = pending ? pending.then(run) : run()
+  pendingArchiveMutations.set(id, mutation)
+  try {
+    return await mutation
+  } finally {
+    if (pendingArchiveMutations.get(id) === mutation) pendingArchiveMutations.delete(id)
+  }
+}
+
+/** 归档删除失败时保留其引用的原文，供重启后恢复会话。 */
+async function deleteConversationArchive(id: string): Promise<void> {
+  if (await mutateArchive(id, () => ipc.invoke('fs:agent-archive-delete', id))) {
+    await deleteAllOriginals(id).catch(() => { /* 分卷清理失败不阻断 */ })
+  }
+}
 
 // ===== 子 agent 派发（C 档第二轮）=====
 /** 运行中的子 agent（sessionId → controller）：单个取消与父取消传播用 */
@@ -471,13 +498,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     // 与 createConversation/selectConversation 挂钩一致（后者即使选择同一会话也清空）
     clearReadState()
     resetPrefixBaseline()   // P0-1：删除可能改变活跃会话，前缀基线一并重置
-    // 同步删除归档文件（主进程幂等删除；fire-and-forget）
-    ipc.invoke('fs:agent-archive-delete', id).catch(() => {
-      console.warn('[Agent] 归档删除失败:', id)
-    })
-    // B3 分卷同步删除 —— "保留全部"的前提就是会话删除时级联清理（评审 C2），
-    // 否则 .originals.json 变成 UI 看不见也清不掉的孤儿文件
-    void deleteAllOriginals(id).catch(() => { /* 分卷清理失败不阻断 */ })
+    void deleteConversationArchive(id)
   },
 
   clearAll: () => {
@@ -487,10 +508,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     clearReadState()
     resetPrefixBaseline()   // P0-1：会话全清 → 前缀基线同清
     for (const id of ids) {
-      ipc.invoke('fs:agent-archive-delete', id).catch(() => {
-        console.warn('[Agent] 归档删除失败:', id)
-      })
-      void deleteAllOriginals(id).catch(() => { /* 分卷清理失败不阻断 */ })
+      void deleteConversationArchive(id)
     }
   },
 
@@ -547,10 +565,10 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
                 // P0-1：/clear 后历史全清，实发观测同步失效
                 sendObservations: {},
               }))
-              // 清空同步落盘：否则重启后已清空的消息会从 archive 复活
-              get().persistCurrent(activeConv.id)
-              // B3：分卷一并清空（旧批号会从 1 重新开始，留着会被覆盖成"张冠李戴"）
-              void deleteAllOriginals(activeConv.id).catch(() => { /* 分卷清理失败不阻断 */ })
+              // 清空后的会话归档先落盘，以免旧归档仍引用已删除的分卷。
+              if (await get().persistCurrent(activeConv.id)) {
+                void deleteAllOriginals(activeConv.id).catch(() => { /* 分卷清理失败不阻断 */ })
+              }
             }
             return
           }
@@ -953,32 +971,39 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
               }
               const batches = [...(currentConv.compressed ?? []), newBatch]
               const pruneCount = prefs.keepBatches > 0 ? Math.max(0, batches.length - prefs.keepBatches) : 0
+              const retainedBatches = batches.slice(pruneCount)
               set(state => ({
                 conversations: state.conversations.map(c =>
                   c.id === convId
-                    ? { ...c, messages: rest, compressed: batches.slice(pruneCount), rollingSummary: summaryWithReceipts, rollingSummaryInvalidated: undefined, updatedAt: Date.now() }
+                    ? { ...c, messages: rest, compressed: retainedBatches, rollingSummary: summaryWithReceipts, rollingSummaryInvalidated: undefined, updatedAt: Date.now() }
                     : c
                 ),
               }))
               compressionSucceeded = true
               compressionGainRatio = batchTokens > 0 ? changeTokens / batchTokens : undefined
-              get().persistCurrent(convId)
+              const persisted = get().persistCurrent(convId)
 
-              // §7.1-C2 keepBatches：仅当用户**显式**设了 N>0 才裁剪更旧的批次
-              // （连同分卷原文释放 → 该压缩卡片的「恢复原文」随之消失）。默认 0 = 不裁，
-              // 维持 B 档第二轮「原文永不删」的承诺。
+              // 用户配置保留上限时，等新归档确认后再释放旧分卷，避免重启读到悬空引用。
               if (pruneCount > 0) {
-                const dropped = batches.slice(0, pruneCount)
-                try {
-                  await deleteBatchOriginals(convId, dropped.map(b => b.batch))
-                  renderLog('info', 'Agent', t('ccr.batchesPruned')
-                    .replace('{n}', String(dropped.length))
-                    .replace('{keep}', String(prefs.keepBatches)))
-                } catch (e) {
-                  // 释放失败要如实说（卡片已消失、原文可能仍在盘上）——不谎报成功
-                  renderLog('warn', 'Agent', t('ccr.batchesPruneOriginalsFailed')
-                    .replace('{n}', String(dropped.length))
-                    .replace('{error}', String(e)))
+                if (!await persisted) {
+                  set(state => ({
+                    conversations: state.conversations.map(c => c.id === convId && c.compressed === retainedBatches
+                      ? { ...c, compressed: batches }
+                      : c),
+                  }))
+                  renderLog('warn', 'Save:Agent', t('ccr.retentionArchiveFailed'))
+                } else if (get().conversations.find(c => c.id === convId)?.compressed === retainedBatches) {
+                  const dropped = batches.slice(0, pruneCount)
+                  try {
+                    await deleteBatchOriginals(convId, dropped.map(b => b.batch))
+                    renderLog('info', 'Agent', t('ccr.batchesPruned')
+                      .replace('{n}', String(dropped.length))
+                      .replace('{keep}', String(prefs.keepBatches)))
+                  } catch (e) {
+                    renderLog('warn', 'Agent', t('ccr.batchesPruneOriginalsFailed')
+                      .replace('{n}', String(dropped.length))
+                      .replace('{error}', String(e)))
+                  }
                 }
               }
             }
@@ -2016,28 +2041,22 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
   },
 
   persistCurrent: async (convId?: string) => {
-    // 首写立即落盘（快照即时可见，恢复流程依赖首写落盘）；
-    // 500ms 窗口内重复调用走尾写防抖，收尾写合并（fire-and-forget）
-    // ⚠️ 必须按「变更会话 convId」而非「当前活跃会话」序列化：会话 A 生成中
-    //    （ReAct 30-120s）用户切到 B，A 的 onDone 落盘若取活跃会话会把 A 的流式状态
-    //    写到 B 名下，A 的 archive 停在 leading 写的空助手占位符（streaming:true），
-    //    重启后 A 回复空白。所有调用点均已传 convId。
+    // 始终按产生变更的会话 ID 保存，切换标签后仍能写回原会话的流式结果。
     const targetId = convId ?? get().activeConversationId
-    if (!targetId) return
+    if (!targetId) return false
     const doWrite = (cid: string) => {
       const conv = get().conversations.find(c => c.id === cid)
-      if (!conv) return
-      ipc.invoke('fs:agent-archive-write', conv.id, serializeArchive(conv)).catch(() => {
-        console.warn('[Agent] 会话归档写盘失败:', conv.id)
-      })
+      if (!conv) return Promise.resolve(false)
+      return mutateArchive(cid, () => ipc.invoke('fs:agent-archive-write', cid, serializeArchive(conv)))
     }
     if (persistTimer) {
       clearTimeout(persistTimer)
     }
-    doWrite(targetId)
+    const write = doWrite(targetId)
     persistTimer = setTimeout(() => {
       persistTimer = null
-      doWrite(targetId)
+      void doWrite(targetId)
     }, 500)
+    return write
   },
 }))

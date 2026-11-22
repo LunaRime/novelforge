@@ -50,6 +50,7 @@ vi.mock('../services/agent/agent-engine', async (importOriginal) => {
 
 // mock IPC（fs:agent-archive-* + fs:read-file 通道）
 const archiveFiles = new Map<string, string>()
+let rejectArchiveWrite: ((snapshot: string) => boolean) | undefined
 /** 分卷原文仿真（convId → JSON 文本）；供「分卷真的被释放」的断言 */
 const originals = new Map<string, string>()
 let originalWriteSucceeds = true
@@ -61,6 +62,7 @@ const mockInvoke = vi.fn(async (ch: string, ...args: unknown[]) => {
     case 'fs:agent-archive-read':
       return archiveFiles.get(String(args[0])) ?? null
     case 'fs:agent-archive-write': {
+      if (rejectArchiveWrite?.(String(args[1]))) return { success: false }
       archiveFiles.set(String(args[0]), String(args[1]))
       return { success: true }
     }
@@ -104,6 +106,7 @@ const dsmlSample = [
 
 beforeEach(() => {
   archiveFiles.clear()
+  rejectArchiveWrite = undefined
   originals.clear()
   originalWriteSucceeds = true
   configResponse = null
@@ -252,13 +255,14 @@ describe('CCR 压缩集成', () => {
       conversations: state.conversations.map(c => c.id === conv.id ? { ...c, messages: longMsgs } : c),
     }))
     useLLMStore.setState({ defaultModelId: 'test-model' })
-    // 摘要比原文还长 → 降幅为负 → degraded → 必须保持原样
-    const generateMock = vi.fn(async () => ({ success: true, content: '超长摘要'.repeat(5000), usage: undefined }))
+    // 保证摘要长于原文。用空格分段，避免分词器在单个超长连续词上耗时。
+    const generateMock = vi.fn(async () => ({ success: true, content: '超长摘要 '.repeat(5000), usage: undefined }))
     useLLMStore.setState({ generate: generateMock as never })
 
     await useAgentStore.getState().sendMessage('新消息')
 
     const after = useAgentStore.getState().conversations.find(c => c.id === conv.id)!
+    expect(generateMock).toHaveBeenCalled()
     expect(after.compressed ?? []).toHaveLength(0)          // 未产生压缩批次
     expect(after.messages.length).toBeGreaterThanOrEqual(longMsgs.length)   // 历史未被替换
   })
@@ -1374,6 +1378,23 @@ describe('压缩保留偏好（§7.1-C2）', () => {
     expect(await readBatchOriginal(conv.id, 1)).toBeNull()
     expect(await readBatchOriginal(conv.id, 2)).toBeNull()
     expect(await readBatchOriginal(conv.id, 3)).not.toBeNull()   // 保留集不受影响
+  })
+
+  it('精简后的归档写失败时保留旧批次引用与分卷', async () => {
+    const conv = await seed(6, 40, 2)
+    configResponse = { compaction: { historyMaxTokens: 1000, keepBatches: 1 } }
+    rejectArchiveWrite = snapshot => {
+      const batches = JSON.parse(snapshot).compressed as Array<{ batch: number }> | undefined
+      return batches?.length === 1 && batches[0].batch === 3
+    }
+
+    await useAgentStore.getState().sendMessage('新消息')
+
+    const after = useAgentStore.getState().conversations.find(c => c.id === conv.id)!
+    expect(after.compressed?.map(batch => batch.batch)).toEqual([1, 2, 3])
+    expect(await readBatchOriginal(conv.id, 1)).not.toBeNull()
+    expect(await readBatchOriginal(conv.id, 2)).not.toBeNull()
+    expect(await readBatchOriginal(conv.id, 3)).not.toBeNull()
   })
 
   it('keepBatches 缺省 0 → 不裁剪（维持「原文永不删」）', async () => {
