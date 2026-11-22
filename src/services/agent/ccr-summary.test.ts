@@ -2,6 +2,8 @@ import { installRendererAgentPorts } from '../agent-adapters/renderer-agent-port
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { buildCcrSummaryPrompt, generateConversationSummary } from './ccr-summary'
 import type { AgentMessage } from '../../stores/agent-store'
+import type { ModelProfile } from '../../shared/ipc-channels'
+import { t } from '../../shared/locale'
 
 // mock llm-store 与 ipc-client：generateConversationSummary 失败路径需要断言
 // generate 返回值 + db:log-llm-call 落库参数
@@ -9,7 +11,7 @@ const { mockLlmState, mockIpcInvoke } = vi.hoisted(() => ({
   mockLlmState: {
     generate: vi.fn(),
     getModelForPurpose: vi.fn(),
-    models: [] as Array<{ id: string; name?: string; modelName?: string }>,
+    models: [] as Array<Pick<ModelProfile, 'id' | 'contextWindow' | 'maxTokens' | 'maxInputTokens'>>,
   },
   mockIpcInvoke: vi.fn(),
 }))
@@ -101,11 +103,95 @@ describe('generateConversationSummary', () => {
     expect(logCall).toBeDefined()
     expect(logCall![1]).toMatchObject({ model_id: 'budget-model', success: 1 })
   })
+
+  it('按小摘要模型的输入和输出上限分块，原文从首到尾覆盖', async () => {
+    mockLlmState.getModelForPurpose.mockReturnValue('budget-model')
+    mockLlmState.models.push(
+      { id: 'agent-model', contextWindow: 131072, maxTokens: 8192 },
+      { id: 'budget-model', contextWindow: 8192, maxInputTokens: 2400, maxTokens: 160 },
+    )
+    const content = ('边🙂\\"\n\t\u0000尾').repeat(220)
+    mockLlmState.generate.mockResolvedValueOnce({ success: true, content: '分块摘要一\n\n[可复用事实]\n- 首块事实' })
+      .mockResolvedValue({ success: true, content: '合并摘要\n\n[可复用事实]\n- 尾块事实' })
+    const summary = await generateConversationSummary({
+      oldSummary: '原有摘要', batch: [{ ...batchMsg[0], content }], modelId: 'agent-model', maxTokens: 400,
+    })
+    expect(summary).toContain('合并摘要')
+    const calls = mockLlmState.generate.mock.calls
+    expect(calls.length).toBeGreaterThan(1)
+    const fragments = calls.map(([messages, model, options]) => {
+      expect(model).toBe('budget-model')
+      expect(options.maxTokens).toBe(160)
+      expect(Buffer.byteLength(JSON.stringify({ messages }))).toBeLessThanOrEqual(2400)
+      expect(messages[0].content).toContain('160')
+      const prefix = `${t('ccr.batchLabel')}\n`
+      const suffix = `\n\n${t('ccr.sharedFactsInstruction')}`
+      const prompt = messages[0].content as string
+      const fragment = prompt.slice(prompt.indexOf(prefix) + prefix.length, prompt.lastIndexOf(suffix))
+      expect(Buffer.from(fragment).toString('utf8')).toBe(fragment)
+      return fragment
+    })
+    expect(calls[0][0][0].content).toContain('原有摘要')
+    expect(calls[1][0][0].content).toContain('分块摘要一')
+    expect(fragments.join('')).toBe(`${t('ccr.roleUser')}: ${content}`)
+    const writes = mockIpcInvoke.mock.calls.filter(c => c[0] === 'memory:write')
+    expect(writes).toHaveLength(1)
+    expect(writes[0][2]).toContain('- 首块事实')
+    expect(writes[0][2]).toContain('- 尾块事实')
+  })
+
+  it('固定输入放不下时不给模型发请求', async () => {
+    mockLlmState.models.push({ id: 'agent-model', contextWindow: 8192, maxInputTokens: 64, maxTokens: 200 })
+    await expect(generateConversationSummary({ oldSummary: '', batch: batchMsg, modelId: 'agent-model' }))
+      .rejects.toThrow(t('ccr.requestTooLarge'))
+    expect(mockLlmState.generate).not.toHaveBeenCalled()
+  })
+
+  it('来源失效后停止后续调用和事实写入', async () => {
+    let current = true
+    mockLlmState.models.push({ id: 'agent-model', contextWindow: 8192, maxInputTokens: 2400, maxTokens: 200 })
+    mockLlmState.generate.mockImplementationOnce(async () => {
+      current = false
+      return { success: true, content: '分块摘要\n\n[可复用事实]\n- 来源已失效' }
+    })
+    await expect(generateConversationSummary({
+      oldSummary: '', batch: [{ ...batchMsg[0], content: '批'.repeat(3000) }], modelId: 'agent-model',
+      isSourceCurrent: () => current,
+    })).rejects.toThrow()
+    expect(mockLlmState.generate).toHaveBeenCalledTimes(1)
+    expect(mockIpcInvoke).not.toHaveBeenCalledWith('memory:write', expect.anything(), expect.anything())
+  })
+
+  it('分块超过单次压缩的调用额度时保留来源，不发布部分事实', async () => {
+    mockLlmState.models.push({ id: 'agent-model', contextWindow: 8192, maxInputTokens: 2400, maxTokens: 200 })
+    mockLlmState.generate.mockResolvedValue({ success: true, content: '分块摘要\n\n[可复用事实]\n- 分块事实' })
+    await expect(generateConversationSummary({
+      oldSummary: '', batch: [{ ...batchMsg[0], content: '批'.repeat(30000) }], modelId: 'agent-model',
+    })).rejects.toThrow(t('ccr.requestCallLimit'))
+    expect(mockLlmState.generate).not.toHaveBeenCalled()
+    await expect(generateConversationSummary({
+      oldSummary: '', batch: [{ ...batchMsg[0], content: '批'.repeat(25000) }], modelId: 'agent-model',
+    })).rejects.toThrow(t('ccr.requestCallLimit'))
+    expect(mockLlmState.generate).toHaveBeenCalledTimes(32)
+    expect(mockIpcInvoke.mock.calls.some(c => c[0] === 'memory:write')).toBe(false)
+  })
+
+  it('后续块返回空摘要时终止压缩，不把已处理的块当作完整结果', async () => {
+    mockLlmState.models.push({ id: 'agent-model', contextWindow: 8192, maxInputTokens: 2400, maxTokens: 200 })
+    mockLlmState.generate.mockResolvedValueOnce({ success: true, content: '首块摘要\n\n[可复用事实]\n- 候选事实' })
+      .mockResolvedValue({ success: true, content: '  \n' })
+    await expect(generateConversationSummary({
+      oldSummary: '', batch: [{ ...batchMsg[0], content: '批'.repeat(3000) }], modelId: 'agent-model',
+    })).rejects.toThrow(t('ccr.emptySummary'))
+    expect(mockLlmState.generate).toHaveBeenCalledTimes(2)
+    expect(mockIpcInvoke.mock.calls.some(c => c[0] === 'memory:write')).toBe(false)
+  })
 })
 
 describe('SharedContext：压缩摘要附带提取可复用事实（P3）', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockLlmState.models.length = 0
     mockLlmState.getModelForPurpose.mockReturnValue(null)
     // memory:read shared.md 默认不存在（返回 null）
     mockIpcInvoke.mockResolvedValue(null)
@@ -143,6 +229,20 @@ describe('SharedContext：压缩摘要附带提取可复用事实（P3）', () =
     await generateConversationSummary({ oldSummary: '', batch: batchMsg, modelId: 'agent-model' })
     const writes = mockIpcInvoke.mock.calls.filter(c => c[0] === 'memory:write')
     expect(writes).toHaveLength(0)
+  })
+
+  it('读取 shared.md 时来源失效，阻止写回并丢弃摘要结果', async () => {
+    let current = true
+    mockLlmState.generate.mockResolvedValue({ success: true, content: '摘要\n\n[可复用事实]\n- 迟到事实' })
+    mockIpcInvoke.mockImplementation(async (channel: string) => {
+      if (channel === 'memory:read') current = false
+      return null
+    })
+    await expect(generateConversationSummary({
+      oldSummary: '', batch: batchMsg, modelId: 'agent-model', isSourceCurrent: () => current,
+    })).rejects.toThrow()
+    expect(mockIpcInvoke).toHaveBeenCalledWith('memory:read', 'shared.md')
+    expect(mockIpcInvoke.mock.calls.some(c => c[0] === 'memory:write')).toBe(false)
   })
 })
 

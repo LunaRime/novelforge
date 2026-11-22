@@ -34,7 +34,7 @@ export interface AgentRuntimePorts {
   models: {
     snapshot(): { models: ModelProfile[]; modelRoutes: ModelRouteConfig }
     forPurpose(purpose: CallPurpose): string | null
-    generate(messages: Array<{ role: 'user' | 'system' | 'assistant'; content: string }>, modelId?: string, options?: { temperature?: number; priority?: number }): Promise<LLMResponse>
+    generate(messages: Array<{ role: 'user' | 'system' | 'assistant'; content: string }>, modelId?: string, options?: { temperature?: number; priority?: number; maxTokens?: number }): Promise<LLMResponse>
   }
   vectors: {
     snapshot(): { vectorModelEnabled: boolean; vectorModuleEnabled: boolean; canUseEmbeddingAPI(): boolean; isAnyVectorAvailable(): boolean }

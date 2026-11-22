@@ -131,7 +131,7 @@ interface LLMState {
   generate: (
     messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
     modelId?: string,
-    options?: { responseFormat?: { type: string }; thinking?: boolean; priority?: number; temperature?: number }
+    options?: { responseFormat?: { type: string }; thinking?: boolean; priority?: number; temperature?: number; maxTokens?: number }
   ) => Promise<LLMResponse>
   /** 流式生成 */
   generateStream: (
@@ -399,6 +399,7 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
     return ipc.invoke('llm:generate', {
       modelId: mid,
       messages,
+      ...(options?.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
       temperature: resolveRequestTemperature(options),
       responseFormat: options?.responseFormat as { type: 'json_object' | 'text' } | undefined,
       thinking: options?.thinking,

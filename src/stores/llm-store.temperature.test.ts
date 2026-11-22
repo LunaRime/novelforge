@@ -33,6 +33,11 @@ describe('llm-store 全局温度注入', () => {
     expect((call?.[1] as { temperature?: number }).temperature).toBe(0.2)
   })
 
+  it('非流式请求把显式输出额度交给主进程', async () => {
+    await useLLMStore.getState().generate([{ role: 'user', content: 'hi' }], 'm1', { maxTokens: 160 })
+    expect(invokeMock).toHaveBeenCalledWith('llm:generate', expect.objectContaining({ modelId: 'm1', maxTokens: 160 }))
+  })
+
   it('流式请求同样注入', async () => {
     await useLLMStore.getState().generateStream([{ role: 'user', content: 'hi' }], {}, 'm1')
     const call = invokeMock.mock.calls.find(c => c[0] === 'llm:generate-stream')

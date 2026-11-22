@@ -86,6 +86,9 @@ export const agentTexts = {
   'ccr.regenerating': { 'zh-CN': '重生成中…', 'en-US': 'Regenerating…', 'ru-RU': 'Повторная генерация…' },
   'ccr.regenerateFailed': { 'zh-CN': '摘要重生成失败：{error}', 'en-US': 'Failed to regenerate summary: {error}', 'ru-RU': 'Не удалось перегенерировать сводку: {error}' },
   'ccr.regenerateSourceChanged': { 'zh-CN': '会话、项目或模型已变化，请重新生成摘要。', 'en-US': 'The conversation, project, or model changed. Regenerate the summary again.', 'ru-RU': 'Диалог, проект или модель изменились. Сформируйте сводку заново.' },
+  'ccr.requestTooLarge': { 'zh-CN': '摘要模型的输入预算不足。请选择上下文窗口更大的摘要模型。', 'en-US': 'The summary model has insufficient input capacity. Select a summary model with a larger context window.', 'ru-RU': 'Сводке не хватает входного бюджета. Выберите модель для сводок с большим окном контекста.' },
+  'ccr.requestCallLimit': { 'zh-CN': '本次压缩需要的模型调用过多。请选择上下文窗口更大的摘要模型再试。', 'en-US': 'This compaction needs too many model calls. Select a summary model with a larger context window and retry.', 'ru-RU': 'Для сжатия требуется слишком много вызовов. Выберите модель для сводок с большим окном контекста и повторите попытку.' },
+  'ccr.emptySummary': { 'zh-CN': '摘要模型返回了空内容。请重试或更换摘要模型。', 'en-US': 'The summary model returned no text. Retry or select a different summary model.', 'ru-RU': 'Модель для сводок вернула пустой ответ. Повторите попытку или выберите другую модель.' },
   'ccr.regenerateNoOriginal': { 'zh-CN': '原文不可用（分卷已丢失），无法重生成', 'en-US': 'Original unavailable (shard lost); cannot regenerate', 'ru-RU': 'Оригинал недоступен (фрагмент утерян); регенерация невозможна' },
   'ccr.regenerateNoModel': { 'zh-CN': '未配置可用模型，无法重生成摘要', 'en-US': 'No model available; cannot regenerate the summary', 'ru-RU': 'Нет доступной модели; невозможно перегенерировать сводку' },
   // 卡片内联反馈（此前失败只进 LogsView，按钮复位后用户看不到任何提示）

@@ -902,6 +902,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
               hints: composeLearningHints(learning),
               // W1 批 2：生成长度指令与注入上限同源（强档 400 / 弱档 200），避免"死额度"
               maxTokens: contextPolicy.m1BudgetTokens,
+              isSourceCurrent,
             })
             const batchTokens = batch.reduce((sum, m) => sum + estimateTokens(m.content), 0)
 
@@ -1870,9 +1871,10 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       // W1 批 2：重生成同样按档位给长度指令（此前固定 250，与注入上限脱钩）
       const regenPolicy = resolveContextPolicyFor(modelId)
       summary = await generateConversationSummary({
-        oldSummary: '', batch: originals, modelId, hints, maxTokens: regenPolicy.m1BudgetTokens,
+        oldSummary: '', batch: originals, modelId, hints, maxTokens: regenPolicy.m1BudgetTokens, isSourceCurrent,
       })
     } catch (e) {
+      if (!isSourceCurrent()) return reportSourceChanged()
       // 失败不污染状态（批次/摘要保持原样，用户可重试）
       const msg = t('ccr.regenerateFailed').replace('{error}', String(e))
       renderLog('error', 'Agent', msg)
