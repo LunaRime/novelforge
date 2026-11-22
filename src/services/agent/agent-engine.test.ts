@@ -396,6 +396,32 @@ function sumTokens(msgs: LLMMessage[]): number {
 }
 
 describe('动态预算与恢复阶梯（D7-1）', () => {
+  it('已按厂商预算规划的首轮保留完整历史', async () => {
+    const history: LLMMessage[] = [
+      { role: 'user', content: '上一轮的原文 '.repeat(4000) },
+      { role: 'assistant', content: '上一轮答复' },
+    ]
+    const generate = vi.fn<(messages: LLMMessage[]) => Promise<string>>(async () => '完成')
+    await runAgentLoop('system', history, '当前任务', 'test-model', generate, createCallbacks(), undefined, {
+      modelContextWindow: 128_000,
+      budgetPercent: 10,
+      initialRequestBudgeted: true,
+    })
+    expect(generate.mock.calls[0][0]).toEqual([
+      { role: 'system', content: 'system' }, ...history, { role: 'user', content: '当前任务' },
+    ])
+  })
+
+  it('已规划的首轮被主进程拒绝时直接报告，避免重试时省掉受保护历史', async () => {
+    const generate = vi.fn(async () => { throw new LLMRequestBudgetError('模型容量已变更') })
+    const callbacks = createCallbacks()
+    await runAgentLoop('system', [
+      { role: 'user', content: '保留的历史任务' }, { role: 'assistant', content: '保留的历史回执' },
+    ], '当前任务', 'test-model', generate, callbacks, undefined, { initialRequestBudgeted: true })
+    expect(generate).toHaveBeenCalledOnce()
+    expect(callbacks.onError).toHaveBeenCalledWith(expect.stringContaining('模型容量已变更'))
+  })
+
   it.each([true, false])('预算拒绝后保留写入结果（成功 %s）和后续读取回执，只重试模型', async success => {
     const execute = vi.fn(async () => ({ success, content: '写入回执 receipt-1' }))
     const tool = buildAgentTool({

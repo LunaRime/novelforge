@@ -141,6 +141,8 @@ export interface AgentEngineOptions {
   budgetPercent?: number
   /** 消息预算绝对上限（W1 批 2：`context-policy` 按档位给出；缺省 = 64k，与引入前一致） */
   maxMessageBudgetTokens?: number
+  /** 调用方已按厂商封套规划首轮，首轮无需再按引擎的估算裁剪历史。 */
+  initialRequestBudgeted?: boolean
   /**
    * W4（批 3）：弱档"未完成自检"——模型在**多步请求**上返回"无工具调用"时，注入一次提醒再走一轮。
    * 每会话至多一次；缺省关闭（强/标准档不注入：它们自己会检查）。
@@ -244,9 +246,10 @@ export async function runAgentLoop(
     // 调用 LLM（支持流式：onChunk 实时推送文本，引擎收到流式文本后不再重复输出）
     // 发送前按当前预算压缩消息副本（完整 messages 仍保留给后处理使用）
     const required = requiredRequestMessages(messages, protectedIndices)
+    const initialRequestBudgeted = steps === 1 && options?.initialRequestBudgeted
     const budgetedMessages = retryWithRequiredOnly
       ? messages.filter((_, index) => required.has(index))
-      : compressMessagesToBudget(messages, currentBudget, required, toolResultIndices)
+      : initialRequestBudgeted ? messages : compressMessagesToBudget(messages, currentBudget, required, toolResultIndices)
     let llmResponse: string
     let streamed = false
     // DSML 流式守卫（2026-10-17）：DeepSeek V4.1 会把原生工具调用标记（<｜｜DSML｜｜ ...>）
@@ -285,8 +288,8 @@ export async function runAgentLoop(
         return
       }
       if (error instanceof LLMRequestBudgetError) {
-        // 本地校验确认请求未发出时，只用较小的发送副本再试一次。
-        if (!retryWithRequiredOnly && budgetedMessages.length > required.size) {
+        // 已规划的首轮包含受保护历史；其他轮次仍可用必需消息重试一次。
+        if (!initialRequestBudgeted && !retryWithRequiredOnly && budgetedMessages.length > required.size) {
           retryWithRequiredOnly = true
           continue
         }

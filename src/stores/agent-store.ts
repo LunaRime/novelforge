@@ -5,7 +5,7 @@ import { useLLMStore } from './llm-store'
 import { useThinkingStore } from './thinking-store'
 import { thinkingLevelSpec } from '../shared/thinking-level'
 import { agentModeToTier } from '../services/llm/model-router'
-import { buildAgentSystemPromptAsync } from '../services/agent/context-builder'
+import { assembleFinalPrompt, buildAgentSystemSegmentsAsync, buildRollingSummarySection } from '../services/agent/context-builder'
 import { runAgentLoop, type ToolCallInfo, type LLMMessage, type AgentEngineDeps } from '../services/agent/agent-engine'
 import type { AgentProgress } from '../services/agent/progress-tracker'
 import { clearReadState } from '../services/agent/tools/read-file.tool'
@@ -47,7 +47,8 @@ import { formatSubAgentResult, formatSubAgentTranscript, runSubAgent } from '../
 import { buildSubAgentPrompt } from '../services/agent/subagent/prompt'
 import { stripDsmlMarkup } from '../services/agent/dsml-tool-calls'
 import type { LLMGenerateFn } from '../services/agent/agent-engine'
-import { isCompactCommand } from '../services/agent/compact-command'
+import { isCompactCommand, selectClosedCompactionBatch } from '../services/agent/compact-command'
+import { createChatInputMeter, getChatInputLimits, planAutomaticCompaction } from '../services/agent/auto-compaction-budget'
 import type { ManualCompactionView } from '../services/agent/manual-compaction'
 import { createManualCompactionSession } from '../services/agent/manual-compaction-session'
 import { toast } from '../components/ui/Toast'
@@ -814,24 +815,26 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
 
       // 构建系统提示词（含项目上下文 + Tool 列表 + 记忆分层；manual 硬门控需要本轮用户消息，
       // 只影响本轮 system 段、不进会话历史，故后续轮次不继承）
-      let systemPrompt = await buildAgentSystemPromptAsync(agentMode, content.trim(), {
+      const systemSegments = await buildAgentSystemSegmentsAsync(agentMode, content.trim(), {
         toolBudgetTokens: contextPolicy.toolBudgetTokens,
         m1BudgetTokens: contextPolicy.m1BudgetTokens,
         l1BudgetTokens: contextPolicy.l1BudgetTokens,
         // W3（批 3）：仅弱档自动召回记忆（强模型自己会 @ / read_memory）
         autoRecall: contextPolicy.autoRecall,
       }, runtime)
-      if (writingPrompt) systemPrompt += `\n\n${writingPrompt}`
+      const systemAdditions: string[] = []
+      if (writingPrompt) systemAdditions.push(writingPrompt)
 
       // ===== 角色试演注入：会话绑定角色卡时以角色身份回复（OOC 约束在 roleplay prompt 内） =====
       if (currentConv.roleplayCharacter) {
         const roleChar = useCharacterStore.getState().characters.find(c => c.name === currentConv.roleplayCharacter)
         if (roleChar) {
-          systemPrompt += `\n\n${buildRoleplaySystemPrompt(roleChar)}`
+          systemAdditions.push(buildRoleplaySystemPrompt(roleChar))
         }
       }
 
       // ===== RAG 自动注入：向量搜索增强上下文 =====
+      let retrievedContext = ''
       try {
         const ragResult = await retrieveContextForQuery(
           content.trim(),
@@ -841,7 +844,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
         )
         if (ragResult && ragResult.chunks.length > 0) {
           // ⚠️ M 级修复：标注检索片段的「非事实」语义——模型曾把检索结果当既定事实直接采信
-          systemPrompt += `\n\n---\n## 知识库相关上下文（自动检索——以下片段为相关度排序的检索结果，可能与定稿有出入；涉及事实请以最新工具查询为准）\n\n${ragResult.formattedContext}`
+          retrievedContext = `---\n## 知识库相关上下文（自动检索——以下片段为相关度排序的检索结果，可能与定稿有出入；涉及事实请以最新工具查询为准）\n\n${ragResult.formattedContext}`
           console.debug(`[Agent] ${getRAGSummary(ragResult)}`)
         }
       } catch {
@@ -893,13 +896,46 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
         }
       }
 
-      // ===== CCR 压缩检查（替换原 4000-token 硬丢弃）：超预算时先压缩最旧批 =====
-      // §7.1-C2：三个策略旋钮从硬编码常量改为**用户偏好**（只影响之后的压缩——
-      // 不重算已压批次、不重写历史；keepBatches>0 时才会裁剪更旧的批次，默认 0 不裁）
-      const preCompressMessages = currentConv.messages.filter(m => !m.streaming && m.role !== 'system' && !m.error)
-      const totalHistoryTokens = preCompressMessages.reduce(
-        (sum, m) => sum + estimateTokens(m.content), 0,
-      )
+      // 本轮用户消息由引擎单独追加；历史预算和实发历史共用同一个筛选口径。
+      const isHistoryMessage = (m: AgentMessage) => m.id !== userMsg.id && !m.streaming && m.role !== 'system' && !m.error
+      const preCompressMessages = currentConv.messages.filter(isHistoryMessage)
+      const tokenCounts = new WeakMap<AgentMessage, number>()
+      const messageTokens = (message: AgentMessage) => {
+        const cached = tokenCounts.get(message)
+        if (cached !== undefined) return cached
+        const tokens = estimateTokens(message.content)
+        tokenCounts.set(message, tokens)
+        return tokens
+      }
+      const totalHistoryTokens = preCompressMessages.reduce((sum, m) => sum + messageTokens(m), 0)
+      const chatModel = llmStore.models.find(model => model.id === modelId)
+      const inputLimits = chatModel && getChatInputLimits(chatModel)
+      const meter = chatModel && createChatInputMeter(chatModel.protocol, enrichedUserMessage)
+      const historyInput = (messages: AgentMessage[]) =>
+        messages.reduce((sum, m) => sum + (isHistoryMessage(m) ? meter?.historyInput(m) ?? 0 : 0), 0)
+      const initialHistoryInput = historyInput(preCompressMessages)
+      let useAutomaticRecall = true
+      let summarySection = systemSegments.memoryM1
+      const buildSystem = (memoryM1: string) => [
+        assembleFinalPrompt({ ...systemSegments, memoryM1, autoRecall: useAutomaticRecall ? systemSegments.autoRecall : '' }),
+        ...systemAdditions,
+        ...(useAutomaticRecall && retrievedContext ? [retrievedContext] : []),
+      ].join('\n\n')
+      let systemPrompt = buildSystem(summarySection)
+      const planFirstRequest = (wireHistory: number) => inputLimits && meter
+        ? planAutomaticCompaction(meter.requiredInput(systemPrompt), wireHistory, inputLimits.preferred, inputLimits.hard)
+        : undefined
+      let initialPlan = planFirstRequest(initialHistoryInput)
+      // 超窗时先移除未显式请求的召回，保留用户输入和主动添加的项目上下文。
+      if (initialPlan && (initialHistoryInput > initialPlan.availableHistoryInput || initialPlan.stage === 'blocked')) {
+        if (retrievedContext || systemSegments.autoRecall) {
+          useAutomaticRecall = false
+          systemPrompt = buildSystem(summarySection)
+          initialPlan = planFirstRequest(initialHistoryInput)
+        }
+      }
+      const requestPlan = initialPlan
+      if (requestPlan?.stage === 'blocked') throw new Error(t('error.llmContextBudgetExceeded'))
       // 只在历史**够得着**任何偏好的下界时才读配置（评审 Minor 8）：短对话下每次发消息都多一次
       // 同步 config:get（主进程 readFileSync + JSON.parse）纯属浪费；下界取钳制下限 1000
       // W1 批 2：缺省值改由**档位策略**给（强档 90% / 弱档 60%）——用户显式写过的值仍然优先
@@ -933,12 +969,27 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       // 2026-10-17 百万上下文时代：上限改为按窗口自动分档 300K / 600K / 1M（context-policy）。
       const HISTORY_MAX_TOKENS = computeHistoryBudget(
         prefs,
-        llmStore.models.find(m => m.id === modelId)?.contextWindow,
+        chatModel?.contextWindowSource === 'fallback' ? undefined : chatModel?.contextWindow,
         contextPolicy.historyCeilingTokens,
       )
-      if (totalHistoryTokens > HISTORY_MAX_TOKENS) {
+      if (totalHistoryTokens > HISTORY_MAX_TOKENS || requestPlan?.stage === 'compact') {
         try {
-          const { batch, rest } = selectCompressionBatch(currentConv.messages, HISTORY_MAX_TOKENS)
+          let retainedInput = initialHistoryInput
+          let retainedTokens = totalHistoryTokens
+          const legacyBatch = requestPlan ? undefined : selectCompressionBatch(currentConv.messages, HISTORY_MAX_TOKENS)
+          const { batch, rest } = legacyBatch
+            // 目录未就绪时沿用旧选取范围，本轮用户原文仍留在摘要批次之外。
+            ? {
+              batch: legacyBatch.batch.filter(m => m.id !== userMsg.id),
+              rest: [...legacyBatch.batch.filter(m => m.id === userMsg.id), ...legacyBatch.rest],
+            }
+            : selectClosedCompactionBatch(currentConv.messages, turn => {
+              if (retainedTokens <= HISTORY_MAX_TOKENS
+                && (requestPlan?.stage !== 'compact' || retainedInput <= requestPlan.targetHistoryInput)) return false
+              retainedInput -= historyInput(turn)
+              retainedTokens -= turn.filter(isHistoryMessage).reduce((sum, message) => sum + messageTokens(message), 0)
+              return true
+            })
           if (batch.length > 0) {
             compressionAttempted = true
             const matchesSource = captureCompactionSource(currentConv)
@@ -948,9 +999,11 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
             const isSourceCurrent = () => {
               const state = get()
               return state.generating && mySeq === generationSeq && projectSource.isCurrent()
+                && resolveChatModelId(currentConv) === modelId
                 && (runtime.models.forPurpose('summarize') ?? modelId) === summaryModelId
                 && matchesSource(state.conversations.find(c => c.id === convId))
             }
+            if (!isSourceCurrent()) throw new Error(t('ccr.regenerateSourceChanged'))
             const summary = await generateConversationSummary({
               oldSummary: currentConv.rollingSummaryInvalidated ? '' : currentConv.rollingSummary ?? '',
               batch,
@@ -961,7 +1014,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
               maxTokens: contextPolicy.m1BudgetTokens,
               isSourceCurrent,
             })
-            const batchTokens = batch.reduce((sum, m) => sum + estimateTokens(m.content), 0)
+            const batchTokens = batch.reduce((sum, m) => sum + messageTokens(m), 0)
 
             // ===== B5 副作用回执：**头插**进摘要（评审 I6）=====
             // 尾部会被 M1 注入的 300-token 保头截断整段吃掉 → 防重放内容到不了模型
@@ -999,6 +1052,13 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
               // "移除某压缩"会造成数组空洞，length 回落后新批号会与既有批次**撞号**，
               // 而分卷写入是同号覆盖 → 另一批原文被永久销毁（评审 C1）
               const batchNum = Math.max(0, ...(currentConv.compressed ?? []).map(b => b.batch)) + 1
+              const nextSummarySection = buildRollingSummarySection({ rollingSummary: summaryWithReceipts }, contextPolicy.m1BudgetTokens)
+              const nextSystemPrompt = buildSystem(nextSummarySection)
+              // 旧降级链可能移除整个摘要。按厂商封套复核，只有摘要确实替代了原文且释放空间时才提交。
+              if (meter && (!nextSystemPrompt.includes(nextSummarySection)
+                || meter.requiredInput(nextSystemPrompt) + historyInput(rest) >= meter.requiredInput(systemPrompt) + initialHistoryInput)) {
+                throw new Error(t('ccr.compactionFailed'))
+              }
 
               // 分卷确认落盘且来源仍有效，才把原消息移出会话。
               if (!isSourceCurrent()) throw new Error('compaction-source-changed')
@@ -1035,6 +1095,8 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
                     : c
                 ),
               }))
+              summarySection = nextSummarySection
+              systemPrompt = nextSystemPrompt
               compressionSucceeded = true
               compressionGainRatio = batchTokens > 0 ? changeTokens / batchTokens : undefined
               const persisted = get().persistCurrent(convId)
@@ -1071,30 +1133,55 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       }
 
       if (mySeq !== generationSeq || !get().generating) return
-      // 构造历史消息（Token 感知窗口：上限 = 上面的 HISTORY_MAX_TOKENS，来自**用户偏好**
-      // historyMaxTokens；CCR 压缩后剩余消息通常已达标。评审 Minor 9：注释别写死 4000）
+      if (!projectSource.isCurrent()) throw new Error(t('error.requestCancelled'))
+      // 重新计量实际发送的摘要和剩余历史。只裁剪可安全省略的发送副本，原文留在归档。
       const afterCompress = get().conversations.find(c => c.id === convId)!
-      const candidateMessages = afterCompress.messages
-        .filter(m => !m.streaming && m.role !== 'system' && !m.error)
-        .map(m => ({ role: m.role as 'user' | 'assistant', content: m.content }))
-        .reverse() // 从最新到最旧
-      const historyMessages: LLMMessage[] = []
-      let historyTokens = 0
-      for (const msg of candidateMessages) {
-        const msgTokens = estimateTokens(msg.content)
-        if (historyTokens + msgTokens > HISTORY_MAX_TOKENS) break
-        historyMessages.unshift(msg) // 还原为正序
-        historyTokens += msgTokens
+      const candidateMessages = afterCompress.messages.filter(isHistoryMessage)
+      const panelHistoryTokens = candidateMessages.reduce((sum, m) => sum + messageTokens(m), 0)
+      let historyTokens = panelHistoryTokens
+      let sent = candidateMessages
+      let remainingInput = historyInput(candidateMessages)
+      let sendPlan = planFirstRequest(remainingInput)
+      if (sendPlan && (remainingInput > sendPlan.availableHistoryInput || sendPlan.stage === 'blocked')
+        && useAutomaticRecall && (retrievedContext || systemSegments.autoRecall)) {
+        useAutomaticRecall = false
+        systemPrompt = buildSystem(summarySection)
+        sendPlan = planFirstRequest(remainingInput)
       }
+      if (sendPlan) {
+        if (sendPlan.stage === 'blocked') throw new Error(t('error.llmContextBudgetExceeded'))
+        const limit = sendPlan.availableHistoryInput
+        if (remainingInput > limit || historyTokens > HISTORY_MAX_TOKENS) {
+          const { rest } = selectClosedCompactionBatch(afterCompress.messages, turn => {
+            if (remainingInput <= limit && historyTokens <= HISTORY_MAX_TOKENS) return false
+            // 写入回执和未知工具可能影响任务续跑，缺少成功压缩时不能从请求中悄悄省掉。
+            if (turn.some(message => message.artifacts?.length
+              || message.toolCalls?.some(call => runtime.tools.get(call.toolName)?.isReadOnly !== true))) return false
+            remainingInput -= historyInput(turn)
+            historyTokens -= turn.filter(isHistoryMessage).reduce((sum, m) => sum + messageTokens(m), 0)
+            return true
+          })
+          sent = rest.filter(isHistoryMessage)
+        }
+        if (remainingInput > limit) throw new Error(t('error.llmContextBudgetExceeded'))
+      } else {
+        // 模型目录尚未载入时兼容旧历史设置，出网仍由主进程按实际模型校验。
+        let first = candidateMessages.length
+        historyTokens = 0
+        while (first > 0 && historyTokens + messageTokens(candidateMessages[first - 1]) <= HISTORY_MAX_TOKENS) {
+          historyTokens += messageTokens(candidateMessages[--first])
+        }
+        sent = candidateMessages.slice(first)
+      }
+      const historyMessages: LLMMessage[] = sent.map(({ role, content }) => ({ role, content }))
 
       // ===== P0-2：硬截断兜底必须留痕 =====
       // 真正丢消息的一步此前是**静默的**：压缩失败 / 无收益跳过 / 压缩不足以降到预算下三种
       // 情形下，用户都不知道这轮少了几条历史（消息未删除，只是未发送；日志给出条数与 token 量）
-      const panelHistoryTokens = candidateMessages.reduce((sum, m) => sum + estimateTokens(m.content), 0)
-      const droppedMessages = candidateMessages.slice(historyMessages.length)
-      if (droppedMessages.length > 0) {
+      const droppedMessages = candidateMessages.length - historyMessages.length
+      if (droppedMessages > 0) {
         renderLog('warn', 'Agent', t('ccr.historyTruncated')
-          .replace('{n}', String(droppedMessages.length))
+          .replace('{n}', String(droppedMessages))
           .replace('{tokens}', String(panelHistoryTokens - historyTokens)))
       }
 
@@ -1102,7 +1189,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       // 信号全部来自本轮已发生事件（跳过 / 截断 / 保真缺失），零新增 LLM 调用；
       // 只在状态真的变化时写回配置（纯截断计数不单独触发——防长对话每轮 config:set），
       // 每条决策经 renderLog 留痕（LogsView 可回放「学习器何时改了什么」）
-      if (learning.enabled && (compressionAttempted || droppedMessages.length > 0)) {
+      if (learning.enabled && (compressionAttempted || droppedMessages > 0)) {
         const update = applyCompressionOutcome(learning, {
           attempted: compressionAttempted,
           skipped: compressionSkipped,
@@ -1110,7 +1197,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
           gainRatio: compressionGainRatio,
           missingKinds: fidelityMissingKinds,
           fidelityWarned,
-          truncationDropped: droppedMessages.length,
+          truncationDropped: droppedMessages,
         })
         if (update.changed) {
           void ipc.invoke('config:set', { compactionLearning: update.state }).catch(() => {
@@ -1430,9 +1517,10 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
         // options：模型上下文窗口 + 百分比预算（线③ 后续）；W1 批 2：百分比与上限均按档位策略，
         // 用户显式配置优先。⚠️ 取 contextWindow 而非 maxTokens —— 前者是「输入+输出总容量」
         {
-          modelContextWindow: llmStore.models.find(m => m.id === modelId)?.contextWindow,
+          modelContextWindow: chatModel?.contextWindow,
           budgetPercent: prefs.budgetPercent,
           maxMessageBudgetTokens: contextPolicy.historyCeilingTokens,
+          initialRequestBudgeted: Boolean(inputLimits),
           // W4（批 3）：仅弱档开启未完成自检（每会话至多一次；强/标准档自己做得到）
           unfinishedCheck: contextPolicy.unfinishedCheck,
           allowedTools: writingPrompt ? WRITING_READ_TOOLS : undefined,

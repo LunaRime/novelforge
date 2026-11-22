@@ -19,6 +19,7 @@ import {
 import { t } from '../shared/locale'
 import type { AgentConversation } from './agent-store'
 import type { ModelProfile } from '../shared/ipc-channels'
+import { providerTextInput } from '../shared/llm-text-input'
 
 // ===== 意图预路由 mock（A3）：writing-intent / workflow-starter / agent-engine =====
 // locale 不 mock（A4 起真实键已齐备）——意图层断言直接用真实 t() 文案
@@ -297,6 +298,97 @@ describe('agent-store 持久化', () => {
     archiveFiles.set('bad', '{bad json')
     await useAgentStore.getState().restoreArchives()
     expect(useAgentStore.getState().conversations).toHaveLength(0)
+  })
+})
+
+describe('自动压缩的首轮请求预算', () => {
+  const user = '同一条只发送一次的本轮任务'
+  const model: ModelProfile = {
+    id: 'wire-budget', name: '实际文本预算', provider: 'openai', protocol: 'openai', modelName: 'wire-budget',
+    baseUrl: 'https://example.test', purposes: ['generation'], contextWindow: 128_000, maxTokens: 4096,
+  }
+  const history = Array.from({ length: 8 }, (_, index) => ({
+    id: `closed-${index}`, role: index % 2 === 0 ? 'user' as const : 'assistant' as const,
+    content: `旧回合 ${index} ${'material '.repeat(260)}`, createdAt: index,
+  }))
+  const generate = vi.fn(async () => ({ success: true, content: '这轮生成的新压缩摘要' }))
+
+  const seed = (messages: AgentConversation['messages'], maxInputTokens?: number) => {
+    const conv = useAgentStore.getState().createConversation({ title: '自动压缩' })
+    useAgentStore.setState({ conversations: [{ ...conv, messages }], generating: false })
+    useLLMStore.setState({ defaultModelId: model.id, models: [{ ...model, maxInputTokens }], generate })
+    vi.mocked(runAgentLoop).mockClear()
+    return conv.id
+  }
+
+  const measure = (system: string, old: AgentConversation['messages'] = []) =>
+    new TextEncoder().encode(JSON.stringify(providerTextInput('openai', [
+      { role: 'system', content: system },
+      ...old.map(({ role, content }) => ({ role, content })),
+      { role: 'user', content: user },
+    ]))).byteLength
+
+  beforeEach(() => {
+    generate.mockClear()
+    vi.mocked(detectWritingIntent).mockReturnValue({ kind: 'none' })
+  })
+
+  afterEach(() => { useLLMStore.setState({ models: [] }) })
+
+  it('本轮用户消息仅出现在当前输入，历史口径不重复计算', async () => {
+    seed([])
+    await useAgentStore.getState().sendMessage(user)
+    expect(vi.mocked(runAgentLoop).mock.lastCall?.slice(1, 3)).toEqual([[], user])
+  })
+
+  it('软阈值没有摘要调用，硬阈值压缩后同一轮使用新摘要并保留最近完整回合', async () => {
+    seed(history)
+    await useAgentStore.getState().sendMessage(user)
+    const system = vi.mocked(runAgentLoop).mock.lastCall![0]
+    const fullInput = measure(system, history)
+    seed(history, Math.ceil(fullInput / 0.78))
+    await useAgentStore.getState().sendMessage(user)
+    expect(generate).not.toHaveBeenCalled()
+
+    const convId = seed(history, Math.ceil(fullInput / 0.9))
+    await useAgentStore.getState().sendMessage(user)
+    const compressed = useAgentStore.getState().conversations.find(conversation => conversation.id === convId)!
+    expect(generate).toHaveBeenCalledOnce()
+    expect(compressed.compressed).toHaveLength(1)
+    expect(compressed.messages.slice(0, -2).map(message => message.id)).toEqual(history.slice(-4).map(message => message.id))
+    const actual = vi.mocked(runAgentLoop).mock.lastCall!
+    expect(actual[0]).toContain('这轮生成的新压缩摘要')
+    expect(actual[1].map(message => message.content)).toEqual(history.slice(-4).map(message => message.content))
+    expect(actual[2]).toBe(user)
+  })
+
+  it('系统提示和当前任务超过硬上限时提示缺口，不调用摘要或聊天模型', async () => {
+    seed([])
+    await useAgentStore.getState().sendMessage(user)
+    const system = vi.mocked(runAgentLoop).mock.lastCall![0]
+    seed([], measure(system) - 1)
+    await useAgentStore.getState().sendMessage(user)
+    expect(generate).not.toHaveBeenCalled()
+    expect(runAgentLoop).not.toHaveBeenCalled()
+    expect(useAgentStore.getState().getActiveConversation()?.messages.at(-1)?.error?.message).toContain(t('error.llmContextBudgetExceeded'))
+  })
+
+  it('摘要失败且超窗时保留写入回执和最近两个完整回合', async () => {
+    seed(history)
+    await useAgentStore.getState().sendMessage(user)
+    const system = vi.mocked(runAgentLoop).mock.lastCall![0]
+    const withReceipt: AgentConversation['messages'] = history.map((message, index) => index === 1
+      ? { ...message, toolCalls: [{ id: 'write', toolName: 'write_file', arguments: {}, status: 'completed' }] }
+      : message)
+    generate.mockResolvedValueOnce({ success: false, content: '' })
+    seed(withReceipt, measure(system, history.slice(2)))
+    await useAgentStore.getState().sendMessage(user)
+
+    const conversation = useAgentStore.getState().getActiveConversation()!
+    expect(generate).toHaveBeenCalledOnce()
+    expect(runAgentLoop).not.toHaveBeenCalled()
+    expect(conversation.messages.slice(0, -2)).toEqual(withReceipt)
+    expect(conversation.messages.at(-1)?.error?.message).toContain(t('error.llmContextBudgetExceeded'))
   })
 })
 
