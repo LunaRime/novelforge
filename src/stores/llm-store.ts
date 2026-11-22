@@ -11,7 +11,7 @@ import { STRUCTURED_JSON_TEMPERATURE } from '../shared/thinking-level'
  * 用户会连点多次；每次点击都会发出一个 llm:delete-model。
  */
 const deletingModelIds = new Set<string>()
-import type { ModelProfile, LLMModelCandidate, LLMResponse, TokenUsage, ProviderAccount, CredentialInfo, ProviderModelQuery } from '../shared/ipc-channels'
+import type { ModelProfile, LLMModelCandidate, LLMResponse, LLMFailureCode, TokenUsage, ProviderAccount, CredentialInfo, ProviderModelQuery } from '../shared/ipc-channels'
 import type { ModelOverrides } from '../shared/provider-accounts'
 import { normalizeModelProfile } from '../shared/llm-constants'
 import { ModelRouter, type CallPurpose, type ModelRouteConfig, type ModelTier, DEFAULT_ROUTE_CONFIG } from '../services/llm/model-router'
@@ -20,7 +20,7 @@ import { ModelRouter, type CallPurpose, type ModelRouteConfig, type ModelTier, D
 interface StreamCallbacks {
   onChunk?: (chunk: string) => void
   onDone?: (fullText: string, usage?: TokenUsage) => void
-  onError?: (error: string) => void
+  onError?: (error: string, code?: LLMFailureCode) => void
 }
 
 /**
@@ -432,8 +432,8 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
 
     const unsubError = ipc.on('llm:stream-error', (data) => {
       if (data.requestId === requestId) {
-        callbacks.onError?.(data.error)
         cleanup()
+        callbacks.onError?.(data.error, data.code)
       }
     })
 

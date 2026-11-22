@@ -3,6 +3,7 @@ import { runAgentLoop, computeMessageBudget, isRecoverableError, type LLMMessage
 import { estimateTokens } from './token-budget'
 import { toolRegistry, buildAgentTool } from './tool-registry'
 import { t } from '../../shared/locale'
+import { LLMRequestBudgetError } from '../../shared/llm-request-budget'
 
 /** 测试专用纯内存工具名（不触碰 IPC） */
 const TEST_TOOL_NAME = 'agent_test_echo'
@@ -395,6 +396,60 @@ function sumTokens(msgs: LLMMessage[]): number {
 }
 
 describe('动态预算与恢复阶梯（D7-1）', () => {
+  it.each([true, false])('预算拒绝后保留写入结果（成功 %s）和后续读取回执，只重试模型', async success => {
+    const execute = vi.fn(async () => ({ success, content: '写入回执 receipt-1' }))
+    const tool = buildAgentTool({
+      name: 'budget_test_write', description: '测试写入回执', source: 'builtin',
+      inputSchema: { type: 'object', properties: {} }, isReadOnly: false, requiresConfirmation: false, execute,
+    })
+    const toolCall = '<tool_call>{"name":"budget_test_write","arguments":{}}</tool_call>'
+    const read = buildAgentTool({
+      name: 'budget_test_read', description: '测试读取回执', source: 'builtin', isReadOnly: true,
+      inputSchema: { type: 'object', properties: {} }, requiresConfirmation: false,
+      execute: vi.fn(async () => ({ success: true, content: '读取回执 receipt-2' })),
+    })
+    const readCall = '<tool_call>{"name":"budget_test_read","arguments":{}}</tool_call>'
+    const requests: LLMMessage[][] = []
+    const generate = vi.fn(async (messages: LLMMessage[]) => {
+      requests.push([...messages])
+      if (requests.length === 1) return toolCall
+      if (requests.length === 2) return readCall
+      if (requests.length === 3) throw new LLMRequestBudgetError('完整请求超出预算')
+      return '写入已确认'
+    })
+    const callbacks = createCallbacks()
+    await runAgentLoop('system', [{ role: 'user', content: '旧问题' }, { role: 'assistant', content: '旧答复' }],
+      '当前写入任务', 'test-model', generate, callbacks, undefined, undefined, {
+        tools: { get: name => [tool, read].find(tool => tool.name === name), listAll: () => [tool, read] },
+      })
+    expect(generate).toHaveBeenCalledTimes(4)
+    expect(requests[2]).toHaveLength(8)
+    expect(requests[3]).toEqual([
+      { role: 'system', content: 'system' },
+      { role: 'user', content: '当前写入任务' },
+      { role: 'assistant', content: toolCall },
+      { role: 'user', content: expect.stringContaining('receipt-1') },
+      { role: 'assistant', content: readCall },
+      { role: 'user', content: expect.stringContaining('receipt-2') },
+    ])
+    expect(execute).toHaveBeenCalledOnce()
+    expect(read.execute).toHaveBeenCalledOnce()
+    expect(callbacks.onDone).toHaveBeenCalledOnce()
+    expect(callbacks.onError).not.toHaveBeenCalled()
+  })
+
+  it('没有可移除的输入时透出本地预算错误，不重试也不截掉任务', async () => {
+    const userMessage = 'source '.repeat(14000)
+    const generate = vi.fn<(messages: LLMMessage[]) => Promise<string>>(async () => {
+      throw new LLMRequestBudgetError('完整请求超出预算')
+    })
+    const callbacks = createCallbacks()
+    await runAgentLoop('system', [], userMessage, 'test-model', generate, callbacks)
+    expect(generate).toHaveBeenCalledOnce()
+    expect(generate.mock.calls[0][0].at(-1)?.content === userMessage).toBe(true)
+    expect(callbacks.onError).toHaveBeenCalledOnce()
+  })
+
   it('computeMessageBudget：窗口 32000 × 80% → 25600', () => {
     expect(computeMessageBudget(32_000)).toBe(25_600)
   })

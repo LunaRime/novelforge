@@ -13,6 +13,7 @@ import type { RuntimeEvent } from '../../core'
  */
 
 import { t } from '../../shared/locale'
+import { LLMRequestBudgetError } from '../../shared/llm-request-budget'
 import { canExecuteConcurrently, requiresToolApproval, waitForToolApproval } from '../../core'
 import type { AgentRuntimePorts } from './runtime-ports'
 import { toolRegistry, type AgentTool, type ToolResult } from './tool-registry'
@@ -206,6 +207,9 @@ export async function runAgentLoop(
     ...historyMessages,
     { role: 'user', content: userMessage },
   ]
+  // 本轮原始任务与有副作用的工具结果必须保留，包含拒绝、失败和成功回执。
+  const protectedIndices = new Set([0, messages.length - 1])
+  const toolResultIndices = new Set<number>()
 
   // 初始化进度追踪
   const progress = new ProgressTracker()
@@ -229,6 +233,7 @@ export async function runAgentLoop(
   let currentBudget = computeMessageBudget(
     options?.modelContextWindow, options?.budgetPercent, options?.maxMessageBudgetTokens,
   )
+  let retryWithRequiredOnly = false
 
   while (steps < MAX_STEPS) {
     // 检查中止信号
@@ -238,7 +243,10 @@ export async function runAgentLoop(
 
     // 调用 LLM（支持流式：onChunk 实时推送文本，引擎收到流式文本后不再重复输出）
     // 发送前按当前预算压缩消息副本（完整 messages 仍保留给后处理使用）
-    let budgetedMessages = compressMessagesToBudget(messages, currentBudget)
+    const required = requiredRequestMessages(messages, protectedIndices)
+    const budgetedMessages = retryWithRequiredOnly
+      ? messages.filter((_, index) => required.has(index))
+      : compressMessagesToBudget(messages, currentBudget, required, toolResultIndices)
     let llmResponse: string
     let streamed = false
     // DSML 流式守卫（2026-10-17）：DeepSeek V4.1 会把原生工具调用标记（<｜｜DSML｜｜ ...>）
@@ -260,6 +268,7 @@ export async function runAgentLoop(
       // 调用成功：恢复计数清零、预算复原（下次调用生效）
       consecutiveRecoveryFailures = 0
       recoveryStage = 'none'
+      retryWithRequiredOnly = false
       currentBudget = computeMessageBudget(
         options?.modelContextWindow, options?.budgetPercent, options?.maxMessageBudgetTokens,
       )
@@ -273,6 +282,15 @@ export async function runAgentLoop(
       // 误报并吞掉真实错误——重试无意义时错误透传（final review 回归：工具循环后段超限错误最高发）
       if (steps >= MAX_STEPS) {
         callbacks.onError(t('agent.llmCallFailed').replace('{error}', errText))
+        return
+      }
+      if (error instanceof LLMRequestBudgetError) {
+        // 本地校验确认请求未发出时，只用较小的发送副本再试一次。
+        if (!retryWithRequiredOnly && budgetedMessages.length > required.size) {
+          retryWithRequiredOnly = true
+          continue
+        }
+        callbacks.onError(t('agent.llmCallFailed').replace('{error}', () => error.message))
         return
       }
       // 连续失败计数先增后判：第 MAX(3) 次连续失败即熔断（本阶梯仅 2 个可恢复动作：
@@ -289,7 +307,6 @@ export async function runAgentLoop(
         }
         // 降档压缩重试（决策冻结：压缩只从尾部加深截断，前缀稳定）
         currentBudget = Math.max(MIN_RECOVERY_BUDGET_TOKENS, Math.floor(currentBudget / 2))
-        budgetedMessages = compressMessagesToBudget(messages, currentBudget)
         continue
       }
       callbacks.onError(t('agent.llmCallFailed').replace('{error}', errText))
@@ -521,6 +538,12 @@ export async function runAgentLoop(
       : observationParts
     const observation = `${t('engine.observationHeader')}\n\n${observationPartsWithDiagnosis.join('\n\n')}\n\n${t('engine.observationFooter')}`
     messages.push({ role: 'user', content: observation })
+    const resultIndex = messages.length - 1
+    toolResultIndices.add(resultIndex)
+    if (jobs.some(job => job.tool && !job.tool.isReadOnly)) {
+      protectedIndices.add(resultIndex - 1)
+      protectedIndices.add(resultIndex)
+    }
   }
 
   // 达到单次轮次的步骤上限
@@ -955,74 +978,41 @@ export function isRecoverableError(message: string): boolean {
   return RECOVERABLE_ERROR_PATTERNS.some(p => p.test(message))
 }
 
-/**
- * 将消息列表压缩到 token 预算内（ReAct 多轮 observation 的上下文整体防线）。
- *
- * 压缩策略（保证 role 交替与最近上下文）：
- * 1. system 提示恒保留
- * 2. 从尾部向前保留最近的 (user, assistant) 轮次对，直到预算耗尽
- * 3. 末尾独立的 user（当前问题 / observation）单独保留
- *
- * 注意：仅作用于发送给 LLM 的副本，不修改引擎的完整消息记录。
- */
-function compressMessagesToBudget(messages: LLMMessage[], budget: number): LLMMessage[] {
-  const total = messages.reduce((sum, m) => sum + estimateTokens(m.content), 0)
+/** 保留原始任务、操作回执，以及最近一轮的 assistant 与结果消息。 */
+function requiredRequestMessages(messages: LLMMessage[], protectedIndices: ReadonlySet<number>): Set<number> {
+  const required = new Set(protectedIndices)
+  const last = messages.length - 1
+  if (!required.has(last) && messages[last].role === 'user') {
+    required.add(last)
+    if (messages[last - 1]?.role === 'assistant') required.add(last - 1)
+  }
+  return required
+}
+
+/** 从尾部选择可装入的历史。必需输入交给发送前预算完整校验。 */
+function compressMessagesToBudget(
+  messages: LLMMessage[], budget: number, required: ReadonlySet<number>, toolResultIndices: ReadonlySet<number>,
+): LLMMessage[] {
+  const tokenCounts = messages.map(message => estimateTokens(message.content))
+  const total = tokenCounts.reduce((sum, tokens) => sum + tokens, 0)
   if (total <= budget) return messages
 
-  const out: LLMMessage[] = []
-  let used = 0
-
-  // 1. system 提示恒保留（即使超预算也不能丢）
-  if (messages[0]?.role === 'system') {
-    out.push(messages[0])
-    used += estimateTokens(messages[0].content)
-  }
-
-  const tail: LLMMessage[] = []
-  const kept = new Set<number>()
-
-  // 2a. 最后一条 user 消息无条件保留（当前问题/observation——丢弃会致 LLM
-  //     无题可答、凭空编造；超预算时截断它本身而非跳过，H 级降幻觉）
-  const last = messages.length - 1
-  if (last >= 1 && messages[last].role === 'user') {
-    let content = messages[last].content
-    let tokens = estimateTokens(content)
-    if (used + tokens > budget && budget - used > 64) {
-      const maxChars = Math.max(64, Math.floor((budget - used) * 4))
-      content = content.slice(0, maxChars) + '\n[内容已截断]'
-      tokens = estimateTokens(content)
-    }
-    tail.unshift({ ...messages[last], content })
-    used += tokens
-    kept.add(last)
-  }
-
-  // 2b. 从尾部向前保留最近的轮次（user, assistant 对 / 独立 user）
-  //     kept 防重复：工具轮 [assistant(tool_call), user(observation)] 中
-  //     observation 已在 2a 保留——配对分支此前会再次 unshift 同一条（重复注入）
+  const kept = new Set(required)
+  let used = [...required].reduce((sum, index) => sum + tokenCounts[index], 0)
   for (let i = messages.length - 1; i >= 1; i--) {
     if (kept.has(i)) continue
     const m = messages[i]
-    if (m.role === 'assistant' && messages[i - 1]?.role === 'user' && !kept.has(i - 1)) {
-      const pairTokens = estimateTokens(messages[i - 1].content) + estimateTokens(m.content)
-      if (used + pairTokens > budget) break
-      tail.unshift(messages[i - 1], m)
-      used += pairTokens
-      kept.add(i - 1)
-      kept.add(i)
-      i--
-    } else if (m.role === 'user') {
-      // 末尾独立的 user（observation / 当前问题）：单独保留后继续向前配对
-      const msgTokens = estimateTokens(m.content)
-      if (used + msgTokens > budget) break
-      tail.unshift(m)
-      used += msgTokens
-      kept.add(i)
-    }
+    // 本轮工具结果与它前面的调用成对，归档对话仍按 user/assistant 选择。
+    const pairsWithPrevious = !kept.has(i - 1) && (toolResultIndices.has(i)
+      || (m.role === 'assistant' && messages[i - 1]?.role === 'user' && !toolResultIndices.has(i - 1)))
+    if (m.role !== 'user' && !pairsWithPrevious) continue
+    const tokens = tokenCounts[i] + (pairsWithPrevious ? tokenCounts[i - 1] : 0)
+    if (used + tokens > budget) break
+    used += tokens
+    kept.add(i)
+    if (pairsWithPrevious) kept.add(--i)
   }
-  out.push(...tail)
-
-  return out
+  return messages.filter((_, index) => kept.has(index))
 }
 
 /**

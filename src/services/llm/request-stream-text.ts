@@ -1,5 +1,6 @@
 import type { LLMRequest } from '../../shared/ipc-channels'
 import { t } from '../../shared/locale'
+import { llmRequestError } from '../../shared/llm-request-budget'
 import { ipc } from '../ipc-client'
 
 /** 请求完整流式响应，取消时立即清理监听并通知主进程。 */
@@ -19,7 +20,7 @@ export function requestStreamText(request: LLMRequest, signal: AbortSignal): Pro
       resolve(event.fullText)
     })
     const failed = ipc.on('llm:stream-error', event => {
-      if (event.requestId === requestId) fail(new Error(event.error))
+      if (event.requestId === requestId) fail(llmRequestError(event.error, event.code))
     })
     function cleanup() {
       signal.removeEventListener('abort', onAbort)

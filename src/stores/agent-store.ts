@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { t } from '../shared/locale'
+import { llmRequestError } from '../shared/llm-request-budget'
 import { useLLMStore } from './llm-store'
 import { useThinkingStore } from './thinking-store'
 import { thinkingLevelSpec } from '../shared/thinking-level'
@@ -214,7 +215,7 @@ const generateForSubAgent: LLMGenerateFn = async (messages, modelId, onChunk, on
         {
           onChunk: (chunk) => onChunk?.(chunk),
           onDone: (fullText, u) => { usage = u; resolve(fullText) },
-          onError: (error) => reject(new Error(error)),
+          onError: (error, code) => reject(llmRequestError(error, code)),
         },
         modelId,
         { priority: 11 }, // 子 agent 略低于父（12），高于批量任务
@@ -1102,7 +1103,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
                   usage = u
                   resolve(fullText)
                 },
-                onError: (error) => reject(new Error(error)),
+                onError: (error, code) => reject(llmRequestError(error, code)),
               },
               mid,
               { priority: 12 }, // Agent 任务优先于批量任务
@@ -1125,7 +1126,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
               usage = fallback.usage
               onChunk?.(fallback.content)
             } else {
-              throw new Error(fallback.error || t('engine.emptyResponse'))
+              throw llmRequestError(fallback.error || t('engine.emptyResponse'), fallback.code)
             }
           }
 
