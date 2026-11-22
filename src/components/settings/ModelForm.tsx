@@ -53,9 +53,14 @@ const CONTEXT_WINDOW_QUICK_TIERS: Array<{ label: string; value: number }> = [
 export function tokenSpec(
   presetModel: ModelPreset | null | undefined,
   fallbackMaxTokens: number,
-): Pick<ModelProfile, 'maxTokens' | 'contextWindow'> {
+): Pick<ModelProfile, 'maxTokens' | 'contextWindow' | 'contextWindowSource'> {
   const maxTokens = presetModel?.maxTokens ?? fallbackMaxTokens
-  return { maxTokens, contextWindow: presetModel?.contextWindow ?? DEFAULT_CONTEXT_WINDOW_TOKENS }
+  const contextWindow = presetModel?.contextWindow
+  return {
+    maxTokens,
+    contextWindow: contextWindow ?? DEFAULT_CONTEXT_WINDOW_TOKENS,
+    contextWindowSource: contextWindow === undefined ? 'fallback' : undefined,
+  }
 }
 
 /**
@@ -158,6 +163,10 @@ export function ModelForm({
   /** 更新单个字段 */
   const up = <K extends keyof ModelProfile>(key: K, val: ModelProfile[K]) =>
     onChange({ ...model, [key]: val })
+
+  // 显式编辑或选择挡位后，预算可以使用这次填写的窗口。
+  const updateContextWindow = (contextWindow: number, contextWindowSource?: ModelProfile['contextWindowSource']) =>
+    onChange({ ...model, contextWindow, contextWindowSource })
 
   /**
    * 切换服务商：从持久化预设中自动填充 baseUrl / protocol
@@ -446,13 +455,13 @@ export function ModelForm({
               <Input
                 type="number" min={1} step={1024}
                 value={model.contextWindow}
-                onChange={(e) => up('contextWindow', (e.target.value === '' ? '' : parseInt(e.target.value)) as number)}
+                onChange={(e) => updateContextWindow((e.target.value === '' ? '' : parseInt(e.target.value)) as number)}
                 onBlur={() => {
                   // 只兜下界：本字段仅本地消费（占用条分母 / 压缩预算），**不发往 API**，
                   // 故不像 maxTokens 那样需要上限（那个上限是为了防 API 400）。
                   // 留空/非法回填百万时代默认窗口（1M）——此分支只服务生成模型。
                   const v = Number(model.contextWindow);
-                  if (isNaN(v) || v < 1) up('contextWindow', DEFAULT_CONTEXT_WINDOW_TOKENS)
+                  if (isNaN(v) || v < 1) updateContextWindow(DEFAULT_CONTEXT_WINDOW_TOKENS, 'fallback')
                 }}
               />
               {/* 快捷挡位：点一下填入常见真实窗口（原生 button，Tab 可达） */}
@@ -461,7 +470,7 @@ export function ModelForm({
                   <button
                     key={tier.value}
                     type="button"
-                    onClick={() => up('contextWindow', tier.value)}
+                    onClick={() => updateContextWindow(tier.value)}
                     className="text-2xs px-1.5 py-0.5 rounded border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:bg-[var(--color-hover)] hover:text-[var(--color-text)] transition-colors cursor-pointer"
                   >
                     {tier.label}

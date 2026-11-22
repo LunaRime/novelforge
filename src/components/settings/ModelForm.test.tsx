@@ -167,10 +167,10 @@ describe('ModelForm 上下文窗口默认值与快捷挡位', () => {
 
 describe('tokenSpec（预设规格 → 表单初值）', () => {
   it('预设没写窗口 → 1M 兜底；maxTokens 仍取 fallback 参数', () => {
-    expect(tokenSpec(null, 4_096)).toEqual({ maxTokens: 4_096, contextWindow: 1_000_000 })
-    expect(tokenSpec(undefined, 8_192)).toEqual({ maxTokens: 8_192, contextWindow: 1_000_000 })
+    expect(tokenSpec(null, 4_096)).toEqual({ maxTokens: 4_096, contextWindow: 1_000_000, contextWindowSource: 'fallback' })
+    expect(tokenSpec(undefined, 8_192)).toEqual({ maxTokens: 8_192, contextWindow: 1_000_000, contextWindowSource: 'fallback' })
     expect(tokenSpec({ name: 'm', maxTokens: 64_000 }, 4_096))
-      .toEqual({ maxTokens: 64_000, contextWindow: 1_000_000 })
+      .toEqual({ maxTokens: 64_000, contextWindow: 1_000_000, contextWindowSource: 'fallback' })
   })
 
   it('预设显式写了窗口 → 显式值优先（不覆盖真实窗口）', () => {

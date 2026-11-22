@@ -2,6 +2,7 @@
  * 服务商预设配置 — 共享类型定义
  * 渲染进程与主进程共同使用，持久化在 ~/.novelforge/provider-presets.json
  */
+import type { ModelProfile } from './ipc-channels'
 import type { LLMProtocol } from './llm-protocols'
 import { PI_AI_MODEL_SPECS, PI_AI_PROVIDER_PRESETS } from './model-specs.generated'
 
@@ -15,8 +16,8 @@ export interface ModelPreset {
    * 生成模型取 `DEFAULT_CONTEXT_WINDOW_TOKENS`（1M，2026-10-17 百万时代），
    * 向量模型取 `maxTokens`（旧行为，不给向量模型编造窗口）。
    *
-   * 只在该模型**真实窗口 ≠ 默认值**时才显式写这里（差异即例外）——
-   * 逐条照抄默认值会多出 30+ 个必然会漂移的重复数字。
+   * 已知窗口可以显式记录，即使恰好等于默认值。缺少规格时由生成目录补齐，
+   * 目录也缺失时保留回退来源，供实发预算识别。
    *
    * ⚠️ 本文件会持久化到 `~/.novelforge/provider-presets.json`，新增字段**一律可选**，
    * 否则旧文件读进来会缺字段。
@@ -64,19 +65,20 @@ export const DEFAULT_CONTEXT_WINDOW_TOKENS = 1_000_000
 export function presetModelDefaults(
   provider: string,
   modelName: string,
-): { maxTokens: number; contextWindow: number; purposes: Array<'generation' | 'embedding'> } {
+): Pick<ModelProfile, 'maxTokens' | 'contextWindow' | 'contextWindowSource'> & { purposes: Array<'generation' | 'embedding'> } {
   const preset = BUILTIN_PRESETS.find((p) => p.provider === provider)
   const isEmbedding = preset?.embeddingModels.includes(modelName) || looksLikeEmbeddingModel(modelName)
   const model = preset?.models.find((m) => m.name === modelName)
   // 规格来源三级（2026-09-28 目录移植）：NF 手写字面量优先 → pi-ai 生成表补缺 → 常量兜底
   const spec = PI_AI_MODEL_SPECS[provider]?.[modelName]
   const maxTokens = model?.maxTokens ?? spec?.maxTokens ?? 131072
-  const contextWindow = model?.contextWindow ?? spec?.contextWindow
-    ?? (isEmbedding ? maxTokens : DEFAULT_CONTEXT_WINDOW_TOKENS)
+  const knownContextWindow = model?.contextWindow ?? spec?.contextWindow
 
   return {
     maxTokens,
-    contextWindow,
+    contextWindow: knownContextWindow ?? (isEmbedding ? maxTokens : DEFAULT_CONTEXT_WINDOW_TOKENS),
+    // 目录默认值用于显示；预算在没有已知窗口时单独使用保守回退。
+    ...(knownContextWindow === undefined ? { contextWindowSource: 'fallback' } : {}),
     purposes: [isEmbedding ? 'embedding' : 'generation'],
   }
 }

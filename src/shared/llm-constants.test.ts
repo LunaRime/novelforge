@@ -64,7 +64,10 @@ describe('clampMaxTokens', () => {
  */
 describe('normalizeModelProfile', () => {
   it('旧配置缺 contextWindow → 回落 maxTokens', () => {
-    expect(normalizeModelProfile(mk({ maxTokens: 65536 })).contextWindow).toBe(65536)
+    expect(normalizeModelProfile(mk({ maxTokens: 65536 }))).toMatchObject({
+      contextWindow: 65536,
+      contextWindowSource: 'fallback',
+    })
   })
 
   it('已带 contextWindow → 原值保留，不被 maxTokens 覆盖', () => {

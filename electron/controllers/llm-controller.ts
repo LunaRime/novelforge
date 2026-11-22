@@ -187,9 +187,8 @@ function getModelConfig(modelId: string): ResolvedModelProfile | null {
 }
 
 /**
- * 解析并钳制 maxTokens 请求参数（运行时钳制，所有请求通道唯一收口）。
- * 设置页 ModelForm 已钳制保存路径 [1, 131072]，但旧配置/直改 models.json
- * 仍可超限 → 请求 max_tokens 超模型上限 → API 400（"This endpoint's max tokens..."）。
+ * 对普通生成 IPC 应用全局输出参数范围，请求没提供有效值时回退模型配置。
+ * 摘要预算在构造请求时再结合实际模型的独立输出上限收紧额度。
  */
 function resolveMaxTokens(requested: number | undefined, model: ModelProfile): number {
   const raw = requested ?? model.maxTokens
@@ -519,7 +518,7 @@ export function registerLLMController() {
           return {
             ...base,
             ...(spec.maxTokens !== undefined ? { maxTokens: spec.maxTokens } : {}),
-            ...(spec.contextWindow !== undefined ? { contextWindow: spec.contextWindow } : {}),
+            ...(spec.contextWindow !== undefined ? { contextWindow: spec.contextWindow, contextWindowSource: undefined } : {}),
           }
         }, modelOverrides),
       )
@@ -603,10 +602,11 @@ export function registerLLMController() {
           return {
             success: true,
             models: builtin.map((name) => {
-              const { contextWindow, maxTokens } = presetModelDefaults(credentials.provider, name)
+              const { contextWindow, contextWindowSource, maxTokens } = presetModelDefaults(credentials.provider, name)
               // `name` = 显示名（此处与 id 同串，界面上等宽 id + title 都用它）；
               // `inputTypes` 刻意不编造：采纳时按继承链回落既有条目 → 规格 → ['text']
-              return { id: name, name, contextWindow, maxTokens }
+              // 缺已知窗口时只回传模型规格中的输出字段，采纳后由派生条目保留窗口回退来源。
+              return { id: name, name, maxTokens, ...(contextWindowSource === undefined ? { contextWindow } : {}) }
             }),
           }
         }

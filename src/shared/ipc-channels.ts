@@ -799,6 +799,10 @@ export interface ModelProfile {
    * 旧配置缺本字段时由 `normalizeModelProfile`（llm-constants）补齐。
    */
   contextWindow: number
+  /** 与总窗口、输出限制独立的端点输入上限。 */
+  maxInputTokens?: number
+  /** 旧配置缺窗口或来自默认值时保留来源，供预算按未知窗口处理。 */
+  contextWindowSource?: 'fallback'
   purposes: Array<'generation' | 'refinement' | 'summary' | 'embedding'>
 }
 
