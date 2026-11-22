@@ -79,6 +79,8 @@ export const agentTexts = {
   'ccr.batchInvalidated': { 'zh-CN': '已失效（历史已变动）', 'en-US': 'invalidated (history changed)', 'ru-RU': 'недействительно (история изменилась)' },
   'ccr.removeCompaction': { 'zh-CN': '移除该压缩', 'en-US': 'Remove this compaction', 'ru-RU': 'Убрать это сжатие' },
   'ccr.originalUnavailable': { 'zh-CN': '原文不可用（分卷已丢失）', 'en-US': 'Original text unavailable (shard lost)', 'ru-RU': 'Исходный текст недоступен (фрагмент утерян)' },
+  'ccr.originalReadFailed': { 'zh-CN': '无法读取会话原文分卷', 'en-US': 'Could not read the conversation originals', 'ru-RU': 'Не удалось прочитать оригиналы сообщений' },
+  'ccr.originalWriteFailed': { 'zh-CN': '无法写入会话原文分卷', 'en-US': 'Could not write the conversation originals', 'ru-RU': 'Не удалось записать оригиналы сообщений' },
   // P1-3：摘要重生成（移除压缩 / rewind 后摘要失效的修复路径）
   'ccr.regenerateSummary': { 'zh-CN': '重生成摘要', 'en-US': 'Regenerate summary', 'ru-RU': 'Сгенерировать сводку заново' },
   'ccr.regenerating': { 'zh-CN': '重生成中…', 'en-US': 'Regenerating…', 'ru-RU': 'Повторная генерация…' },
