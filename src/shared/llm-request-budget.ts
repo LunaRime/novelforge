@@ -1,5 +1,10 @@
-import { createModelCapabilitySnapshot } from '../core'
-import type { LLMFailureCode, ModelProfile } from './ipc-channels'
+import { createModelCapabilitySnapshot, planRequestBudget } from '../core'
+import type { LLMFailureCode, LLMRequest, ModelProfile } from './ipc-channels'
+import { clampMaxTokens } from './llm-constants'
+import { providerTextInput } from './llm-text-input'
+import { t } from './locale'
+
+const encoder = new TextEncoder()
 
 export class LLMRequestBudgetError extends Error {
   readonly code: LLMFailureCode = 'context_budget_exceeded'
@@ -21,4 +26,25 @@ export function snapshotModelRequestLimits(model?: ModelProfile) {
     maxInputTokens: model?.maxInputTokens,
     maxOutputTokens: model?.maxTokens,
   })
+}
+
+/** 按厂商输入封套的 UTF-8 字节估算，默认输出可收紧，显式预留保持固定。 */
+export function planTextRequestOutput(
+  model: ModelProfile, inputBytes: number, outputTokens: number, allowOutputReduction: boolean,
+): number | undefined {
+  const plan = planRequestBudget(snapshotModelRequestLimits(model), {
+    counting: 'estimated', requiredInputTokens: inputBytes, outputTokens,
+    outputMode: allowOutputReduction ? 'fit-window' : 'fixed',
+  })
+  if (plan.fits && (allowOutputReduction || plan.outputTokens === outputTokens)) return plan.outputTokens
+}
+
+/** 渲染端用本地模型配置预检。没有配置快照时交给主进程解析模型并终检。 */
+export function preflightTextRequest(
+  model: ModelProfile | undefined, messages: LLMRequest['messages'], maxTokens?: number,
+): LLMRequestBudgetError | undefined {
+  if (!model) return
+  const inputBytes = encoder.encode(JSON.stringify(providerTextInput(model.protocol, messages))).byteLength
+  const output = planTextRequestOutput(model, inputBytes, clampMaxTokens(maxTokens, model.maxTokens), maxTokens === undefined)
+  if (output === undefined) return new LLMRequestBudgetError(t('error.llmContextBudgetExceeded'))
 }

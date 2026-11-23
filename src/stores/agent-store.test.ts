@@ -661,6 +661,29 @@ describe('自动压缩的首轮请求预算', () => {
     expect(archiveFiles.get(id)).toBe(frozen)
   })
 
+  it('试点在已保存轮次之后安排空闲计算，空闲候选不请求摘要也不写账本', async () => {
+    seed(history)
+    await useAgentStore.getState().sendMessage(user)
+    const system = vi.mocked(runAgentLoop).mock.lastCall![0]
+    const id = seed(history, Math.ceil(measure(system, history) / 0.78))
+    const store = useAgentStore.getState()
+    await store.persistCurrent(id)
+    await store.sendMessage('/ledger --enable')
+    const schedule = vi.fn<(callback: IdleRequestCallback) => number>(() => 1)
+    vi.stubGlobal('requestIdleCallback', schedule)
+    try {
+      vi.mocked(runAgentLoop).mockImplementationOnce(async (...[, , , , , callbacks]) => callbacks.onDone('空闲快照', [], []))
+      await store.sendMessage(user)
+      await vi.waitFor(() => expect(schedule).toHaveBeenCalledOnce())
+      const confirmed = ledgerFiles.get(id)
+      schedule.mock.calls[0][0]({ didTimeout: false, timeRemaining: () => 50 })
+      expect(ledgerFiles.get(id)).toBe(confirmed)
+      expect(generate).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('试点取消后忽略晚到的回复，并保存终止状态', async () => {
     const id = seed([])
     const store = useAgentStore.getState()

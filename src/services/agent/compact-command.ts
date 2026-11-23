@@ -56,10 +56,8 @@ export function parseCompactArgs(input: string): CompactRequest | null {
   return { mode, ...(focus !== undefined ? { focus } : {}), ...(target !== undefined ? { target } : {}) }
 }
 
-/** 只选连续闭合的旧回合。未完成回合是边界，最近两个闭合回合保留原文。 */
-export function selectClosedCompactionBatch(
-  messages: AgentMessage[], canTake?: (turn: AgentMessage[]) => boolean,
-) {
+/** 只找连续闭合的旧回合；未完成回合是边界，最近两个闭合回合保留原文。 */
+export function planClosedCompactionRange(messages: AgentMessage[]) {
   const turns: Array<{ start: number; end: number; complete: boolean }> = []
   let start = -1
   let replied = false
@@ -81,12 +79,23 @@ export function selectClosedCompactionBatch(
 
   let available = turns.reduce((count, turn) => count + Number(turn.complete), -2)
   const first = turns[0]?.start ?? 0
-  let end = first
+  const ends: number[] = []
   for (const turn of turns) {
     if (available <= 0 || !turn.complete) break
-    if (canTake && !canTake(messages.slice(turn.start, turn.end))) break
-    end = turn.end
+    ends.push(turn.end)
     available--
+  }
+  return { first, ends }
+}
+
+/** 预算以当前请求为准；空闲阶段的计划仅提供已确认的回合边界。 */
+export function selectClosedCompactionBatch(messages: AgentMessage[], canTake?: (turn: AgentMessage[]) => boolean,
+  planned = planClosedCompactionRange(messages)) {
+  const { first, ends } = planned
+  let end = first
+  for (const next of ends) {
+    if (canTake && !canTake(messages.slice(end, next))) break
+    end = next
   }
   return { batch: messages.slice(first, end), rest: [...messages.slice(0, first), ...messages.slice(end)], startIndex: first }
 }

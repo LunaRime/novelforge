@@ -1,11 +1,16 @@
 import type { LLMRequest } from '../../shared/ipc-channels'
 import { t } from '../../shared/locale'
-import { llmRequestError } from '../../shared/llm-request-budget'
+import { llmRequestError, preflightTextRequest } from '../../shared/llm-request-budget'
+import { useLLMStore } from '../../stores/llm-store'
 import { ipc } from '../ipc-client'
 
 /** 请求完整流式响应，取消时立即清理监听并通知主进程。 */
 export function requestStreamText(request: LLMRequest, signal: AbortSignal): Promise<string> {
   signal.throwIfAborted()
+  // 文件编辑器的续写等调用直接走 IPC，需在注册流监听前校验同一份请求。
+  const model = useLLMStore.getState().models.find(item => item.id === request.modelId)
+  const budgetError = preflightTextRequest(model, request.messages, request.maxTokens)
+  if (budgetError) return Promise.reject(budgetError)
   return new Promise((resolve, reject) => {
     const requestId = crypto.randomUUID()
     let started = false

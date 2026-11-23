@@ -14,6 +14,7 @@ const deletingModelIds = new Set<string>()
 import type { ModelProfile, LLMModelCandidate, LLMResponse, LLMFailureCode, TokenUsage, ProviderAccount, CredentialInfo, ProviderModelQuery } from '../shared/ipc-channels'
 import type { ModelOverrides } from '../shared/provider-accounts'
 import { normalizeModelProfile } from '../shared/llm-constants'
+import { preflightTextRequest } from '../shared/llm-request-budget'
 import { ModelRouter, type CallPurpose, type ModelRouteConfig, type ModelTier, DEFAULT_ROUTE_CONFIG } from '../services/llm/model-router'
 
 /** 流式生成的回调 */
@@ -394,8 +395,11 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
   },
 
   generate: async (messages, modelId, options) => {
-    const mid = modelId ?? get().defaultModelId
+    const { defaultModelId, models } = get()
+    const mid = modelId ?? defaultModelId
     if (!mid) return { success: false, content: '', error: t('error.noDefaultModel') }
+    const budgetError = preflightTextRequest(models.find(model => model.id === mid), messages, options?.maxTokens)
+    if (budgetError) return { success: false, content: '', error: budgetError.message, code: budgetError.code }
     return ipc.invoke('llm:generate', {
       modelId: mid,
       messages,
@@ -408,9 +412,17 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
   },
 
   generateStream: async (messages, callbacks, modelId, options) => {
-    const mid = modelId ?? get().defaultModelId
+    const { defaultModelId, models } = get()
+    const mid = modelId ?? defaultModelId
     if (!mid) {
       callbacks.onError?.(t('error.noDefaultModel'))
+      return ''
+    }
+
+    // 子 Agent 和工作流在同一次模型选择中完成预检。即使预检通过，主进程仍按实发封套终检。
+    const budgetError = preflightTextRequest(models.find(model => model.id === mid), messages)
+    if (budgetError) {
+      callbacks.onError?.(budgetError.message, budgetError.code)
       return ''
     }
 

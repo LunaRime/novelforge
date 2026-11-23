@@ -20,6 +20,7 @@ import { captureAgentProject, getAgentRuntimePorts, type AgentRuntimePorts } fro
 import { evaluateApproval, loadApprovalRules, appendApprovalRule, ruleFromApproval, type ApprovalDecision } from '../services/agent/approval'
 import type { ChatBranchSnapshot, RuntimeEvent } from '../core'
 import type { ConversationPilotFork, ConversationPilotRead, ConversationPilotWrite } from '../shared/conversation-pilot'
+import type { ModelProfile } from '../shared/ipc-channels'
 import { estimateTokens, truncateToTokenBudget, initTokenEngine } from '../services/agent/token-budget'
 import { retrieveContextForQuery, DEFAULT_RAG_CONFIG, getRAGSummary } from '../services/agent/rag-context-provider'
 import { calculateCost } from '../services/llm/prompt-cache'
@@ -48,7 +49,7 @@ import { formatSubAgentResult, formatSubAgentTranscript, runSubAgent } from '../
 import { buildSubAgentPrompt } from '../services/agent/subagent/prompt'
 import { stripDsmlMarkup } from '../services/agent/dsml-tool-calls'
 import type { LLMGenerateFn } from '../services/agent/agent-engine'
-import { isCompactCommand, selectClosedCompactionBatch } from '../services/agent/compact-command'
+import { isCompactCommand, planClosedCompactionRange, selectClosedCompactionBatch } from '../services/agent/compact-command'
 import { createChatInputMeter, getChatInputLimits, needsAutomaticCompaction, planAutomaticCompaction } from '../services/agent/auto-compaction-budget'
 import { isAgentResultReference } from '../shared/agent-result-reference'
 import { createCompactionAnchor, prepareManualRestore, type ManualCompactionView } from '../services/agent/manual-compaction'
@@ -402,6 +403,8 @@ let activeStreamRequestId: string | null = null
 
 /** 生成序号 — 取消后立即发新消息时，旧请求的 onDone/onError 晚到不覆盖新状态 */
 let generationSeq = 0
+let idleCompaction: { sequence: number; model: ModelProfile; source: AgentConversation;
+  projectIsCurrent: () => boolean; range: ReturnType<typeof planClosedCompactionRange> } | undefined
 
 /**
  * 前缀基线重置（P0-1 修复）：基线是**模块级跨轮状态**（`prefix-baseline` 模块），
@@ -1174,6 +1177,8 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
 
     // 记录本轮来源，取消后的迟到回执不得重新打开或覆盖会话。
     const mySeq = ++generationSeq
+    const idle = idleCompaction
+    idleCompaction = undefined
     const runtime = getAgentRuntimePorts()
     const projectSource = captureAgentProject(runtime)
     try {
@@ -1195,6 +1200,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
           ...m, content: '', streaming: false, error: { message: t('agent.noModel'), code: 'NO_MODEL' },
         }))
         set({ generating: false })
+        if (get().ledgerSessions.has(convId)) void get().persistCurrent(convId)
         return
       }
 
@@ -1551,6 +1557,10 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
         let retainedTokens = totalHistoryTokens
         const legacyBatch = requestPlan || get().ledgerSessions.has(convId)
           ? undefined : selectCompressionBatch(currentConv.messages, HISTORY_MAX_TOKENS)
+        // 下一轮只追加了当前用户和流式占位时，已闭合的前缀仍可复用；预算按本轮重新计算。
+        const idleRange = idle && idle.sequence === mySeq - 1 && idle.source === conv && idle.model === chatModel
+          && idle.projectIsCurrent() && currentConv.messages.length === conv.messages.length + 2
+          && conv.messages.every((message, index) => message === currentConv.messages[index]) ? idle.range : undefined
         const { batch, rest } = legacyBatch
           // 目录未就绪时沿用旧选取范围，本轮用户原文仍留在摘要批次之外。
           ? {
@@ -1563,7 +1573,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
             retainedInput -= historyInput(turn)
             retainedTokens -= turn.filter(isHistoryMessage).reduce((sum, message) => sum + messageTokens(message), 0)
             return true
-          })
+          }, idleRange)
         await attemptAutomaticCompaction(currentConv, batch, rest, totalHistoryTokens)
       }
 
@@ -1998,8 +2008,24 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
                 c.id === convId ? { ...c, updatedAt: Date.now() } : c
               ),
             }))
-            // 流式完成最终状态落盘（含完整助手回复/tool 产物）：刷新后可完整恢复
-            get().persistCurrent(convId)
+            // 最终状态确认保存后，在空闲阶段只准备闭合范围；当前轮不追加摘要请求。
+            const persisted = get().persistCurrent(convId)
+            if (chatModel && get().ledgerSessions.has(convId) && typeof requestIdleCallback === 'function') {
+              const source = get().getActiveConversation()
+              const isCurrent = () => source?.id === convId && get().getActiveConversation() === source
+                && !get().generating && mySeq === generationSeq && projectSource.isCurrent()
+                && resolveChatModelId(source) === modelId && useLLMStore.getState().models.find(model => model.id === modelId) === chatModel
+              void persisted.then(saved => {
+                if (!saved || !source || !isCurrent()) return
+                requestIdleCallback(() => {
+                  if (!isCurrent()) return
+                  const phase = planFirstRequest(historyInput(source.messages))?.stage
+                  if (phase !== 'prepare' && phase !== 'compact') return
+                  const range = planClosedCompactionRange(source.messages)
+                  if (range.ends.length) idleCompaction = { sequence: mySeq, model: chatModel, source, projectIsCurrent: projectSource.isCurrent, range }
+                })
+              })
+            }
           },
           onError: (error) => {
             if (mySeq !== generationSeq) return

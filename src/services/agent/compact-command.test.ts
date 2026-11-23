@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentMessage } from '../../shared/agent-conversation'
-import { parseCompactArgs, selectClosedCompactionBatch } from './compact-command'
+import { parseCompactArgs, planClosedCompactionRange, selectClosedCompactionBatch } from './compact-command'
 
 const message = (id: string, role: AgentMessage['role'], flags: Partial<AgentMessage> = {}): AgentMessage =>
   ({ id, role, content: id, createdAt: 0, ...flags })
@@ -51,5 +51,14 @@ describe('/compact 的闭合历史', () => {
       batch: turn(1),
       rest: [...turn(2), ...turn(3), ...turn(4)],
     })
+  })
+
+  it('空闲候选记录闭合范围，新请求仍按最新预算选取，并保留刚加入的回合', () => {
+    const history = [...turn(1), ...turn(2), ...turn(3), ...turn(4)]
+    const range = planClosedCompactionRange(history)
+    const next = [...history, message('u5', 'user'), message('a5', 'assistant', { streaming: true })]
+    const canTake = (messages: AgentMessage[]) => messages[0].id === 'u1'
+    expect(selectClosedCompactionBatch(next, canTake, range)).toEqual(selectClosedCompactionBatch(next, canTake))
+    expect(selectClosedCompactionBatch(next, canTake, range).rest).toEqual(next.slice(2))
   })
 })

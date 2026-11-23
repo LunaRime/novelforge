@@ -12,6 +12,7 @@ vi.mock('../services/render-logger', () => ({ renderLog: vi.fn() }))
 
 import { useLLMStore } from './llm-store'
 import { useThinkingStore } from './thinking-store'
+import { requestStreamText } from '../services/llm/request-stream-text'
 
 beforeEach(() => {
   invokeMock.mockReset()
@@ -55,6 +56,20 @@ describe('llm-store 全局温度注入', () => {
     listener?.({ requestId, error: '预算超限', code: 'context_budget_exceeded' })
     expect(onError).toHaveBeenCalledExactlyOnceWith('预算超限', 'context_budget_exceeded')
     expect(useLLMStore.getState().activeRequests.has(requestId)).toBe(false)
+  })
+
+  it('工作流与子 Agent 使用的生成入口在注册流监听前返回预算拒绝', async () => {
+    const [model] = useLLMStore.getState().models
+    useLLMStore.setState({ models: [{ ...model, contextWindow: 8192, maxInputTokens: 2048 }] })
+    const messages = [{ role: 'user' as const, content: '正文'.repeat(1000) }]
+    const onError = vi.fn()
+    expect(await useLLMStore.getState().generateStream(messages, { onError })).toBe('')
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'context_budget_exceeded')
+    expect(await useLLMStore.getState().generate(messages)).toMatchObject({ success: false, code: 'context_budget_exceeded' })
+    await expect(requestStreamText({ modelId: model.id, messages }, new AbortController().signal))
+      .rejects.toMatchObject({ code: 'context_budget_exceeded' })
+    expect(onMock).not.toHaveBeenCalled()
+    expect(invokeMock).not.toHaveBeenCalled()
   })
 
   // 回归：直接调用 llm-store 的 JSON 站点（spawn-reviewers / 多草稿评分 /
