@@ -4,9 +4,11 @@ import { GeminiProvider } from './gemini-provider'
 import { OpenAIProvider } from './openai-provider'
 import type { ResolvedModelProfile } from './provider.interface'
 import { proxyFetch } from '../net/proxy-fetch'
+import { fetchWithTimeout } from '../net/fetch-with-timeout'
 import { t } from '../../src/shared/locale'
 
 vi.mock('../net/proxy-fetch', () => ({ proxyFetch: vi.fn() }))
+vi.mock('../net/fetch-with-timeout', () => ({ fetchWithTimeout: vi.fn() }))
 vi.mock('../utils/logger', () => ({ logger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 
 const cases = [
@@ -141,5 +143,26 @@ describe.each(cases)('$protocol 发送前请求预算', ({ protocol, provider, i
     }
     expect(await provider.generate(limited, messages, options)).toMatchObject({ success: false, code: 'context_budget_exceeded' })
     expect(proxyFetch).toHaveBeenCalledOnce()
+  })
+
+  it('目录声明的输入和输出限制用于对应端点，生效后仍可按配置进一步收紧', async () => {
+    const selected = { ...model, modelName: 'verified-capacity', baseUrl: 'https://caps.example.test' }
+    const fields = { max_input_tokens: inputBytes - 1, max_output_tokens: 180 }
+    const listing = protocol === 'gemini' ? { models: [{ name: 'models/verified-capacity', ...fields }] }
+      : { data: [{ id: 'verified-capacity', ...fields }] }
+    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(Response.json(listing))
+    await provider.listModels(selected)
+    expect(await provider.generate(selected, messages, { ...options, maxTokens: 100 }))
+      .toMatchObject({ success: false, code: 'context_budget_exceeded' })
+    expect(await provider.generate(selected, [], { ...options, maxTokens: 181 }))
+      .toMatchObject({ success: false, code: 'context_budget_exceeded' })
+    expect(await provider.generate({ ...selected, maxInputTokens: 1 }, [], { ...options, maxTokens: 100 }))
+      .toMatchObject({ success: false, code: 'context_budget_exceeded' })
+    expect(proxyFetch).not.toHaveBeenCalled()
+    expect(await provider.generate(selected, [], { ...options, maxTokens: 181, allowOutputReduction: true }))
+      .toMatchObject({ success: true })
+    const body = JSON.parse(String(vi.mocked(proxyFetch).mock.lastCall?.[1]?.body))
+    expect(protocol === 'gemini' ? body.generationConfig.maxOutputTokens : body.max_tokens).toBe(180)
+    expect(await provider.generate({ ...selected, apiKey: 'another-key' }, messages, options)).toMatchObject({ success: true })
   })
 })

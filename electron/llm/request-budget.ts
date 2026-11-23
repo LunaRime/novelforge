@@ -1,11 +1,32 @@
 import { createHash } from 'node:crypto'
-import { LLMRequestBudgetError, planTextRequestOutput } from '../../src/shared/llm-request-budget'
+import { LLMRequestBudgetError, planTextRequestOutput, type VerifiedModelRequestLimits } from '../../src/shared/llm-request-budget'
+import type { LLMModelCandidate } from '../../src/shared/ipc-channels'
 import { t } from '../../src/shared/locale'
 import type { LLMGenerateOptions, LLMUsage, ResolvedModelProfile } from './provider.interface'
 
 const MAX_CALIBRATION_ENDPOINTS = 128
 const CALIBRATION_TTL_MS = 30 * 60 * 1000
 const calibration = new Map<string, { extraTokens: number; expiresAt: number }>()
+const MAX_ENDPOINT_CATALOGS = 16
+type Endpoint = Pick<ResolvedModelProfile, 'protocol' | 'baseUrl' | 'apiKey'>
+const endpointCatalogs = new Map<string, ReadonlyMap<string, VerifiedModelRequestLimits>>()
+
+function endpointKey(endpoint: Endpoint): string {
+  return createHash('sha256').update(JSON.stringify([
+    endpoint.protocol, endpoint.baseUrl.replace(/\/+$/, ''), endpoint.apiKey,
+  ])).digest('hex')
+}
+
+/** 保存现有模型发现入口返回的限制。换地址或凭据时重新匹配，生成路径无需额外探测。 */
+export function rememberModelListing(endpoint: Endpoint, models: LLMModelCandidate[]): LLMModelCandidate[] {
+  const key = endpointKey(endpoint)
+  const limits = new Map(models.map(({ id, contextWindow, maxInputTokens, maxTokens }) =>
+    [id, { contextWindow, maxInputTokens, maxOutputTokens: maxTokens }]))
+  endpointCatalogs.delete(key)
+  endpointCatalogs.set(key, limits)
+  if (endpointCatalogs.size > MAX_ENDPOINT_CATALOGS) endpointCatalogs.delete(endpointCatalogs.keys().next().value!)
+  return models
+}
 
 export interface BudgetedTextRequest {
   body: string
@@ -22,13 +43,13 @@ export function serializeBudgetedTextRequest(
   const serializedInput = JSON.stringify(input)
   const inputBytes = Buffer.byteLength(serializedInput)
   // 同名模型经不同协议、端点或凭据路由时，各自记账。只在内存保留哈希和计数。
-  const key = createHash('sha256').update(JSON.stringify([
-    model.protocol, model.baseUrl.replace(/\/+$/, ''), model.modelName, model.apiKey,
-  ])).digest('hex')
+  const endpoint = endpointKey(model)
+  const key = JSON.stringify([endpoint, model.modelName])
   const sample = calibration.get(key)
   const extraTokens = sample && sample.expiresAt > Date.now() ? sample.extraTokens : 0
   const outputTokens = planTextRequestOutput(
     model, inputBytes + extraTokens, options.maxTokens, options.allowOutputReduction === true,
+    endpointCatalogs.get(endpoint)?.get(model.modelName),
   )
   if (outputTokens === undefined) {
     throw new LLMRequestBudgetError(t('error.llmContextBudgetExceeded'))

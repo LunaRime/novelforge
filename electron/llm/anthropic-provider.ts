@@ -8,7 +8,7 @@ import { proxyFetch } from '../net/proxy-fetch'
 import { fetchWithTimeout } from '../net/fetch-with-timeout'
 import { anthropicTextInput } from '../../src/shared/llm-text-input'
 import { LLMRequestBudgetError } from '../../src/shared/llm-request-budget'
-import { serializeBudgetedTextRequest } from './request-budget'
+import { rememberModelListing, serializeBudgetedTextRequest } from './request-budget'
 
 /**
  * Anthropic 原生 Messages API 协议（2026-09-28，照 deepseek-harness 的"小 translator + 显式责任"模式）。
@@ -347,6 +347,7 @@ export class AnthropicProvider implements ILLMProvider {
 
     // 读取带上限（v3 §5）：地址是用户填的，配错的网关可以回一份巨大响应体
     const data = (await readListingJson(res)) as { data?: Array<Record<string, unknown>> }
-    return toCandidates(data.data ?? [], (e) => (typeof e.id === 'string' ? e.id : undefined))
+    const models = toCandidates(data.data ?? [], (e) => (typeof e.id === 'string' ? e.id : undefined))
+    return rememberModelListing({ ...credentials, protocol: 'anthropic' }, models)
   }
 }

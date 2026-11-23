@@ -795,6 +795,8 @@ export interface LLMModelCandidate {
    */
   name?: string
   contextWindow?: number
+  /** 目录单独声明的输入容量，不能当作输入加输出的总窗口使用。 */
+  maxInputTokens?: number
   maxTokens?: number
   /** 输入类型（v3 §3.2）：端点/内置目录没给 → 保持 undefined（采纳时按继承链回落） */
   inputTypes?: Array<'text' | 'image'>

@@ -20,20 +20,23 @@ export function llmRequestError(message: string, code?: LLMFailureCode): Error {
   return code === 'context_budget_exceeded' ? new LLMRequestBudgetError(message) : new Error(message)
 }
 
-export function snapshotModelRequestLimits(model?: ModelProfile) {
+export type VerifiedModelRequestLimits = NonNullable<Parameters<typeof createModelCapabilitySnapshot>[1]>
+
+export function snapshotModelRequestLimits(model?: ModelProfile, verified?: VerifiedModelRequestLimits) {
   return createModelCapabilitySnapshot({
     contextWindow: model?.contextWindowSource === 'fallback' ? undefined : model?.contextWindow,
     maxInputTokens: model?.maxInputTokens,
     maxOutputTokens: model?.maxTokens,
-  })
+  }, verified)
 }
 
 /** 按厂商输入封套的 UTF-8 字节估算，默认输出可收紧，显式预留保持固定。 */
 export function planTextRequestOutput(
-  model: ModelProfile, inputBytes: number, outputTokens: number, allowOutputReduction: boolean,
+  model: ModelProfile, estimatedInputTokens: number, outputTokens: number, allowOutputReduction: boolean,
+  verified?: VerifiedModelRequestLimits,
 ): number | undefined {
-  const plan = planRequestBudget(snapshotModelRequestLimits(model), {
-    counting: 'estimated', requiredInputTokens: inputBytes, outputTokens,
+  const plan = planRequestBudget(snapshotModelRequestLimits(model, verified), {
+    counting: 'estimated', requiredInputTokens: estimatedInputTokens, outputTokens,
     outputMode: allowOutputReduction ? 'fit-window' : 'fixed',
   })
   if (plan.fits && (allowOutputReduction || plan.outputTokens === outputTokens)) return plan.outputTokens

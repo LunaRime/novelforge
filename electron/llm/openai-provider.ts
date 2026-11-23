@@ -12,7 +12,7 @@ import type { InternalStreamEvent } from '../../src/shared/llm-stream-events'
 import type { LLMUsage } from './provider.interface'
 import { openAITextInput } from '../../src/shared/llm-text-input'
 import { LLMRequestBudgetError } from '../../src/shared/llm-request-budget'
-import { serializeBudgetedTextRequest, type BudgetedTextRequest } from './request-budget'
+import { rememberModelListing, serializeBudgetedTextRequest, type BudgetedTextRequest } from './request-budget'
 
 /** 带 HTTP 状态码的错误对象，用于重试判断 */
 class HttpError extends Error {
@@ -253,6 +253,7 @@ export class OpenAIProvider implements ILLMProvider {
     // 读取带上限（v3 §5）：地址是用户填的，配错的网关可以回一份巨大响应体
     const data = (await readListingJson(res)) as { data?: Array<Record<string, unknown>> }
     // 容量字段多拼写解析（context_length / max_tokens 等）——对齐 dsh readListing
-    return toCandidates(data.data ?? [], (e) => (typeof e.id === 'string' ? e.id : undefined))
+    const models = toCandidates(data.data ?? [], (e) => (typeof e.id === 'string' ? e.id : undefined))
+    return rememberModelListing({ ...credentials, protocol: 'openai' }, models)
   }
 }

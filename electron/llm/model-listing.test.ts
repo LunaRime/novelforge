@@ -8,13 +8,17 @@ describe('pickCapacity —— 容量字段多拼写解析（对齐 dsh readListi
   })
   it('Anthropic 系拼写：max_input_tokens / max_output_tokens', () => {
     expect(pickCapacity({ max_input_tokens: 200000, max_output_tokens: 64000 }))
-      .toEqual({ contextWindow: 200000, maxTokens: 64000 })
+      .toEqual({ maxInputTokens: 200000, maxTokens: 64000 })
   })
   it('Gemini 系拼写：inputTokenLimit / outputTokenLimit；limit.context 嵌套形态', () => {
     expect(pickCapacity({ inputTokenLimit: 1048576, outputTokenLimit: 8192 }))
-      .toEqual({ contextWindow: 1048576, maxTokens: 8192 })
+      .toEqual({ maxInputTokens: 1048576, maxTokens: 8192 })
     expect(pickCapacity({ limit: { context: 32000, output: 4096 } }))
       .toEqual({ contextWindow: 32000, maxTokens: 4096 })
+  })
+  it('分别解析总窗口和输入上限，忽略非整数并继续找有效字段', () => {
+    expect(pickCapacity({ context_length: -1, context_window: 32000, max_input_tokens: 25000, max_tokens: 4096.5 }))
+      .toEqual({ contextWindow: 32000, maxInputTokens: 25000 })
   })
   it('无效值丢弃（0 / 负数 / NaN / 字符串不冒充数字）', () => {
     expect(pickCapacity({ context_length: 0, max_tokens: -5 })).toEqual({})
@@ -43,7 +47,7 @@ describe('toCandidates —— 组装修整（无 id 跳过 / 按 id 去重 / 保
       [{ name: 'models/gemini-2.5-pro', inputTokenLimit: 1048576 }],
       (e) => (typeof e.name === 'string' ? e.name.replace(/^models\//, '') : undefined),
     )
-    expect(out).toEqual([{ id: 'gemini-2.5-pro', contextWindow: 1048576 }])
+    expect(out).toEqual([{ id: 'gemini-2.5-pro', maxInputTokens: 1048576 }])
   })
 
   it('⚠️ 不从端点条目里取显示名（v3 T8）：`name` 与 id 的语义各家不同', () => {

@@ -9,7 +9,7 @@ import { proxyFetch } from '../net/proxy-fetch'
 import { fetchWithTimeout } from '../net/fetch-with-timeout'
 import { geminiTextInput } from '../../src/shared/llm-text-input'
 import { LLMRequestBudgetError } from '../../src/shared/llm-request-budget'
-import { serializeBudgetedTextRequest, type BudgetedTextRequest } from './request-budget'
+import { rememberModelListing, serializeBudgetedTextRequest, type BudgetedTextRequest } from './request-budget'
 
 export { toGeminiContents } from '../../src/shared/llm-text-input'
 
@@ -242,9 +242,10 @@ export class GeminiProvider implements ILLMProvider {
     const data = (await readListingJson(res)) as { models?: Array<Record<string, unknown>> }
     // Gemini 的规格字段：inputTokenLimit / outputTokenLimit（由 model-listing 的多拼写表覆盖）；
     // name 需剥 `models/` 前缀
-    return toCandidates(
+    const models = toCandidates(
       data.models ?? [],
       (e) => (typeof e.name === 'string' ? e.name.replace(/^models\//, '') : undefined),
     )
+    return rememberModelListing({ ...credentials, protocol: 'gemini' }, models)
   }
 }
