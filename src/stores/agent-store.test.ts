@@ -264,6 +264,24 @@ describe('会话账本试点', () => {
     expect(store.getActiveConversation()?.title).toBe('等待对账')
   })
 
+  it('重启重放已提交的旧回执时保留更新的归档和水位', async () => {
+    const store = useAgentStore.getState()
+    const conversation = store.createConversation({ title: '当前标题' })
+    await store.sendMessage('/ledger --enable')
+    const saved = ledgerFiles.get(conversation.id)!
+    const old = { source: saved.source, operationId: 'old-operation', archive: serializeArchive({ ...conversation, title: '已过去的标题' }) }
+    const latest = { ...saved.source, revision: saved.source.revision + 2, eventWatermark: saved.source.eventWatermark + 2 }
+    ledgerFiles.set(conversation.id, { ...saved, source: latest, pendingWrite: old })
+    ledgerWriteOverride = () => ({ status: 'saved', source: { ...latest, revision: latest.revision - 1 } })
+    useAgentStore.setState({ conversations: [], activeConversationId: null, ledgerSessions: new Map() })
+    await store.restoreArchives()
+    store.selectConversation(conversation.id)
+    await store.sendMessage('/ledger --retry')
+    expect(ledgerWrites()).toEqual([old])
+    expect(store.getActiveConversation()?.title).toBe('当前标题')
+    expect(useAgentStore.getState().ledgerSessions.get(conversation.id)?.source).toEqual(latest)
+  })
+
   it('启用前拒绝过期的兼容归档，保留另一窗口的更新', async () => {
     const store = useAgentStore.getState()
     const conversation = store.createConversation({ title: '当前标题' })

@@ -500,6 +500,11 @@ async function sendLedgerWrite(id: string, session: LedgerSession, pending: Ledg
   const { request, afterSaved } = pending
   const result = await ipc.invoke('fs:agent-ledger-write', request).catch(() => null)
   if (result?.status === 'saved') {
+    if (pending.restored && session.source && result.source.revision <= session.source.revision) {
+      // 落盘后清理待写记录可能失败。历史回执只确认该操作，当前恢复视图仍采用较新的水位。
+      updateLedgerSession(id, { ...session, pending: undefined })
+      return { success: true }
+    }
     const next = { source: result.source, archive: request.archive,
       originals: request.originals === undefined ? session.originals : request.originals }
     updateLedgerSession(id, next)

@@ -108,7 +108,7 @@
 - [ ] 完成统一请求预算与能力快照。已覆盖 8K/32K/128K/1M、独立输入和输出上限、未知 tokenizer 回退、CCR 小模型分块及厂商文本请求的发送前校验。端点能力和实发用量校准、非文本计量待接入。
 - [ ] 接入 `/compact` 预览/提交/恢复和自动阈值。手动命令、聊天首轮及工具续行自动阈值已接入旧归档和试点 SQLite。试点空闲时准备本地闭合范围，远端厂商和桌面联合实测待完成。
 - [ ] 将 engine 每个工具循环与工作流模型调用接入发送前最终校验。主聊天、子 Agent 和写稿工作流的文本出站已接入渲染端预检和主进程厂商封套终检，图像与原生工具请求仍待接入。
-- [ ] 关闭旧副作用式 shared.md 写入，先把候选事件交 outbox；试点压缩、重生成已切换，未启用账本的旧会话仍沿用兼容路径。
+- [ ] 关闭旧副作用式 shared.md 写入，先把候选事件交 outbox。试点压缩和重生成已切换，未启用账本的旧会话仍沿用兼容路径。
 - [ ] 覆盖双窗口、取消、项目/模型切换、满盘/锁库/迟到响应，逐项通过后再将 v2 按会话启用。
 
 交付：两种确定性压缩入口与可恢复原文，第三种学习入口暂不晋级策略。验收使用 [02 的矩阵](02-agent-compaction-design.md#11-验收矩阵)。
@@ -133,11 +133,12 @@
 
 - [x] 仓储登记与旧档校验。显式登记复核导入清单中的作品身份、水位和逐字节备份，旧 ID 重复时保留事件序号。缺失原文的批次在兼容视图中带不可恢复标记。Windows `pnpm run test:contracts --silent=passed-only` 通过 79 项，覆盖真实临时库的导入、重开及幂等登记。
 - [x] 仓储写入与检查点事务。快照版本和事件水位同时比较，重复操作返回原回执，冲突保留当前版本。检查点、摘要、统计和 outbox 同一事务生效，恢复先验证仍可用的较早检查点，再回到完整原文。上述 79 项契约包含写入冲突、注入 outbox 失败后事务回滚及重开恢复。
-- [x] 仓储工具引用与分叉授权。只继承分叉位置前可达、已核验的内容。摘要提交前核对原文所带工具结果；缺损引用保留不可用状态。上述 79 项契约包含分叉重试、不同作品拒绝、损坏内容拒绝与重启回读。
-- [x] 主进程入口与冻结备份。安装按会话启用、读写、分叉和兼容导出 IPC，启用后旧入口仅回读账本视图。作品经已打开的 SQLite 核验后登记可随目录移动的身份；同路径重开也拒绝排队的旧请求。`pnpm exec vitest run electron/controllers/fs-conversation-pilot.test.ts electron/controllers/fs-file-project.test.ts src/shared/ipc-channel-parity.test.ts --silent=passed-only` 通过 13 项，覆盖锁库、解锁重试、过期版本、作品移动和单独导出目录。
-- [x] 聊天入口与重试。`/ledger --enable`、`--retry`、`--export` 分别启用、重试和导出。消息、编辑、删除、分叉、回退走版本化写入，重复旧消息 ID 按实际位置区分。锁库后普通待写意图可跨主进程重开再对账；过期压缩候选从当前来源重新生成。
-- [x] 压缩事务与 outbox。试点手动、自动和重生成先确认来源及完整分卷，再提交摘要、统计、活动指针和事实候选。试点关闭该链路的 `shared.md` 写入；预览与恢复不会调用写入工具。`pnpm exec vitest run src/stores/agent-store.test.ts src/services/agent/ccr-summary.test.ts src/services/agent/compact-command.test.ts src/services/agent/compaction-originals.test.ts src/components/panels/agent/AgentMessage.test.tsx electron/controllers/fs-conversation-pilot.test.ts src/shared/i18n-key-guard.test.ts --silent=passed-only` 通过 213 项，覆盖重启后的待写重试、原文恢复、预览无落盘、取消后迟到回复和自动压缩。
+- [x] 仓储工具引用与分叉授权。只继承分叉位置前可达、已核验的内容。摘要提交前核对原文所带工具结果，缺损引用保留不可用状态。上述 79 项契约包含分叉重试、不同作品拒绝、损坏内容拒绝与重启回读。
+- [x] 主进程入口与冻结备份。安装按会话启用、读写、分叉和兼容导出 IPC，启用后旧入口仅回读账本视图。作品经已打开的 SQLite 核验后登记可随目录移动的身份。同路径重开也拒绝排队的旧请求。`pnpm exec vitest run electron/controllers/fs-conversation-pilot.test.ts electron/controllers/fs-file-project.test.ts src/shared/ipc-channel-parity.test.ts --silent=passed-only` 通过 13 项，覆盖锁库、解锁重试、过期版本、作品移动和单独导出目录。
+- [x] 聊天入口与重试。`/ledger --enable`、`/ledger --retry`、`/ledger --export` 分别启用、重试和导出。消息、编辑、删除、分叉、回退走版本化写入，重复旧消息 ID 按实际位置区分。锁库后普通待写意图可跨主进程重开再对账，过期压缩候选从当前来源重新生成。
+- [x] 压缩事务与 outbox。试点手动、自动和重生成先确认来源及完整分卷，再提交摘要、统计、活动指针和事实候选。试点关闭该链路的 `shared.md` 写入。预览与恢复不会调用写入工具。`pnpm exec vitest run src/stores/agent-store.test.ts src/services/agent/ccr-summary.test.ts src/services/agent/compact-command.test.ts src/services/agent/compaction-originals.test.ts src/components/panels/agent/AgentMessage.test.tsx electron/controllers/fs-conversation-pilot.test.ts src/shared/i18n-key-guard.test.ts --silent=passed-only` 通过 213 项，覆盖重启后的待写重试、原文恢复、预览无落盘、取消后迟到回复和自动压缩。
 - [x] 工具对账和容量验证。`pnpm exec vitest run src/contracts/conversation-ledger-scale.contract.test.ts src/contracts/conversation-pilot.contract.test.ts electron/agent-context/tool-result-reconciliation.test.ts electron/agent-context/pilot-tool-references.test.ts --silent=passed-only` 通过 18 项。10 万条旧消息经试点导入、压缩、重生成、分叉及重开后按 SHA-256 核对原文和工具结果。另用 200 个会话验证隔离，用真实 SQLite 页数限制和竞争连接复现 `SQLITE_FULL`、`SQLITE_BUSY`。
+- [x] 重启恢复与回执核验。读取活动检查点时复核有序来源事件清单。重放已经提交的旧操作只确认回执，保留已经恢复的较新水位。`pnpm exec vitest run src/contracts/conversation-pilot.contract.test.ts electron/controllers/fs-conversation-pilot.test.ts --silent=passed-only` 通过 8 项，`pnpm exec vitest run src/stores/agent-store.test.ts --silent=passed-only` 通过 130 项。
 - [ ] 试点完整矩阵。两个实际桌面窗口、损坏活动分卷且无完整副本、远端厂商使用量实测仍待联合验收。物理磁盘无法写入时，新的待写意图只能保留在内存至磁盘恢复。
 
 #### P1 请求预算实施记录
@@ -376,6 +377,12 @@ pnpm run build:vite
 CI 的 Electron binary 默认不下载，所有触达 Electron 的测试须 mock Electron 或经受控适配器隔离；原生 SQLite/LanceDB 集成另用实际 ABI 环境执行。mock 测试只能证明业务契约，不能取代原生模块、中文 wasm、真实 embedding、安装与恢复验收。
 
 远端 CI 按实际提交 SHA 与事件检查 Ubuntu、Windows 分片、macOS 分片、静态、存储契约及构建；tag 还检查平台打包。真实 mac 自动更新未验证时保持手动入口，不由 Windows 成功推定跨平台通过。
+
+#### P1 会话账本批次门禁
+
+- [x] Windows 本地。`pnpm run typecheck`、`pnpm run lint`、`pnpm run typecheck:core`、`pnpm run check:boundaries` 和 `pnpm run build:vite` 均退出 0。`pnpm run test --silent=passed-only --maxWorkers=4` 通过 392 个文件、4,198 项测试，跳过 1 项。`pnpm run test:contracts --silent=passed-only` 通过 11 个文件、80 项契约。Vite 输出了配置弃用、CSS 优化和分包体积告警，生产构建仍成功。
+- [x] Electron 随包 Node 的 SQLite。通过 `ELECTRON_RUN_AS_NODE=1` 用 `node_modules/electron/dist/electron.exe` 执行 `node_modules/vitest/vitest.mjs run src/contracts/conversation-pilot.contract.test.ts src/contracts/conversation-ledger-scale.contract.test.ts electron/controllers/fs-conversation-pilot.test.ts --silent=passed-only`，3 个文件、13 项通过。
+- [ ] 远端 CI。本批提交保留在本地分支 `codex/novel-ai-delivery`，暂无本批次的远端 SHA、ref 或触发事件。
 
 ## 8. 风险与停止条件
 

@@ -147,7 +147,7 @@ export class ConversationRepository implements ConversationCheckpointPort {
     } catch { return null }
   }
 
-  readPilot(id: string): ConversationPilotRead {
+  readPilot(id: string, verifyCheckpointEvents = true): ConversationPilotRead {
     // 用一个 SQL 语句读取视图和版本，防止另一连接在两次读取之间推进水位。
     const row = this.db.prepare(`
       SELECT p.branch_id, p.archive_ref, p.originals_ref, p.deleted, c.project_id, c.revision, b.event_watermark,
@@ -167,13 +167,20 @@ export class ConversationRepository implements ConversationCheckpointPort {
     const source = toSnapshot({ conversationId: id, branchId: row.branch_id }, row)
     if (row.checkpoint_id) {
       const intent = row.intent_json && readCheckpointIntent(row)
-      if (!intent || !this.readBlob(intent.summary)) {
+      if (!intent || intent.checkpoint.checkpointId !== row.checkpoint_id || !this.readBlob(intent.summary)
+        || (verifyCheckpointEvents && !this.verifyPilotCheckpointSource(source, intent.checkpoint))) {
         const recovered = this.recoverPilotCheckpoint(source, row.checkpoint_id, archive, originals)
           ?? recoverPilotOriginalView(archive, originals, id)
         return recovered ? { status: 'active', archive: recovered, originals, source, recovered: true } : { status: 'unavailable' }
       }
     }
     return { status: 'active', archive, originals, source }
+  }
+
+  private verifyPilotCheckpointSource(live: ChatBranchSnapshot, checkpoint: PreparedChatCheckpoint): boolean {
+    const { source, firstEventSeq, lastEventSeq, sourceManifestHash } = checkpoint
+    return source.projectId === live.projectId && source.conversationId === live.conversationId && source.branchId === live.branchId
+      && this.manifestForRange(source, firstEventSeq, lastEventSeq) === sourceManifestHash
   }
 
   private recoverPilotCheckpoint(source: ChatBranchSnapshot, invalidId: string, archive: string, originals: string | null): string | null {
@@ -187,9 +194,7 @@ export class ConversationRepository implements ConversationCheckpointPort {
       const intent = readCheckpointIntent(row)
       const summary = intent && this.readBlob(intent.summary)?.toString('utf8')
       if (!intent || !summary) continue
-      const { source: origin, firstEventSeq, lastEventSeq, sourceManifestHash } = intent.checkpoint
-      if (origin.projectId !== source.projectId || origin.conversationId !== source.conversationId || origin.branchId !== source.branchId
-        || this.manifestForRange(origin, firstEventSeq, lastEventSeq) !== sourceManifestHash) continue
+      if (!this.verifyPilotCheckpointSource(source, intent.checkpoint)) continue
       const view = recoverPilotOriginalView(archive, originals, source.conversationId, { batch: row.batch, summary })
       if (view) return view
     }
@@ -251,7 +256,8 @@ export class ConversationRepository implements ConversationCheckpointPort {
       } } : { status: 'conflict' }
       const row = this.pilotRow(conversationId)
       if (!row || row.deleted || row.branch_id !== branchId || !this.isCurrentSnapshot(source)) return { status: 'conflict' }
-      const current = this.readPilot(conversationId)
+      // 普通写入复核当前投影；压缩提交在后面再次生成有序事件的完整清单。
+      const current = this.readPilot(conversationId, false)
       if (current.status !== 'active') return { status: 'unavailable' }
       const before = parsePilotArchive(conversationId, current.archive)
       const after = archive === null ? null : parsePilotArchive(conversationId, archive)

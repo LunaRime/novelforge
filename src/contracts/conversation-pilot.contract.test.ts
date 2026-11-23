@@ -120,6 +120,11 @@ describe('会话账本试点', () => {
       repo.close()
       const restarted = openConversationRepository(dbDir)
       try {
+        const lastOriginal = probe.prepare('SELECT event_hash FROM conversation_events WHERE conversation_id = ? AND seq = 3').get(conversationId)!
+        const changeEventHash = probe.prepare('UPDATE conversation_events SET event_hash = ? WHERE conversation_id = ? AND seq = 3')
+        changeEventHash.run('invalid-hash', conversationId)
+        expect(restarted.readPilot(conversationId)).toMatchObject({ status: 'active', recovered: true })
+        changeEventHash.run(lastOriginal.event_hash, conversationId)
         const removeSummary = (summary: string) => rmSync(join(dbDir, 'blobs', `${createHash('sha256').update(summary).digest('hex')}.bin`))
         removeSummary(secondBatch.summary)
         const nearest = restarted.readPilot(conversationId)
