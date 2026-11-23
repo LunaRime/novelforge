@@ -260,6 +260,7 @@ export const IPC_CHANNEL_POLICY: Record<InvokeChannel, ChannelPolicy> = {
   'fs:agent-archive-original-write': { authority: 'write-project' },
   'fs:agent-archive-original-delete': { authority: 'destructive' },
   'fs:agent-result-write': { authority: 'write-project' },
+  'fs:agent-result-read': { authority: 'read-project' },
   'fs:check-exists': { authority: 'read-project' },
   'fs:delete-file': { authority: 'destructive' },
   'fs:list-dir': { authority: 'read-project' },

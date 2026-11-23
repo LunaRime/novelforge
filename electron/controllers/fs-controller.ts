@@ -5,7 +5,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { FileNode, WorkflowOutputTailOptions } from '../../src/shared/ipc-channels'
-import { AGENT_RESULT_MAX_CHARS, isAgentResultSourceHash, type AgentResultWriteReceipt } from '../../src/shared/agent-result-reference'
+import { AGENT_RESULT_MAX_CHARS, AGENT_RESULT_URI_PREFIX, getAgentResultHash, isAgentResultConversationId, isAgentResultSourceHash, type AgentResultWriteReceipt } from '../../src/shared/agent-result-reference'
 import { NOVELFORGE_HOME } from '../utils/config-utils'
 import { getCurrentProjectPath } from '../database'
 import {
@@ -46,6 +46,30 @@ const EXTERNAL_MAX_BYTES = 1_048_576 // 1MB
 const INTERNAL_MAX_BYTES = 5 * 1_048_576 // 5MB（项目内读取上限）
 const EXTERNAL_READABLE_EXTS = new Set(['.md', '.txt', '.json', '.yaml', '.yml', '.csv', '.markdown'])
 const AGENT_RESULT_DIR = path.join(NOVELFORGE_HOME, 'agent-results')
+
+/** 作品路径只取主进程状态，模型提供的引用不包含作品或会话选择。 */
+function agentResultProject(): string | null {
+  const project = getCurrentProjectPath()
+  return project ? path.resolve(project) : null
+}
+
+function agentResultReceiptPath(project: string | null, conversationId: string, sourceHash: string): string {
+  const scope = createHash('sha256').update(JSON.stringify([project, conversationId])).digest('hex')
+  return path.join(AGENT_RESULT_DIR, 'references', scope, `${sourceHash}.ref`)
+}
+
+async function recordAgentResultReference(project: string | null, conversationId: string, sourceHash: string): Promise<void> {
+  const receipt = agentResultReceiptPath(project, conversationId, sourceHash)
+  await fsPromises.mkdir(path.dirname(receipt), { recursive: true })
+  // 空标记只表示此范围已持有该 SHA-256，通过排他创建幂等登记。
+  try {
+    await fsPromises.writeFile(receipt, '', { flag: 'wx' })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    const stat = await fsPromises.lstat(receipt)
+    if (!stat.isFile() || stat.size !== 0) throw new Error(t('error.agentResultUnavailable'))
+  }
+}
 
 /** 只识别已按新格式保存的结果；旧引用仍按原授权路径回读。 */
 function managedAgentResultHash(filePath: string): string | undefined {
@@ -548,9 +572,15 @@ export function registerFSController() {
   })
 
   // Agent 工具结果使用内容哈希寻址；并发请求在同一路径的写入和校验完成后才共享回执。
-  guardedHandle('fs:agent-result-write', async (_e, content: unknown): Promise<AgentResultWriteReceipt> => {
+  guardedHandle('fs:agent-result-write', async (_e, content: unknown, conversationId?: unknown, expectedProjectPath?: unknown): Promise<AgentResultWriteReceipt> => {
     try {
       if (typeof content !== 'string' || content.length > AGENT_RESULT_MAX_CHARS) return { success: false }
+      if (conversationId !== undefined && !isAgentResultConversationId(conversationId)) return { success: false }
+      const project = agentResultProject()
+      if (expectedProjectPath !== undefined && (
+        expectedProjectPath !== null && typeof expectedProjectPath !== 'string'
+        || (typeof expectedProjectPath === 'string' ? path.resolve(expectedProjectPath) : null) !== project
+      )) return { success: false, error: t('error.agentResultUnavailable') }
       const bytes = Buffer.from(content, 'utf8')
       const sourceHash = createHash('sha256').update(bytes).digest('hex')
       const target = path.join(AGENT_RESULT_DIR, `${sourceHash}.txt`)
@@ -562,12 +592,37 @@ export function registerFSController() {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
         }
         if (!await readVerifiedAgentResult(target, sourceHash)) return { success: false, error: t('error.agentResultIntegrity') }
-        // 回读沿用主进程签发的精确路径授权，仍通过 read_file 的只读分支。
+        if (typeof conversationId === 'string') {
+          if (agentResultProject() !== project) return { success: false, error: t('error.agentResultUnavailable') }
+          await recordAgentResultReference(project, conversationId, sourceHash)
+          if (agentResultProject() !== project) return { success: false, error: t('error.agentResultUnavailable') }
+          return { success: true, path: target, sourceHash, reference: { uri: `${AGENT_RESULT_URI_PREFIX}${sourceHash}`, conversationId } }
+        }
+        // 旧调用仍可使用本进程签发的精确文件授权。
         grantExternalFile(target)
         return { success: true, path: target, sourceHash }
       })
     } catch (error) {
       return { success: false, error: safeErrorMessage(error) }
+    }
+  })
+
+  guardedHandle('fs:agent-result-read', async (_e, uri: unknown, conversationId: unknown, options: unknown) => {
+    const unavailable = () => ({ success: false, content: '', error: t('error.agentResultUnavailable') })
+    const sourceHash = getAgentResultHash(uri)
+    if (!sourceHash || !isAgentResultConversationId(conversationId)) return unavailable()
+    const project = agentResultProject()
+    try {
+      const receipt = await fsPromises.lstat(agentResultReceiptPath(project, conversationId, sourceHash))
+      if (!receipt.isFile() || receipt.size !== 0) return unavailable()
+      const bytes = await readVerifiedAgentResult(path.join(AGENT_RESULT_DIR, `${sourceHash}.txt`), sourceHash)
+      if (agentResultProject() !== project) return unavailable()
+      if (!bytes) return { success: false, content: '', error: t('error.agentResultIntegrity') }
+      const spec = parseReadWindow(options)
+      const content = bytes.toString('utf8')
+      return { success: true, ...(spec.windowed ? windowFromFullText(content, spec) : { content }) }
+    } catch {
+      return unavailable()
     }
   })
 

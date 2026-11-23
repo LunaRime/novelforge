@@ -492,10 +492,14 @@ export interface FileChannels {
     args: [id: string];
     return: { success: boolean };
   },
-  /** Agent 工具结果按 SHA-256 落盘，主进程确认内容后返回绝对路径和哈希。 */
+  /** Agent 工具结果按 SHA-256 落盘；有会话时返回绑定来源的持久引用。 */
   'fs:agent-result-write': {
-    args: [content: string];
+    args: [content: string, conversationId?: string, expectedProjectPath?: string | null];
     return: import('./agent-result-reference').AgentResultWriteReceipt;
+  },
+  'fs:agent-result-read': {
+    args: [uri: string, conversationId: string, options: ReadFileRangeOptions];
+    return: { success: boolean; content: string; totalChars?: number; beyond?: boolean; error?: string };
   },
   /**
    * 工作流任务输出落盘（M2，CC 对比 §三.4）——渲染层在既有 100ms 共享 flush 点把步骤流式
