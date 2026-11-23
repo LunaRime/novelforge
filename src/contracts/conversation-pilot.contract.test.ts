@@ -23,11 +23,11 @@ function fixture(root: string, visible: unknown[]) {
   const oldDir = join(root, 'legacy')
   const dbDir = join(root, 'ledger')
   mkdirSync(oldDir)
-  const view = { id: conversationId, title: '旧会话', messages: visible, updatedAt: 4 }
+  const view = { id: conversationId, title: '旧会话', projectPath: join(root, 'project-a'), messages: visible, updatedAt: 4 }
   const archive = JSON.stringify(view)
   writeFileSync(join(oldDir, `${conversationId}.json`), archive)
   const repo = openConversationRepository(dbDir)
-  importLegacyArchive(repo, { directory: oldDir, id: conversationId, resolveProjectId: () => 'project-a' })
+  importLegacyArchive(repo, { directory: oldDir, id: conversationId, resolveProject: path => path === view.projectPath ? 'project-a' : null })
   return { repo, dbDir, archive, view }
 }
 
@@ -148,6 +148,7 @@ describe('会话账本试点', () => {
       const active = repo.activatePilot(conversationId, archive, null, reference =>
         'uri' in reference ? [first, late].find(item => item.uri === reference.uri)?.bytes ?? null : null)
       if (active.status !== 'active') throw new Error('试点未启用')
+      expect(active.source.projectId).toBe('project-a')
       const childId = 'pilot-child'
       const request = { childId, source: active.source, operationId: 'fork-1', through: 1, title: '分叉' }
       const fork = repo.forkPilot(request)

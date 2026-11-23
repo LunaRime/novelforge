@@ -137,6 +137,7 @@
 - [x] 主进程入口与冻结备份。安装按会话启用、读写、分叉和兼容导出 IPC，启用后旧入口仅回读账本视图。作品经已打开的 SQLite 核验后登记可随目录移动的身份；同路径重开也拒绝排队的旧请求。`pnpm exec vitest run electron/controllers/fs-conversation-pilot.test.ts electron/controllers/fs-file-project.test.ts src/shared/ipc-channel-parity.test.ts --silent=passed-only` 通过 13 项，覆盖锁库、解锁重试、过期版本、作品移动和单独导出目录。
 - [x] 聊天入口与重试。`/ledger --enable`、`--retry`、`--export` 分别启用、重试和导出。消息、编辑、删除、分叉、回退走版本化写入，重复旧消息 ID 按实际位置区分。锁库后普通待写意图可跨主进程重开再对账；过期压缩候选从当前来源重新生成。
 - [x] 压缩事务与 outbox。试点手动、自动和重生成先确认来源及完整分卷，再提交摘要、统计、活动指针和事实候选。试点关闭该链路的 `shared.md` 写入；预览与恢复不会调用写入工具。`pnpm exec vitest run src/stores/agent-store.test.ts src/services/agent/ccr-summary.test.ts src/services/agent/compact-command.test.ts src/services/agent/compaction-originals.test.ts src/components/panels/agent/AgentMessage.test.tsx electron/controllers/fs-conversation-pilot.test.ts src/shared/i18n-key-guard.test.ts --silent=passed-only` 通过 213 项，覆盖重启后的待写重试、原文恢复、预览无落盘、取消后迟到回复和自动压缩。
+- [x] 工具对账和容量验证。`pnpm exec vitest run src/contracts/conversation-ledger-scale.contract.test.ts src/contracts/conversation-pilot.contract.test.ts electron/agent-context/tool-result-reconciliation.test.ts electron/agent-context/pilot-tool-references.test.ts --silent=passed-only` 通过 18 项。10 万条旧消息经试点导入、压缩、重生成、分叉及重开后按 SHA-256 核对原文和工具结果。另用 200 个会话验证隔离，用真实 SQLite 页数限制和竞争连接复现 `SQLITE_FULL`、`SQLITE_BUSY`。
 - [ ] 试点完整矩阵。两个实际桌面窗口、损坏活动分卷且无完整副本、远端厂商使用量实测仍待联合验收。物理磁盘无法写入时，新的待写意图只能保留在内存至磁盘恢复。
 
 #### P1 请求预算实施记录
