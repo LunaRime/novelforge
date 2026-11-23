@@ -12,6 +12,7 @@ import type { CharacterMergeIdentity, MergeStats } from '../services/character-c
 import type { ModelOverrides } from './provider-accounts'
 import type { ThinkingLevel } from './thinking-level'
 import type { ConversationPilotFork, ConversationPilotRead, ConversationPilotWrite, ConversationPilotWriteResult } from './conversation-pilot'
+import type { VerifiedModelRequestLimits } from './llm-request-budget'
 
 // ===== 全局配置 =====
 export interface ConfigChannels {
@@ -833,6 +834,8 @@ export interface ModelProfile {
   maxInputTokens?: number
   /** 旧配置缺窗口或来自默认值时保留来源，供预算按未知窗口处理。 */
   contextWindowSource?: 'fallback'
+  /** 主进程按当前端点和凭据回传的临时能力，仅用于规划请求。 */
+  verifiedRequestLimits?: VerifiedModelRequestLimits
   purposes: Array<'generation' | 'refinement' | 'summary' | 'embedding'>
 }
 

@@ -22,7 +22,7 @@ export function llmRequestError(message: string, code?: LLMFailureCode): Error {
 
 export type VerifiedModelRequestLimits = NonNullable<Parameters<typeof createModelCapabilitySnapshot>[1]>
 
-export function snapshotModelRequestLimits(model?: ModelProfile, verified?: VerifiedModelRequestLimits) {
+export function snapshotModelRequestLimits(model?: ModelProfile, verified = model?.verifiedRequestLimits) {
   return createModelCapabilitySnapshot({
     contextWindow: model?.contextWindowSource === 'fallback' ? undefined : model?.contextWindow,
     maxInputTokens: model?.maxInputTokens,
@@ -42,7 +42,7 @@ export function planTextRequestOutput(
   if (plan.fits && (allowOutputReduction || plan.outputTokens === outputTokens)) return plan.outputTokens
 }
 
-/** 渲染端用本地模型配置预检。没有配置快照时交给主进程解析模型并终检。 */
+/** 渲染端合并配置和主进程回传的端点能力。实际发送仍由主进程终检。 */
 export function preflightTextRequest(
   model: ModelProfile | undefined, messages: LLMRequest['messages'], maxTokens?: number,
 ): LLMRequestBudgetError | undefined {

@@ -12,6 +12,7 @@ import { resolveRequestKey, stripApiKey } from '../credentials/resolve'
 import { hasLegacyKey, legacyKeyOf, runCredentialMigration } from '../credentials/migrate'
 import type { LegacyAccount, LegacyModel } from '../credentials/migrate'
 import type { ResolvedModelProfile } from '../llm/provider.interface'
+import { modelListingLimits } from '../llm/request-budget'
 import { serialize } from '../utils/config-write-queue'
 import { builtinCatalogFor, presetModelDefaults } from '../../src/shared/provider-presets'
 import { listOllamaModels } from '../ollama-embedding'
@@ -79,7 +80,12 @@ function loadModelConfigs(): ModelProfile[] {
 
 /** 写 models.json —— v3 T5 起不再加解密：落盘类型里没有可加密的字段了 */
 function saveModelConfigs(models: ModelProfile[]) {
-  writeJsonFile(MODELS_CONFIG_PATH, models)
+  writeJsonFile(MODELS_CONFIG_PATH, models.map(model => {
+    const stored = { ...model }
+    // 设置表单可能带回旧端点的临时能力。保存时仅写模型配置。
+    delete stored.verifiedRequestLimits
+    return stored
+  }))
 }
 
 /**
@@ -363,8 +369,14 @@ export function registerLLMController() {
 
   guardedHandle('llm:list-models', async () => {
     const t0 = Date.now()
-    // 出站剥离（v3 §4.7）：条目上可能残留的密钥字段一律删掉再回渲染层
-    const models = loadModelConfigs().map(stripApiKey)
+    const models = loadModelConfigs().map(model => {
+      const visible = stripApiKey({ ...model })
+      delete visible.verifiedRequestLimits
+      // 能力只在当前端点与实际凭据匹配时附加，凭据本身留在主进程。
+      const limits = modelListingLimits(model, () => resolveRequestKey(model.apiKeyRef))
+      if (limits) visible.verifiedRequestLimits = limits
+      return visible
+    })
     const ms = Date.now() - t0
     if (ms > SLOW_IPC_MS) logger.warn('LLM', `[list-models] slow ${ms}ms (models=${models.length})`)
     return models

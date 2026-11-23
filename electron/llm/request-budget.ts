@@ -28,6 +28,11 @@ export function rememberModelListing(endpoint: Endpoint, models: LLMModelCandida
   return models
 }
 
+export function modelListingLimits(model: Pick<ResolvedModelProfile, 'protocol' | 'baseUrl' | 'modelName'>, resolveKey: () => string) {
+  if (endpointCatalogs.size === 0) return undefined
+  return endpointCatalogs.get(endpointKey({ ...model, apiKey: resolveKey() }))?.get(model.modelName)
+}
+
 export interface BudgetedTextRequest {
   body: string
   observeUsage(usage?: LLMUsage): void
@@ -49,7 +54,8 @@ export function serializeBudgetedTextRequest(
   const extraTokens = sample && sample.expiresAt > Date.now() ? sample.extraTokens : 0
   const outputTokens = planTextRequestOutput(
     model, inputBytes + extraTokens, options.maxTokens, options.allowOutputReduction === true,
-    endpointCatalogs.get(endpoint)?.get(model.modelName),
+    // 终检读取主进程的当前能力，忽略配置文件里附带的渲染进程历史快照。
+    endpointCatalogs.get(endpoint)?.get(model.modelName) ?? {},
   )
   if (outputTokens === undefined) {
     throw new LLMRequestBudgetError(t('error.llmContextBudgetExceeded'))
