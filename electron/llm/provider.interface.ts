@@ -23,12 +23,12 @@ export interface LLMGenerateOptions {
   cacheKey?: string
 }
 
-/** LLM 用量（含真实缓存命中 token：OpenAI prompt_tokens_details.cached_tokens / DeepSeek prompt_cache_hit_tokens） */
+/** 模型端点回报的用量。promptTokens 包含缓存读取及写入占用的输入。 */
 export interface LLMUsage {
   promptTokens: number
   completionTokens: number
   totalTokens: number
-  /** API 返回的真实缓存命中输入 token 数（无缓存字段时为 0） */
+  /** 命中缓存的输入是 promptTokens 的子集。厂商未提供时可省略或返回 0。 */
   cachedTokens?: number
 }
 

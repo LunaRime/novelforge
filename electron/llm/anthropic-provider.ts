@@ -85,14 +85,16 @@ function prepareAnthropicRequest(
 ) {
   const { url, headers, body } = toAnthropicRequest(model, messages, opts, stream)
   const { messages: contents, system, ...parameters } = body
-  const requestBody = serializeBudgetedTextRequest(model, opts, { messages: contents, system },
+  const request = serializeBudgetedTextRequest(model, opts, { messages: contents, system },
     maxTokens => ({ ...parameters, max_tokens: maxTokens }))
-  return { url, headers, body: requestBody }
+  return { url, headers, ...request }
 }
+
+type AnthropicUsage = { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number }
 
 export type AnthropicStreamEvent =
   | { type: 'text'; text: string }
-  | { type: 'usage'; inputTokens: number; outputTokens: number }
+  | { type: 'usage'; inputTokens: number; outputTokens: number; cachedTokens: number }
   | { type: 'finish' }
   | { type: 'error'; message: string }
 
@@ -104,8 +106,7 @@ export type AnthropicStreamEvent =
 export function createAnthropicStreamParser(emit: (e: AnthropicStreamEvent) => void): (chunk: string) => void {
   let buffer = ''
   let finished = false
-  let inputTokens = 0
-  let outputTokens = 0
+  let usage: AnthropicUsage = {}
 
   const handleEventBlock = (block: string) => {
     if (finished) return
@@ -117,8 +118,8 @@ export function createAnthropicStreamParser(emit: (e: AnthropicStreamEvent) => v
 
     let payload: {
       type?: string
-      message?: { usage?: { input_tokens?: number; output_tokens?: number } }
-      usage?: { output_tokens?: number }
+      message?: { usage?: AnthropicUsage }
+      usage?: AnthropicUsage
       delta?: { type?: string; text?: string }
       error?: { message?: string }
     }
@@ -130,7 +131,7 @@ export function createAnthropicStreamParser(emit: (e: AnthropicStreamEvent) => v
 
     switch (payload.type) {
       case 'message_start':
-        inputTokens = payload.message?.usage?.input_tokens ?? 0
+        usage = payload.message?.usage ?? {}
         return
       case 'content_block_delta':
         if (payload.delta?.type === 'text_delta' && typeof payload.delta.text === 'string') {
@@ -138,13 +139,17 @@ export function createAnthropicStreamParser(emit: (e: AnthropicStreamEvent) => v
         }
         return
       case 'message_delta':
-        if (typeof payload.usage?.output_tokens === 'number') outputTokens = payload.usage.output_tokens
+        // 更新帧携带累计值。未返回的字段沿用起始帧，避免把缓存输入计两次。
+        usage = { ...usage, ...payload.usage }
         return
-      case 'message_stop':
-        emit({ type: 'usage', inputTokens, outputTokens }) // usage 先于 finish
+      case 'message_stop': {
+        const measured = toUsage(usage)
+        emit({ type: 'usage', inputTokens: measured.promptTokens, outputTokens: measured.completionTokens,
+          cachedTokens: measured.cachedTokens ?? 0 })
         emit({ type: 'finish' })
         finished = true
         return
+      }
       case 'error':
         // 中流错误是 HTTP 200 里的事件（如 overloaded_error）——不交给 HTTP 层兜底，直接上报并停止
         // （复核 Important 3：吞掉它会让半截文本按成功交付）
@@ -186,14 +191,15 @@ export function mapAnthropicError(status: number, bodyText: string): HttpError {
 /** Anthropic Messages 响应体的最小形状 */
 interface AnthropicMessagesResponse {
   content?: Array<{ type?: string; text?: string }>
-  usage?: { input_tokens?: number; output_tokens?: number }
+  usage?: AnthropicUsage
 }
 
-function toUsage(usage: AnthropicMessagesResponse['usage']): LLMUsage | undefined {
-  if (!usage) return undefined
-  const promptTokens = usage.input_tokens ?? 0
+function toUsage(usage: AnthropicUsage): LLMUsage {
+  const cachedTokens = usage.cache_read_input_tokens ?? 0
+  // Anthropic 把普通输入、缓存写入、缓存读取分别上报，三者都占上下文。
+  const promptTokens = (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + cachedTokens
   const completionTokens = usage.output_tokens ?? 0
-  return { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens }
+  return { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens, cachedTokens }
 }
 
 export class AnthropicProvider implements ILLMProvider {
@@ -221,7 +227,9 @@ export class AnthropicProvider implements ILLMProvider {
       // Anthropic 的 thinking 是独立块（type:'thinking'）——只取 text 块；<think> 清理保留作保险
       const textBlock = data.content?.find((b) => b.type === 'text')
       const finalContent = (textBlock?.text ?? '').replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim()
-      return { success: true, content: finalContent, usage: toUsage(data.usage) }
+      const usage = data.usage ? toUsage(data.usage) : undefined
+      req.observeUsage(usage)
+      return { success: true, content: finalContent, usage }
     }).catch((error) => {
       if (error instanceof LLMRequestBudgetError) return { success: false, content: '', error: error.message, code: error.code }
       if (error instanceof HttpError) {
@@ -283,6 +291,7 @@ export class AnthropicProvider implements ILLMProvider {
             promptTokens: e.inputTokens,
             completionTokens: e.outputTokens,
             totalTokens: e.inputTokens + e.outputTokens,
+            cachedTokens: e.cachedTokens,
           }
           opts.onTokenUsage?.(lastUsage)
         } else if (e.type === 'error') {
@@ -298,6 +307,7 @@ export class AnthropicProvider implements ILLMProvider {
       }
 
       if (streamErrored) return
+      req.observeUsage(lastUsage)
       opts.onDone(fullText.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim(), lastUsage)
     }, { canRetry: () => !emittedAny }).catch((error) => {
       if (error instanceof LLMRequestBudgetError) {

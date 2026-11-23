@@ -16,16 +16,39 @@ const cases = [
       { role: 'system', content: '规则' }, { role: 'system', content: '补充' }, { role: 'user', content: '引号"和🙂' },
     ] },
     response: { choices: [{ message: { content: '结果' } }] },
+    usageResponse: (input: number) => ({ usage: { prompt_tokens: input, completion_tokens: 5, total_tokens: input + 5,
+      prompt_tokens_details: { cached_tokens: 20 } } }),
+    streamResponse: (input: number) => [
+      { choices: [{ delta: { content: '结果' }, finish_reason: 'stop' }] },
+      { choices: [], usage: { prompt_tokens: input, completion_tokens: 5, total_tokens: input + 5,
+        prompt_tokens_details: { cached_tokens: 20 } } },
+    ],
   },
   {
     protocol: 'anthropic', provider: new AnthropicProvider(),
     input: { messages: [{ role: 'user', content: '引号"和🙂' }], system: '规则\n\n补充' },
     response: { content: [{ type: 'text', text: '结果' }] },
+    usageResponse: (input: number) => ({ usage: { input_tokens: input - 30, cache_read_input_tokens: 20,
+      cache_creation_input_tokens: 10, output_tokens: 5 } }),
+    streamResponse: (input: number) => [
+      { type: 'message_start', message: { usage: { input_tokens: input - 30, cache_read_input_tokens: 20,
+        cache_creation_input_tokens: 10, output_tokens: 1 } } },
+      { type: 'content_block_delta', delta: { type: 'text_delta', text: '结果' } },
+      { type: 'message_delta', usage: { cache_read_input_tokens: 20, output_tokens: 5 } },
+      { type: 'message_stop' },
+    ],
   },
   {
     protocol: 'gemini', provider: new GeminiProvider(),
     input: { contents: [{ role: 'user', parts: [{ text: '引号"和🙂' }] }], systemInstruction: { parts: [{ text: '规则\n\n补充' }] } },
     response: { candidates: [{ content: { parts: [{ text: '结果' }] } }] },
+    usageResponse: (input: number) => ({ usageMetadata: { promptTokenCount: input, cachedContentTokenCount: 20,
+      candidatesTokenCount: 2, thoughtsTokenCount: 3, totalTokenCount: input + 5 } }),
+    streamResponse: (input: number) => [
+      { candidates: [{ content: { parts: [{ text: '结果' }] } }],
+        usageMetadata: { promptTokenCount: input, cachedContentTokenCount: 20 } },
+      { usageMetadata: { candidatesTokenCount: 2, thoughtsTokenCount: 3, totalTokenCount: input + 5 } },
+    ],
   },
 ] as const
 
@@ -35,7 +58,7 @@ const messages = [
   { role: 'user', content: '引号"和🙂' },
 ]
 
-describe.each(cases)('$protocol 发送前请求预算', ({ protocol, provider, input, response }) => {
+describe.each(cases)('$protocol 发送前请求预算', ({ protocol, provider, input, response, usageResponse, streamResponse }) => {
   const model: ResolvedModelProfile = {
     id: 'test', name: 'test', modelName: 'test', provider: 'custom', protocol,
     baseUrl: 'https://example.test', apiKey: 'fixture', maxTokens: 4096, contextWindow: 8192, purposes: ['generation'],
@@ -87,5 +110,36 @@ describe.each(cases)('$protocol 发送前请求预算', ({ protocol, provider, i
     expect(await provider.generate({ ...model, contextWindow: 600 }, messages, options))
       .toMatchObject({ success: false, code: 'context_budget_exceeded' })
     expect(proxyFetch).not.toHaveBeenCalled()
+  })
+
+  it('用实发输入校准同一端点，缓存命中仍算入上下文，切端点或凭据独立计量', async () => {
+    const promptTokens = inputBytes + 10
+    const limited = { ...model, modelName: 'usage-calibration', maxInputTokens: inputBytes }
+    vi.mocked(proxyFetch).mockImplementation(async () => Response.json({ ...response, ...usageResponse(promptTokens) }))
+    const sent = await provider.generate(limited, messages, options)
+    expect(await provider.generate(limited, messages, options)).toMatchObject({ success: false, code: 'context_budget_exceeded' })
+    expect(sent).toMatchObject({ success: true, usage: { promptTokens, cachedTokens: 20, completionTokens: 5 } })
+    expect(proxyFetch).toHaveBeenCalledOnce()
+    expect(await provider.generate({ ...limited, baseUrl: 'https://other.example.test' }, messages, options)).toMatchObject({ success: true })
+    expect(await provider.generate({ ...limited, apiKey: 'other-fixture' }, messages, options)).toMatchObject({ success: true })
+  })
+
+  it('跨流式分帧保留实际用量，并应用于下一次请求', async () => {
+    const promptTokens = inputBytes + 10
+    const limited = { ...model, modelName: 'stream-usage-calibration', maxInputTokens: inputBytes }
+    if (protocol === 'openai') limited.baseUrl = 'https://api.openai.com/v1'
+    const events = streamResponse(promptTokens).map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('')
+    vi.mocked(proxyFetch).mockResolvedValueOnce(new Response(events))
+    const callbacks = stream()
+    await provider.generateStream(limited, messages, callbacks)
+    expect(callbacks.onError).not.toHaveBeenCalled()
+    expect(callbacks.onDone).toHaveBeenCalledExactlyOnceWith('结果', {
+      promptTokens, cachedTokens: 20, completionTokens: 5, totalTokens: promptTokens + 5,
+    })
+    if (protocol === 'openai') {
+      expect(JSON.parse(String(vi.mocked(proxyFetch).mock.lastCall?.[1]?.body)).stream_options).toEqual({ include_usage: true })
+    }
+    expect(await provider.generate(limited, messages, options)).toMatchObject({ success: false, code: 'context_budget_exceeded' })
+    expect(proxyFetch).toHaveBeenCalledOnce()
   })
 })

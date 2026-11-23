@@ -1,4 +1,4 @@
-import { ILLMProvider, LLMGenerateOptions, LLMResponse, LLMStreamOptions, ResolvedModelProfile } from './provider.interface'
+import { ILLMProvider, LLMGenerateOptions, LLMResponse, LLMStreamOptions, LLMUsage, ResolvedModelProfile } from './provider.interface'
 import { LLMModelCandidate } from '../../src/shared/ipc-channels'
 import { readListingJson, toCandidates } from './model-listing'
 import { withRetry, withStreamRetry } from './retry-handler'
@@ -9,9 +9,27 @@ import { proxyFetch } from '../net/proxy-fetch'
 import { fetchWithTimeout } from '../net/fetch-with-timeout'
 import { geminiTextInput } from '../../src/shared/llm-text-input'
 import { LLMRequestBudgetError } from '../../src/shared/llm-request-budget'
-import { serializeBudgetedTextRequest } from './request-budget'
+import { serializeBudgetedTextRequest, type BudgetedTextRequest } from './request-budget'
 
 export { toGeminiContents } from '../../src/shared/llm-text-input'
+
+interface GeminiUsage {
+  promptTokenCount?: number
+  candidatesTokenCount?: number
+  thoughtsTokenCount?: number
+  toolUsePromptTokenCount?: number
+  totalTokenCount?: number
+  cachedContentTokenCount?: number
+}
+
+function toUsage(usage?: GeminiUsage): LLMUsage | undefined {
+  if (!usage) return undefined
+  // promptTokenCount 已包含缓存输入。思考 token 计入本轮输出用量。
+  const promptTokens = usage.promptTokenCount ?? 0
+  const completionTokens = (usage.candidatesTokenCount ?? 0) + (usage.thoughtsTokenCount ?? 0)
+  return { promptTokens, completionTokens, cachedTokens: usage.cachedContentTokenCount ?? 0,
+    totalTokens: usage.totalTokenCount ?? promptTokens + completionTokens + (usage.toolUsePromptTokenCount ?? 0) }
+}
 
 /** 带 HTTP 状态码的错误对象，用于重试判断 */
 class HttpError extends Error {
@@ -37,19 +55,19 @@ function serializeGeminiRequest(model: ResolvedModelProfile, messages: Array<{ r
 export class GeminiProvider implements ILLMProvider {
 
   async generate(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMGenerateOptions): Promise<LLMResponse> {
-    let body: string | undefined
+    let request: BudgetedTextRequest | undefined
     return withRetry(async () => {
       const baseUrl = model.baseUrl.replace(/\/$/, '')
       const url = `${baseUrl}/v1beta/models/${model.modelName}:generateContent`
 
-      body ??= serializeGeminiRequest(model, messages, opts)
+      const prepared = request ??= serializeGeminiRequest(model, messages, opts)
       const res = await proxyFetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-goog-api-key': model.apiKey,
         },
-        body,
+        body: prepared.body,
       })
 
       if (!res.ok) {
@@ -64,16 +82,12 @@ export class GeminiProvider implements ILLMProvider {
 
       const data = await res.json() as {
         candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
-        usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number }
+        usageMetadata?: GeminiUsage
       }
 
       const text = (data.candidates?.[0]?.content?.parts ?? []).filter(part => !part.thought).map(part => part.text ?? '').join('')
-      const usage = data.usageMetadata ? {
-        promptTokens: data.usageMetadata.promptTokenCount ?? 0,
-        completionTokens: data.usageMetadata.candidatesTokenCount ?? 0,
-        totalTokens: data.usageMetadata.totalTokenCount ?? 0,
-        cachedTokens: 0, // Gemini 无缓存命中计数字段（缓存机制不同）
-      } : undefined
+      const usage = toUsage(data.usageMetadata)
+      prepared.observeUsage(usage)
 
       if (!text.trim()) return { success: false, content: '', error: t('error.llmEmptyResponse') }
       return { success: true, content: text, usage }
@@ -95,19 +109,19 @@ export class GeminiProvider implements ILLMProvider {
   }
 
   async generateStream(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMStreamOptions): Promise<void> {
-    let body: string | undefined
+    let request: BudgetedTextRequest | undefined
     await withStreamRetry(async () => {
       const baseUrl = model.baseUrl.replace(/\/$/, '')
       const url = `${baseUrl}/v1beta/models/${model.modelName}:streamGenerateContent?alt=sse`
 
-      body ??= serializeGeminiRequest(model, messages, opts)
+      const prepared = request ??= serializeGeminiRequest(model, messages, opts)
       const res = await proxyFetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-goog-api-key': model.apiKey,
         },
-        body,
+        body: prepared.body,
         signal: opts.signal,
       })
 
@@ -134,7 +148,7 @@ export class GeminiProvider implements ILLMProvider {
       let fullText = ''
       let failedChunkCount = 0
       let buffer = '' // 跨 read 边界的行缓冲
-      let usage: { promptTokens: number; completionTokens: number; totalTokens: number } | undefined
+      let usageMetadata: GeminiUsage | undefined
 
       const hasMore = true
       while (hasMore) {
@@ -152,7 +166,7 @@ export class GeminiProvider implements ILLMProvider {
           try {
             const parsed = JSON.parse(json) as {
               candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
-              usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number }
+              usageMetadata?: GeminiUsage
             }
             for (const part of parsed.candidates?.[0]?.content?.parts ?? []) {
               if (!part.text) continue
@@ -160,11 +174,7 @@ export class GeminiProvider implements ILLMProvider {
               else { fullText += part.text; opts.onChunk(part.text) }
             }
             if (parsed.usageMetadata) {
-              usage = {
-                promptTokens: parsed.usageMetadata.promptTokenCount ?? 0,
-                completionTokens: parsed.usageMetadata.candidatesTokenCount ?? 0,
-                totalTokens: parsed.usageMetadata.totalTokenCount ?? 0,
-              }
+              usageMetadata = { ...usageMetadata, ...parsed.usageMetadata }
             }
           } catch (parseError) {
             failedChunkCount++
@@ -184,6 +194,8 @@ export class GeminiProvider implements ILLMProvider {
       if (failedChunkCount > 0) {
         logger.warn('LLM:Stream', t('log.llmStream.chunkParseFailures').replace('{n}', String(failedChunkCount)))
       }
+      const usage = toUsage(usageMetadata)
+      prepared.observeUsage(usage)
       if (!fullText.trim()) { opts.onError(t('error.llmEmptyResponse')); return }
       opts.onDone(fullText, usage)
     }).catch((error) => {

@@ -105,7 +105,7 @@
 
 - [x] 在独立临时库测试 fresh/upgrade、事件追加、revision CAS、blob 引用与事务回滚，并实现会话仓储。
 - [x] 实现旧 archive、originals、rewound 与 subSessions 的影子导入；核对消息/内容 hash，测试损坏原文和未知项目归属。
-- [ ] 完成统一请求预算与能力快照。已覆盖 8K/32K/128K/1M、独立输入和输出上限、未知 tokenizer 回退、CCR 小模型分块及厂商文本请求的发送前校验。端点能力和实发用量校准、非文本计量待接入。
+- [ ] 完成统一请求预算与能力快照。已覆盖 8K/32K/128K/1M、独立输入和输出上限、未知 tokenizer 回退、CCR 小模型分块、文本请求的发送前校验及用量回报校准。端点能力、远端厂商实发用量及非文本计量待验收。
 - [ ] 接入 `/compact` 预览/提交/恢复和自动阈值。手动命令、聊天首轮及工具续行自动阈值已接入旧归档和试点 SQLite。试点空闲时准备本地闭合范围，远端厂商和桌面联合实测待完成。
 - [ ] 将 engine 每个工具循环与工作流模型调用接入发送前最终校验。主聊天、子 Agent 和写稿工作流的文本出站已接入渲染端预检和主进程厂商封套终检，图像与原生工具请求仍待接入。
 - [ ] 关闭旧副作用式 shared.md 写入，先把候选事件交 outbox。试点压缩和重生成已切换，未启用账本的旧会话仍沿用兼容路径。
@@ -150,7 +150,8 @@
 - OpenAI 兼容、Anthropic 和 Gemini 的流式与非流式请求在协议转换后检查完整文本输入。计入合并后的系统提示、消息封套及消息内的文本工具协议。预算和 HTTP 请求共用已序列化的输入，网络重试复用已生成的请求体。隐式输出按剩余窗口收紧，显式预留放不下时返回预算错误。
 - CCR 规划分块时共用厂商文本封套。普通 Agent 工具轮超限时，若还有可移除的历史，使用必需消息重试一次。保留用户原任务及有副作用的工具调用与结果，验证预算重试没有重复执行测试工具。工作流流式请求使用所选路由，预算拒绝后通用重试封装停止重发同一份输入。
 - Windows 本地 384 个测试文件通过，共 4,103 项通过、1 项跳过。独立契约 71 项通过。应用和 core 类型检查、Lint、架构边界检查及 Vite 生产构建通过。
-- 原生工具和附件计量、端点能力核验与实发用量校准仍待验收。CCR 作业的调用额度独立于普通聊天的续行判定。
+- 原生工具和附件计量、端点能力核验与远端厂商实际用量仍待验收。CCR 作业的调用额度独立于普通聊天的续行判定。
+- [x] 文本请求用量校准。三个协议的流式与非流式响应把厂商回报的完整输入交给主进程预算服务。仅补足观察到的低估，按协议、端点、模型和凭据隔离，主进程保留最近 30 分钟的低估样本，继续使用保守安全余量。缓存输入仍占上下文。OpenAI 官方端点请求流式用量并读到结束标记或 EOF，兼容端点读取主动返回的用量。Anthropic 合并普通、缓存读写输入，Gemini 记录缓存输入与思考输出。Windows 定向测试 4 个文件、40 项通过，使用合成厂商响应。协议字段见 [OpenAI](https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events)、[Anthropic](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) 和 [Gemini](https://ai.google.dev/api/generate-content)。
 - [x] 子 Agent 与写稿工作流文本出站。渲染端按当前模型配置和协议封套预检，预算拒绝通过统一错误码返回。主进程复用同一输出预算，按实际请求体里的文本输入再次校验。`pnpm exec vitest run src/stores/llm-store.temperature.test.ts electron/llm/request-budget.test.ts src/services/workflows/file-import-inference.test.ts src/services/agent/subagent/runner.test.ts src/services/workflows/workflow-utils.test.ts --silent=passed-only` 通过 69 项。
 
 #### P1 手动压缩实施记录

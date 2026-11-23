@@ -33,6 +33,7 @@ export class OpenAICompatibleStreamAdapter implements InternalStreamAdapter {
   private parser: ReturnType<typeof createParser>
   private started = false
   private finished = false
+  private choiceFinished = false
   private finishReason: InternalStreamFinishReason = 'stop'
   private usage: LLMUsage | undefined
   private readonly tools = new Map<number, ToolBuffer>()
@@ -55,6 +56,7 @@ export class OpenAICompatibleStreamAdapter implements InternalStreamAdapter {
   }
 
   private handlePayload(payload: Record<string, unknown>): void {
+    if (this.finished) return
     if (payload.error) {
       const err = payload.error as { message?: string; code?: string; status?: number }
       const status = Number(err.status ?? 0)
@@ -68,6 +70,8 @@ export class OpenAICompatibleStreamAdapter implements InternalStreamAdapter {
     }
 
     this.usage = mapUsage(payload.usage as Record<string, unknown> | undefined) ?? this.usage
+    // finish_reason 结束内容，官方用量可能位于下一帧。等到 [DONE] 或 EOF 再交付最终回执。
+    if (this.choiceFinished) return
 
     const choices = payload.choices as Array<Record<string, unknown>> | undefined
     const choice = choices?.[0]
@@ -106,7 +110,7 @@ export class OpenAICompatibleStreamAdapter implements InternalStreamAdapter {
     const finish = choice.finish_reason
     if (typeof finish === 'string') {
       this.finishReason = this.tools.size > 0 ? 'tool_use' : finish === 'length' ? 'length' : 'stop'
-      this.completeToolsAndFinish()
+      this.choiceFinished = true
     }
   }
 

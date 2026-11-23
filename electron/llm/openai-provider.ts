@@ -12,7 +12,7 @@ import type { InternalStreamEvent } from '../../src/shared/llm-stream-events'
 import type { LLMUsage } from './provider.interface'
 import { openAITextInput } from '../../src/shared/llm-text-input'
 import { LLMRequestBudgetError } from '../../src/shared/llm-request-budget'
-import { serializeBudgetedTextRequest } from './request-budget'
+import { serializeBudgetedTextRequest, type BudgetedTextRequest } from './request-budget'
 
 /** 带 HTTP 状态码的错误对象，用于重试判断 */
 class HttpError extends Error {
@@ -24,11 +24,13 @@ class HttpError extends Error {
   }
 }
 
-function serializeChatRequest(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMGenerateOptions, stream: boolean) {
+function serializeChatRequest(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMGenerateOptions, stream: boolean, url: string) {
   return serializeBudgetedTextRequest(model, opts, openAITextInput(messages), maxTokens => ({
     model: model.modelName,
     max_tokens: maxTokens,
     stream,
+    // 官方端点需显式请求流式用量。兼容端点沿用原协议参数，仍读取实际返回的用量。
+    ...(stream && new URL(url).origin === 'https://api.openai.com' ? { stream_options: { include_usage: true } } : {}),
     // DeepSeek 思考模式下温度无效，继续沿用厂商原有参数分支。
     ...(opts.thinking ? { thinking: { type: 'enabled' } } : { temperature: opts.temperature }),
     response_format: opts.responseFormat,
@@ -37,17 +39,17 @@ function serializeChatRequest(model: ResolvedModelProfile, messages: Array<{ rol
 
 export class OpenAIProvider implements ILLMProvider {
   async generate(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMGenerateOptions): Promise<LLMResponse> {
-    let body: string | undefined
+    let request: BudgetedTextRequest | undefined
     return withRetry(async () => {
       const url = buildOpenAIUrl(model.baseUrl, 'chat')
-      body ??= serializeChatRequest(model, messages, opts, false)
+      const prepared = request ??= serializeChatRequest(model, messages, opts, false, url)
       const res = await proxyFetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${model.apiKey}`,
         },
-        body,
+        body: prepared.body,
       })
 
       if (!res.ok) {
@@ -75,17 +77,15 @@ export class OpenAIProvider implements ILLMProvider {
       let finalContent = data.choices?.[0]?.message?.content ?? ''
       finalContent = finalContent.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim()
 
+      const usage = data.usage ? {
+        promptTokens: data.usage.prompt_tokens,
+        completionTokens: data.usage.completion_tokens,
+        totalTokens: data.usage.total_tokens,
+        cachedTokens: data.usage.prompt_cache_hit_tokens ?? data.usage.prompt_tokens_details?.cached_tokens ?? 0,
+      } : undefined
+      prepared.observeUsage(usage)
       if (!finalContent) return { success: false, content: '', error: t('error.llmEmptyResponse') }
-      return {
-        success: true,
-        content: finalContent,
-        usage: data.usage ? {
-          promptTokens: data.usage.prompt_tokens,
-          completionTokens: data.usage.completion_tokens,
-          totalTokens: data.usage.total_tokens,
-          cachedTokens: data.usage.prompt_cache_hit_tokens ?? data.usage.prompt_tokens_details?.cached_tokens ?? 0,
-        } : undefined,
-      }
+      return { success: true, content: finalContent, usage }
     }).catch((error) => {
       if (error instanceof LLMRequestBudgetError) return { success: false, content: '', error: error.message, code: error.code }
       // withRetry 耗尽重试后返回友好的错误
@@ -107,17 +107,17 @@ export class OpenAIProvider implements ILLMProvider {
   async generateStream(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMStreamOptions): Promise<void> {
     // 已输出内容标记：中途断流（网络错误）不得重试——重试会重复推送已输出前缀
     let emittedAny = false
-    let body: string | undefined
+    let request: BudgetedTextRequest | undefined
     await withStreamRetry(async () => {
       const url = buildOpenAIUrl(model.baseUrl, 'chat')
-      body ??= serializeChatRequest(model, messages, opts, true)
+      const prepared = request ??= serializeChatRequest(model, messages, opts, true, url)
       const res = await proxyFetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${model.apiKey}`,
         },
-        body,
+        body: prepared.body,
         signal: opts.signal,
       })
 
@@ -204,6 +204,7 @@ export class OpenAIProvider implements ILLMProvider {
         if (!consumeEvents(adapter.push(decoder.decode(value, { stream: true })))) return
       }
       if (!consumeEvents(adapter.flush())) return
+      prepared.observeUsage(lastUsage)
 
       if (isThinking) {
         const closeTag = '</think>'
