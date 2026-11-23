@@ -10,6 +10,7 @@ import { defaultAgentRuntimePorts, buildRuntimeAgentTool, type AgentRuntimePorts
  * 无 offset/limit 的全量读路径保持原样（行为兼容：读去重桩 / applyReadWindow 截断提示）。
  */
 import { t } from '../../../shared/locale'
+import { AGENT_RESULT_URI_PREFIX, getAgentResultHash } from '../../../shared/agent-result-reference'
 import { validatePath } from './safe-path'
 import type { ReadFileRangeOptions } from '../../../shared/ipc-channels'
 import { isVelaProtocol } from '../../vela-protocol'
@@ -144,9 +145,21 @@ return buildRuntimeAgentTool(configuredPorts, {
   },
   requiresConfirmation: false,
   execute: async (args, ports) => {
-    const filePath = args.file_path as string
+    const filePath = typeof args.file_path === 'string' ? args.file_path : ''
     // offset/limit 解析必须先于去重短路判断（P0-1 契约：短路豁免条件 = !args.offset && !args.limit）
     const { windowed, offset, limit, rangeOptions } = parseReadRange(args)
+    if (filePath.startsWith(AGENT_RESULT_URI_PREFIX)) {
+      if (!getAgentResultHash(filePath) || !ports.resultConversationId) {
+        return { success: false, content: '', error: t('error.agentResultUnavailable') }
+      }
+      // 结果回读始终分页和复验，避免文件去重桩代替原文。
+      const resultLimit = Math.min(limit, READ_MAX_CHARS)
+      const result = await ports.io.invoke('fs:agent-result-read', filePath, ports.resultConversationId, {
+        offset, limit: resultLimit,
+      })
+      if (!result.success) return { success: false, content: '', error: result.error ?? t('error.agentResultUnavailable') }
+      return { success: true, content: composeWindowedRead(result.content, result, offset, resultLimit) }
+    }
     const project = ports.project.current()
     if (!project) {
       return { success: false, content: '', error: t('error.noProject') }

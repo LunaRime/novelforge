@@ -405,6 +405,7 @@ describe('工具续行按预算引用只读结果', () => {
     const sourceHash = 'a'.repeat(64)
     const writeResult = vi.fn(async () => mode === 'failed' ? { success: false } : {
       success: true, path: `C:\\Local\\agent-results\\${sourceHash}.txt`, sourceHash: mode === 'unchecked' ? undefined : sourceHash,
+      reference: { uri: `agent-result://${sourceHash}`, conversationId: 'source-chat' },
     })
     const results = await runLoopWithResponses([
       '<tool_call>{"name":"budget_read","arguments":{}}</tool_call>\n<tool_call>{"name":"budget_write","arguments":{}}</tool_call>',
@@ -426,10 +427,14 @@ describe('工具续行按预算引用只读结果', () => {
       } else {
         const reply = lastUserMessage(results.messagesLog, 1)
         expect(reply).toContain('回读证据')
-        expect(reply).toContain(`${sourceHash}.txt`)
+        expect(reply).toContain(`agent-result://${sourceHash}`)
+        expect(reply).not.toContain('C:\\Local')
         expect(reply).toContain(`SHA-256: ${sourceHash}`)
         expect(reply).toContain('完成写入，回执 receipt-W')
         expect(reply).not.toContain('末尾原文')
+        expect(results.callbacks.onDone.mock.lastCall?.[1]).toContainEqual(expect.objectContaining({
+          toolName: 'budget_read', resultReference: { uri: `agent-result://${sourceHash}`, conversationId: 'source-chat' },
+        }))
         expect(results.callbacks.onError).not.toHaveBeenCalled()
       }
     }

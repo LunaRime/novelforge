@@ -10,6 +10,8 @@ import type { skillRegistry } from './skill-registry'
 
 /** Capabilities consumed by the renderer agent. No Zustand state/actions escape this contract. */
 export interface AgentRuntimePorts {
+  /** 发起工具调用时绑定的会话，工具参数不能覆盖。 */
+  resultConversationId?: string
   tools: Pick<ReturnType<typeof createToolRegistry>, 'get' | 'listAll' | 'generateToolPrompt'>
   skills?: Pick<typeof skillRegistry, 'get' | 'listAll'>
   io: Pick<typeof ipc, 'invoke'> & {

@@ -1,10 +1,11 @@
-import { isAgentResultSourceHash, type AgentResultWriteReceipt } from '../../shared/agent-result-reference'
+import { getAgentResultHash, isAgentResultReference, isAgentResultSourceHash, type AgentResultReference, type AgentResultWriteReceipt } from '../../shared/agent-result-reference'
 import { t } from '../../shared/locale'
 import type { LLMMessage } from './agent-engine'
 import { stripDsmlTokens } from './dsml-tool-calls'
 import { truncateToTokenBudget } from './token-budget'
 
 interface ReadResult {
+  callId: string
   toolName: string
   content: string
 }
@@ -12,6 +13,17 @@ interface ReadResult {
 export interface ToolObservationPart {
   observation: string
   readResult?: ReadResult
+  referenceLink?: { callId: string; reference: AgentResultReference }
+}
+
+/** 在旧绝对路径与持久引用之间选取可交给 read_file 的值。 */
+export function getToolResultLocator(receipt: AgentResultWriteReceipt) {
+  if (!receipt.success) return null
+  if (receipt.reference) {
+    if (!isAgentResultReference(receipt.reference) || getAgentResultHash(receipt.reference.uri) !== receipt.sourceHash) return null
+    return { locator: receipt.reference.uri, reference: receipt.reference }
+  }
+  return receipt.path ? { locator: receipt.path, reference: undefined } : null
 }
 
 export interface ToolObservationBatch {
@@ -67,21 +79,23 @@ export async function stageToolObservationReferences(
   const receipts = new Map<string, AgentResultWriteReceipt>()
   for (const candidate of candidates) {
     if (stopped()) return null
-    const { content, toolName } = candidate.source
+    const { content, toolName, callId } = candidate.source
     const receipt: AgentResultWriteReceipt = receipts.get(content) ?? await writeResult(content).catch(() => ({ success: false }))
     receipts.set(content, receipt)
     if (stopped()) return null
-    const { path, sourceHash } = receipt
-    if (!receipt.success || !path || !isAgentResultSourceHash(sourceHash) || sanitizeObservation(path) !== path) continue
+    const location = getToolResultLocator(receipt)
+    const { sourceHash } = receipt
+    if (!location || !isAgentResultSourceHash(sourceHash) || sanitizeObservation(location.locator) !== location.locator) continue
 
-    const note = referenceLabel.replace('{hash}', sourceHash).replace('{path}', () => path)
+    const note = referenceLabel.replace('{hash}', sourceHash).replace('{path}', () => location.locator)
     const before = staged.get(candidate.message) ?? { message: candidate.message, batch: candidate.batch }
     const excerpt = sanitizeObservation(truncateToTokenBudget(content, REFERENCE_EXCERPT_TOKENS))
-    const withExcerpt = buildReferenceObservation(before, candidate.index, toolName, note, excerpt)
+    const referenceLink = location.reference ? { callId, reference: location.reference } : undefined
+    const withExcerpt = buildReferenceObservation(before, candidate.index, toolName, note, excerpt, referenceLink)
     const previousCost = measure(before.message)
     // 当前引用带摘录就能填平缺口时保留摘录，否则先尝试更紧凑的引用。
     const replacement = previousCost - measure(withExcerpt.message) >= deficit || !excerpt
-      ? withExcerpt : buildReferenceObservation(before, candidate.index, toolName, note, '')
+      ? withExcerpt : buildReferenceObservation(before, candidate.index, toolName, note, '', referenceLink)
     const savings = previousCost - measure(replacement.message)
     if (savings <= 0) continue
     staged.set(candidate.message, replacement)
@@ -91,10 +105,13 @@ export async function stageToolObservationReferences(
   return null
 }
 
-function buildReferenceObservation(before: ObservationReplacement, index: number, toolName: string, note: string, excerpt: string): ObservationReplacement {
+function buildReferenceObservation(
+  before: ObservationReplacement, index: number, toolName: string, note: string, excerpt: string,
+  referenceLink: ToolObservationPart['referenceLink'],
+): ObservationReplacement {
   const parts = [...before.batch.parts]
   const body = excerpt ? `${note}\n\n${excerpt}` : note
-  parts[index] = { observation: `<tool_result name="${toolName}">\n${body}\n</tool_result>` }
+  parts[index] = { observation: `<tool_result name="${toolName}">\n${body}\n</tool_result>`, referenceLink }
   return {
     message: { ...before.message, content: formatToolObservation(parts.map(part => part.observation), before.batch.diagnosis) },
     batch: { ...before.batch, parts },

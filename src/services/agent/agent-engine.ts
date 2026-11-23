@@ -13,7 +13,7 @@ import type { RuntimeEvent } from '../../core'
  */
 
 import { t } from '../../shared/locale'
-import { AGENT_RESULT_MAX_CHARS, type AgentResultWriteReceipt } from '../../shared/agent-result-reference'
+import { AGENT_RESULT_MAX_CHARS, type AgentResultReference, type AgentResultWriteReceipt } from '../../shared/agent-result-reference'
 import { LLMRequestBudgetError } from '../../shared/llm-request-budget'
 import type { LLMProtocol } from '../../shared/llm-protocols'
 import { canExecuteConcurrently, requiresToolApproval, waitForToolApproval } from '../../core'
@@ -29,7 +29,7 @@ import { createChatInputMeter, needsAutomaticCompaction } from './auto-compactio
 import { MAX_PARALLEL_READ_TOOLS } from './tool-scheduling'
 import { createToolProtocolStreamFilter } from './tool-protocol-stream-filter'
 import { parseBareJsonToolCalls } from './bare-json-tool-calls'
-import { formatToolObservation, sanitizeObservation, stageToolObservationReferences, type ToolObservationBatch, type ToolObservationPart } from './tool-observation'
+import { formatToolObservation, getToolResultLocator, sanitizeObservation, stageToolObservationReferences, type ToolObservationBatch, type ToolObservationPart } from './tool-observation'
 import {
   buildUnparsedDsmlError,
   containsDsmlMarkup,
@@ -85,6 +85,8 @@ export interface ToolCallInfo {
   arguments: Record<string, unknown>
   status: 'pending' | 'running' | 'completed' | 'failed' | 'waiting_confirm'
   result?: string
+  /** 主进程确认的持久结果，随会话归档保存。 */
+  resultReference?: AgentResultReference
   error?: string
   /** Tool 来源标记 */
   source?: string
@@ -112,6 +114,8 @@ export interface AgentEngineCallbacks {
   onToolCallStart: (toolCall: ToolCallInfo) => void
   /** Tool 调用完成 */
   onToolCallComplete: (toolCall: ToolCallInfo) => void
+  /** 仅在实际选用持久引用时通知，保留原工具执行状态。 */
+  onToolResultReference?: (toolCall: ToolCallInfo) => void
   /** Tool 需要用户确认 */
   onToolCallConfirmRequired: (toolCall: ToolCallInfo) => Promise<boolean>
   /** 进度更新 */
@@ -211,6 +215,17 @@ export async function runAgentLoop(
   deps?: AgentEngineDeps,
 ): Promise<void> {
   const allToolCalls: ToolCallInfo[] = []
+  const recordResultReferences = (parts: ToolObservationPart[]) => {
+    for (const { referenceLink } of parts) {
+      if (!referenceLink) continue
+      const { callId, reference } = referenceLink
+      const index = allToolCalls.findIndex(call => call.id === callId)
+      if (index < 0 || allToolCalls[index].resultReference?.uri === reference.uri) continue
+      const updated = { ...allToolCalls[index], resultReference: reference }
+      allToolCalls[index] = updated
+      callbacks.onToolResultReference?.(updated)
+    }
+  }
   const allArtifacts: RuntimeEvent[] = []
   const tools = deps?.tools ?? deps?.runtime?.tools ?? toolRegistry
   const postProcessor = deps?.runtime || deps?.tools ? new OutputPostProcessor() : outputPostProcessor
@@ -295,6 +310,7 @@ export async function runAgentLoop(
         for (const [original, replacement] of replacements) {
           toolObservations.delete(original)
           toolObservations.set(replacement.message, replacement.batch)
+          recordResultReferences(replacement.batch.parts)
         }
         budgetedMessages = selectBudgetedMessages()
       }
@@ -591,6 +607,7 @@ export async function runAgentLoop(
     }
     if (stopped()) return finishStopped()
 
+    recordResultReferences(observationParts)
     // 将所有 tool 结果作为 user role 的 observation 注入
     // 加上明确提示，防止 LLM 误以为这是用户新发言
     const observation: LLMMessage = {
@@ -770,11 +787,13 @@ async function executeToolJob(
       const shouldSpill = estimateTokens(rawContent) > TOOL_RESULT_MAX_TOKENS && rawContent.length <= AGENT_RESULT_MAX_CHARS
       if (shouldSpill && deps?.writeResult) {
         const writeRes = await deps.writeResult(rawContent)
-        if (writeRes.success && writeRes.path) {
+        const location = getToolResultLocator(writeRes)
+        if (location) {
           const summary = truncateToTokenBudget(rawContent, RESULT_SUMMARY_MAX_TOKENS)
           return {
-            observation: `<tool_result name="${tc.name}">\n${t('engine.resultSpilledToDisk').replace('{total}', String(estimateTokens(rawContent))).replace('{path}', writeRes.path)}\n\n${sanitizeObservation(summary)}\n</tool_result>`,
+            observation: `<tool_result name="${tc.name}">\n${t('engine.resultSpilledToDisk').replace('{total}', String(estimateTokens(rawContent))).replace('{path}', () => location.locator)}\n\n${sanitizeObservation(summary)}\n</tool_result>`,
             artifacts,
+            referenceLink: location.reference ? { callId: info.id, reference: location.reference } : undefined,
           }
         }
         return {
@@ -793,7 +812,7 @@ async function executeToolJob(
         // read_file 已分段，并承担回读引用的职责，避免把其结果反复变成新引用。
         readResult: deps.retainReadResults && tool.isReadOnly && !requiresToolApproval(tool) && tc.name !== 'read_file'
           && !shouldSpill && rawContent.length <= AGENT_RESULT_MAX_CHARS && rawContent.trim()
-          ? { toolName: tc.name, content: rawContent } : undefined,
+          ? { callId: info.id, toolName: tc.name, content: rawContent } : undefined,
       }
     }
     return {
