@@ -467,7 +467,9 @@ export class ConversationRepository implements ConversationCheckpointPort {
       if (!payload) return { status: 'unavailable' }
       const child = this.createRootChat({ conversationId: childId, branchId: LEGACY_CHAT_BRANCH_ID, projectId: source.projectId })
       const archiveRef = this.storeBlob(Buffer.from(view.archive))
-      const originalsRef = view.originals !== null ? this.storePilotOriginals(view.originals) : null
+      // 分叉没有改动原文时复用已核验的引用。合并文件损坏时，子会话也能从独立批次读取。
+      const originalsRef = view.originals === current.originals ? this.pilotRow(source.conversationId)?.originals_ref ?? null
+        : view.originals === null ? null : this.storePilotOriginals(view.originals)
       const events = pilotArchiveEvents({ ...payload, messages: [] }, payload, requestHash)
       events.push({ eventId: `pilot:${requestHash}:view`, kind: 'archive-view', role: null,
         createdAtMs: payload.updatedAt, payload: { kind: 'blob', ref: archiveRef } })

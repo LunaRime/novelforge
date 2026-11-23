@@ -140,7 +140,9 @@
 - [x] 工具对账和容量验证。`pnpm exec vitest run src/contracts/conversation-ledger-scale.contract.test.ts src/contracts/conversation-pilot.contract.test.ts electron/agent-context/tool-result-reconciliation.test.ts electron/agent-context/pilot-tool-references.test.ts --silent=passed-only` 通过 18 项。10 万条旧消息经试点导入、压缩、重生成、分叉及重开后按 SHA-256 核对原文和工具结果。另用 200 个会话验证隔离，用真实 SQLite 页数限制和竞争连接复现 `SQLITE_FULL`、`SQLITE_BUSY`。
 - [x] 重启恢复与回执核验。读取活动检查点时复核有序来源事件清单。重放已经提交的旧操作只确认回执，保留已经恢复的较新水位。`pnpm exec vitest run src/contracts/conversation-pilot.contract.test.ts electron/controllers/fs-conversation-pilot.test.ts --silent=passed-only` 通过 8 项，`pnpm exec vitest run src/stores/agent-store.test.ts --silent=passed-only` 通过 130 项。
 - [x] 活动原文分卷故障。新写入的标准分卷保存独立批次引用。合并文件损坏后，重启可从批次重组，并复核完整 SHA-256 与字节数。缺失批次时返回不可用并保留损坏文件。旧格式继续按原始字节读取，既有仅有合并文件的分卷需要完整原件。Windows 定向运行试点、容量和主进程入口契约，3 个文件、14 项通过。
-- [ ] 试点完整矩阵。两个实际桌面窗口、远端厂商使用量实测仍待联合验收。物理磁盘无法写入时，新的待写意图只能保留在内存至磁盘恢复。
+- [x] 损坏分卷恢复后的分叉。子会话复用字节相同且已核验的原文引用。分叉与重放在合并文件损坏的情况下通过，原损坏文件留存。Windows 定向运行试点、容量和主进程入口契约，3 个文件、14 项通过。
+- [x] Electron 双窗口 IPC 并发。Electron 43.8.4 下两个独立渲染进程经生产 preload 及主进程会话通道读取相同会话版本，并发写入只提交一次，另一个窗口收到冲突。两窗口回读同一水位，重放返回原回执，冻结旧档字节一致。证据来自隔离应用数据目录和两个隐藏测试窗口。
+- [ ] 试点完整矩阵。正式聊天面板的双窗口操作和远端厂商用量仍待联合验收。物理磁盘无法写入时，新的待写意图只能保留在内存至磁盘恢复。
 
 #### P1 请求预算实施记录
 

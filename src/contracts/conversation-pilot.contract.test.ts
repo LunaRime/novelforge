@@ -157,7 +157,13 @@ describe('会话账本试点', () => {
     writeFileSync(blobPath(originals), '{损坏分卷')
     const restarted = openConversationRepository(dbDir)
     try {
-      expect(restarted.readPilot(conversationId)).toMatchObject({ status: 'active', archive: compacted, originals })
+      const recovered = restarted.readPilot(conversationId)
+      expect(recovered).toMatchObject({ status: 'active', archive: compacted, originals })
+      if (recovered.status !== 'active') throw new Error('分卷未恢复')
+      const fork = { childId: 'recovered-child', source: recovered.source, operationId: 'fork-recovered', through: null, title: '恢复后分叉' }
+      const child = restarted.forkPilot(fork)
+      expect(child).toMatchObject({ status: 'active', originals })
+      expect(restarted.forkPilot(fork)).toEqual(child)
       expect(readFileSync(blobPath(originals), 'utf8')).toBe('{损坏分卷')
       rmSync(blobPath(JSON.stringify([messages[0]])))
       expect(restarted.readPilot(conversationId)).toEqual({ status: 'unavailable' })
