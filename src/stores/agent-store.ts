@@ -14,16 +14,17 @@ import { detectWritingIntent, type WritingIntent } from '../services/agent/writi
 import { buildRoleplaySystemPrompt } from '../services/roleplay-prompt'
 import { useCharacterStore } from './character-store'
 import { skillRegistry } from '../services/agent/skill-registry'
-import { getAllSlashCommands, isContextCommand, parseSlashCommand, parseMentions, mentionsToToolCalls, writingSlashCommands } from '../services/agent/intent-router'
+import { getAllSlashCommands, isContextCommand, isLedgerCommand, parseSlashCommand, parseMentions, mentionsToToolCalls, writingSlashCommands } from '../services/agent/intent-router'
 import { toolRegistry } from '../services/agent/tool-registry'
 import { captureAgentProject, getAgentRuntimePorts, type AgentRuntimePorts } from '../services/agent/runtime-ports'
 import { evaluateApproval, loadApprovalRules, appendApprovalRule, ruleFromApproval, type ApprovalDecision } from '../services/agent/approval'
-import type { RuntimeEvent } from '../core'
+import type { ChatBranchSnapshot, RuntimeEvent } from '../core'
+import type { ConversationPilotFork, ConversationPilotRead, ConversationPilotWrite } from '../shared/conversation-pilot'
 import { estimateTokens, truncateToTokenBudget, initTokenEngine } from '../services/agent/token-budget'
 import { retrieveContextForQuery, DEFAULT_RAG_CONFIG, getRAGSummary } from '../services/agent/rag-context-provider'
 import { calculateCost } from '../services/llm/prompt-cache'
 import { serializeArchive, parseArchive, selectCompressionBatch, prependCompactionReceipts, computeConversationDependencyHash, captureCompactionSource, type CompressedBatch } from '../services/agent/archive-codec'
-import { writeBatchOriginal, readBatchOriginal, deleteBatchOriginal, deleteBatchOriginals, deleteAllOriginals, copyAllOriginals } from '../services/agent/compaction-originals'
+import { writeBatchOriginal, readBatchOriginal, deleteBatchOriginal, deleteBatchOriginals, deleteAllOriginals, copyAllOriginals, updateLedgerOriginals } from '../services/agent/compaction-originals'
 import { computePrefixFingerprint } from '../services/agent/prefix-accounting'
 import {
   resetPrefixBaseline, peekPrefixChange, updatePrefixBaseline, getLastCachedTokens,
@@ -50,7 +51,7 @@ import type { LLMGenerateFn } from '../services/agent/agent-engine'
 import { isCompactCommand, selectClosedCompactionBatch } from '../services/agent/compact-command'
 import { createChatInputMeter, getChatInputLimits, needsAutomaticCompaction, planAutomaticCompaction } from '../services/agent/auto-compaction-budget'
 import { isAgentResultReference } from '../shared/agent-result-reference'
-import type { ManualCompactionView } from '../services/agent/manual-compaction'
+import { createCompactionAnchor, prepareManualRestore, type ManualCompactionView } from '../services/agent/manual-compaction'
 import { createManualCompactionSession } from '../services/agent/manual-compaction-session'
 import { toast } from '../components/ui/Toast'
 
@@ -59,6 +60,25 @@ import { toast } from '../components/ui/Toast'
 import type { AgentMessage, RewoundBranch, SendObservation, AgentConversation } from '../shared/agent-conversation'
 export type { AgentMode, AgentMessage, RewoundBranch, SendObservation, AgentConversation } from '../shared/agent-conversation'
 
+type LedgerPending = {
+  request: ConversationPilotWrite
+  restored?: true
+  afterSaved?: () => boolean
+  retryIfCurrent?: () => boolean
+  unknownReceipt?: boolean
+}
+type LedgerForkPending = { request: ConversationPilotFork; openIfCurrent: () => boolean }
+const ledgerBlockText = { conflict: 'cmd.ledgerConflict', invalid: 'cmd.ledgerInvalid', uncertain: 'cmd.ledgerUncertain' } as const
+type LedgerSession = {
+  source?: ChatBranchSnapshot
+  activationArchive?: string
+  archive?: string | null
+  originals?: string | null
+  pending?: LedgerPending
+  pendingFork?: LedgerForkPending
+  blocked?: keyof typeof ledgerBlockText
+}
+
 // ===== Store 状态接口 =====
 
 interface AgentState {
@@ -66,6 +86,9 @@ interface AgentState {
   conversations: AgentConversation[]
   /** 当前活跃会话 ID */
   activeConversationId: string | null
+  /** 账本会话即使暂时读不到水位，也不能走旧归档写入。 */
+  ledgerSessions: ReadonlyMap<string, LedgerSession>
+  ledgerActivationId: string | null
   /** 是否显示历史面板 */
   showHistory: boolean
   /** 是否显示记忆查看器（AgentHeader 记忆按钮 → AgentMemoryView，P3 Task 3） */
@@ -184,10 +207,10 @@ interface AgentState {
   restoreArchives: () => Promise<void>
   /** 从指定消息 fork 新会话：复制到起点（含）的历史（过滤 system），新会话立即可用（自动激活）；
    *  返回新会话 id；无活跃会话或 messageId 无效返回 null */
-  forkFromMessage: (messageId: string) => string | null
+  forkFromMessage: (messageId: string, target?: AgentMessage) => string | null
   /** 回退到指定消息（截断到起点含，被截断消息入 rewound 归档可恢复）；
    *  返回是否成功；无活跃会话或 messageId 无效返回 false */
-  rewindToMessage: (messageId: string) => boolean
+  rewindToMessage: (messageId: string, target?: AgentMessage) => boolean
   /** B7：把压缩产物标为失效（历史变更后调用 —— rewind / 恢复原文 / 编辑消息） */
   invalidateCompactions: (conversationId?: string) => void
   /** B3：按需读某批次的分卷原文（展开压缩卡片时调用） */
@@ -205,7 +228,7 @@ interface AgentState {
   /** 立即排队保存并返回本次写入回执，500ms 后补写最新状态。 */
   persistCurrent: (convId?: string) => Promise<boolean>
   /** 设置某条消息的反馈（满意/不满意）；再次传入相同值即取消该反馈 */
-  setMessageFeedback: (messageId: string, feedback: 'up' | 'down') => void
+  setMessageFeedback: (messageId: string, feedback: 'up' | 'down', target?: AgentMessage) => void
   /** 线② 2b D5：工作流完成回执——往活跃会话追加一条 workflow_completed 产物消息（对话内卡片为主） */
   appendWorkflowCompletion: (runId: string, title: string, status: 'success' | 'failed') => void
 }
@@ -390,7 +413,7 @@ let generationSeq = 0
 
 /** archive 恢复请求序号 — 快速启动/重复调用时旧请求晚到不覆盖新状态 */
 let archiveLoadSeq = 0
-let persistTimer: ReturnType<typeof setTimeout> | null = null
+let persistTimer: { id: string; handle: ReturnType<typeof setTimeout> } | null = null
 const pendingArchiveMutations = new Map<string, Promise<boolean>>()
 
 /** 同一会话的归档写入和删除按调用顺序执行，防止旧快照覆盖已确认的新快照。 */
@@ -419,6 +442,224 @@ async function deleteConversationArchive(id: string): Promise<void> {
   }
 }
 
+function updateLedgerSession(id: string, session: LedgerSession): void {
+  useAgentStore.setState(state => ({ ledgerSessions: new Map(state.ledgerSessions).set(id, session) }))
+}
+
+function removeConversationFromStore(id: string): boolean {
+  useAgentStore.setState(state => {
+    const conversations = state.conversations.filter(conversation => conversation.id !== id)
+    const activeConversationId = state.activeConversationId === id ? (conversations[0]?.id ?? null) : state.activeConversationId
+    return { conversations, activeConversationId, sendObservations: {},
+      contextDetails: activeConversationId === state.activeConversationId ? state.contextDetails : null }
+  })
+  // 删除后可能切换会话，文件读取和缓存观测都需要重新建立。
+  clearReadState()
+  resetPrefixBaseline()
+  return true
+}
+
+function applyRestoredPending(baseline: AgentConversation, raw: string | null): boolean {
+  const { id } = baseline
+  const latest = useAgentStore.getState().conversations.find(conversation => conversation.id === id)
+  // 重启前的待写视图确认保存后才能替换已恢复会话，同时保留重试过程中发生的新编辑。
+  if (!latest || serializeArchive(latest) !== serializeArchive(baseline)) return false
+  if (raw === null) return removeConversationFromStore(id)
+  const saved = parseArchive(raw)
+  if (!saved || saved.id !== id) return false
+  useAgentStore.setState(state => {
+    const sendObservations = { ...state.sendObservations }
+    delete sendObservations[id]
+    return { sendObservations, conversations: state.conversations.map(conversation => conversation.id === id ? saved : conversation) }
+  })
+  return true
+}
+
+function connectedLedger(result: ConversationPilotRead): LedgerSession | undefined {
+  if (result.status !== 'active') return undefined
+  const session: LedgerSession = { source: result.source, archive: result.archive, originals: result.originals }
+  const request = result.pendingWrite
+  if (request && !request.checkpoint) {
+    const baseline = parseArchive(result.archive)
+    if (baseline) session.pending = { request, restored: true, afterSaved: () => applyRestoredPending(baseline, request.archive) }
+  }
+  return session
+}
+
+function ledgerFailure(key: typeof ledgerBlockText[keyof typeof ledgerBlockText] | 'cmd.ledgerPending' | 'cmd.ledgerUnavailable' | 'cmd.ledgerCandidateExpired'): void {
+  const message = t(key)
+  renderLog('warn', 'Save:AgentLedger', message)
+  toast.error(message)
+}
+
+/** 主进程可能已经提交，重试必须使用同一操作 ID、来源水位和内容。 */
+async function sendLedgerWrite(id: string, session: LedgerSession, pending: LedgerPending): Promise<{ success: boolean }> {
+  const { request, afterSaved } = pending
+  const result = await ipc.invoke('fs:agent-ledger-write', request).catch(() => null)
+  if (result?.status === 'saved') {
+    const next = { source: result.source, archive: request.archive,
+      originals: request.originals === undefined ? session.originals : request.originals }
+    updateLedgerSession(id, next)
+    if (!afterSaved || afterSaved()) return { success: true }
+    // 竞争期间产生的新编辑仍在内存，不能拿已推进的水位覆盖刚提交的投影。
+    updateLedgerSession(id, { ...next, blocked: 'conflict' })
+    ledgerFailure('cmd.ledgerConflict')
+    return { success: false }
+  }
+  if (result?.status === 'conflict' || result?.status === 'invalid') {
+    updateLedgerSession(id, { ...session, pending, blocked: result.status })
+    ledgerFailure(result.status === 'conflict' ? 'cmd.ledgerConflict' : 'cmd.ledgerInvalid')
+  } else {
+    updateLedgerSession(id, { ...session, pending: { ...pending, unknownReceipt: pending.unknownReceipt || !result } })
+    ledgerFailure('cmd.ledgerPending')
+  }
+  return { success: false }
+}
+
+function retryLedgerWrite(id: string, session: LedgerSession, pending: LedgerPending): Promise<{ success: boolean }> {
+  if (pending.retryIfCurrent?.() !== false) return sendLedgerWrite(id, session, pending)
+  // 主进程确认未提交时可丢弃过期候选。回执丢失时先锁住当前来源，避免提交过期摘要或覆盖已提交投影。
+  updateLedgerSession(id, pending.unknownReceipt ? { ...session, blocked: 'uncertain' } : { ...session, pending: undefined })
+  ledgerFailure(pending.unknownReceipt ? 'cmd.ledgerUncertain' : 'cmd.ledgerCandidateExpired')
+  return Promise.resolve({ success: false })
+}
+
+function queueLedgerWrite(
+  id: string,
+  prepare: (session: LedgerSession) => LedgerPayload | undefined | Promise<LedgerPayload | undefined>,
+  afterSaved?: () => boolean,
+  isCurrent?: () => boolean,
+  retryIfCurrent?: () => boolean,
+): Promise<boolean> {
+  return mutateArchive(id, async () => {
+    const before = useAgentStore.getState().ledgerSessions.get(id)
+    if (!before?.source || before.pending || before.pendingFork || before.blocked) return { success: false }
+    const payload = await prepare(before)
+    const session = useAgentStore.getState().ledgerSessions.get(id)
+    if (!payload || !session?.source || session.pending || session.pendingFork || session.blocked
+      || (isCurrent && !isCurrent())) return { success: false }
+    if (payload.archive === session.archive && payload.originals === undefined && !payload.checkpoint && !afterSaved) {
+      return { success: true }
+    }
+    const request = { ...payload, source: session.source, operationId: crypto.randomUUID() }
+    return sendLedgerWrite(id, session, { request, afterSaved, retryIfCurrent })
+  })
+}
+
+type LedgerPayload = Omit<ConversationPilotWrite, 'source' | 'operationId'>
+
+async function sendLedgerFork(id: string, session: LedgerSession, pendingFork: LedgerForkPending): Promise<{ success: boolean }> {
+  const result = await ipc.invoke('fs:agent-ledger-fork', pendingFork.request).catch(() => null)
+  const childSession = result && connectedLedger(result)
+  const child = childSession?.archive && parseArchive(childSession.archive)
+  if (childSession && child && child.id === pendingFork.request.childId) {
+    updateLedgerSession(id, { ...session, pendingFork: undefined })
+    const store = useAgentStore.getState()
+    if (!store.conversations.some(conversation => conversation.id === child.id)) {
+      updateLedgerSession(child.id, childSession)
+      useAgentStore.setState({ conversations: [child, ...store.conversations] })
+    }
+    if (pendingFork.openIfCurrent()) store.selectConversation(child.id)
+    return { success: true }
+  }
+  updateLedgerSession(id, { ...session, pendingFork })
+  ledgerFailure('cmd.ledgerPending')
+  return { success: false }
+}
+
+/** 分叉由主进程从已确认水位读取，继承相应的分卷和结果引用。 */
+function forkLedger(source: AgentConversation, through: number | null, title: string): string | null {
+  const state = useAgentStore.getState()
+  if (state.generating || state.ledgerActivationId === source.id) return null
+  const project = captureAgentProject()
+  const selected = state.activeConversationId
+  const childId = genId()
+  const archive = serializeArchive(source)
+  void mutateArchive(source.id, async () => {
+    const latest = useAgentStore.getState()
+    const live = latest.conversations.find(conversation => conversation.id === source.id)
+    const session = latest.ledgerSessions.get(source.id)
+    if (!project.isCurrent() || !session?.source || session.pending || session.pendingFork || session.blocked || !live) return { success: false }
+    // 排队期间历史发生变化后，原下标已不能代表调用方选择的消息。
+    if (latest.generating || serializeArchive(live) !== archive) return { success: false }
+    if (session.archive !== archive) {
+      const saved = await sendLedgerWrite(source.id, session, {
+        request: { source: session.source, operationId: genId(), archive },
+      })
+      if (!saved.success || !project.isCurrent()) return { success: false }
+    }
+    const confirmed = useAgentStore.getState().ledgerSessions.get(source.id)
+    if (!confirmed?.source) return { success: false }
+    return sendLedgerFork(source.id, confirmed, {
+      request: { source: confirmed.source, childId, operationId: genId(), through, title },
+      openIfCurrent: () => project.isCurrent() && useAgentStore.getState().activeConversationId === selected,
+    })
+  })
+  return childId
+}
+
+type LedgerProjection = {
+  added?: { batch: number; messages: AgentMessage[] }
+  removed?: number[]
+  clearOriginals?: boolean
+  checkpoint?: ConversationPilotWrite['checkpoint']
+  clearObservation?: boolean
+  assistantMessageId?: string
+}
+
+/** 会话视图与分卷一起更新，确认成功后才替换界面中的历史。 */
+function saveLedgerProjection(
+  source: AgentConversation, patch: Partial<AgentConversation>, isCurrent: () => boolean, options: LedgerProjection = {},
+): Promise<boolean> {
+  const { id } = source
+  const matches = captureCompactionSource(source)
+  const updatedAt = Date.now()
+  const find = () => useAgentStore.getState().conversations.find(c => c.id === id)
+  return queueLedgerWrite(id, async session => {
+    let conversation = find()
+    if (!conversation || !isCurrent() || !matches(conversation)) return undefined
+    if (options.checkpoint && session.source) {
+      const archive = serializeArchive(conversation)
+      if (archive !== session.archive) {
+        // 重启净化或工具回执可能改变投影。先确认非候选视图，再按同一队列的新水位提交摘要。
+        const baseline = await sendLedgerWrite(id, session, { request: { source: session.source, operationId: genId(), archive } })
+        conversation = find()
+        if (!baseline.success || !conversation || !isCurrent() || !matches(conversation)) return undefined
+      }
+    }
+    const result: Pick<ConversationPilotWrite, 'archive' | 'originals' | 'checkpoint'> = {
+      archive: serializeArchive({ ...conversation, ...patch, updatedAt }),
+      checkpoint: options.checkpoint,
+    }
+    if (options.clearOriginals) result.originals = null
+    else if (options.added || options.removed?.length) {
+      const originals = updateLedgerOriginals(session.originals ?? null, options.removed ?? [], options.added)
+      if (!originals) return undefined
+      result.originals = originals.content
+    }
+    return result
+  }, () => {
+    const latest = useAgentStore.getState().conversations.find(c => c.id === id)
+    if (!latest) return false
+    let confirmed = patch
+    if (!matches(latest)) {
+      const assistant = options.assistantMessageId && latest.messages.find(message => message.id === options.assistantMessageId)
+      // 自动压缩保存回执迟到时，只合并同一轮助手占位符的终止状态。
+      if (!assistant || !patch.messages || !matches({ ...latest, messages: source.messages })
+        || latest.messages.length !== source.messages.length
+        || latest.messages.some((message, index) => message !== source.messages[index]
+          && (message !== assistant || source.messages[index].id !== assistant.id))) return false
+      confirmed = { ...patch, messages: patch.messages.map(message => message.id === assistant.id ? assistant : message) }
+    }
+    useAgentStore.setState(state => {
+      const sendObservations = { ...state.sendObservations }
+      if (options.clearObservation) delete sendObservations[id]
+      return { sendObservations, conversations: state.conversations.map(c => c.id === id ? { ...c, ...confirmed, updatedAt } : c) }
+    })
+    return true
+  }, () => isCurrent() && matches(find()))
+}
+
 // ===== 子 agent 派发（C 档第二轮）=====
 /** 运行中的子 agent（sessionId → controller）：单个取消与父取消传播用 */
 const activeSubAgents = new Map<string, AbortController>()
@@ -433,6 +674,8 @@ const pendingSubAgent = { resolve: null as ((allow: boolean) => void) | null }
 export const useAgentStore = create<AgentState>()((set, get) => ({
   conversations: [],
   activeConversationId: null,
+  ledgerSessions: new Map(),
+  ledgerActivationId: null,
   showHistory: false,
   memoryView: false,
   generating: false,
@@ -457,11 +700,25 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     setView: manualCompaction => set({ manualCompaction }),
     modelFor: resolveChatModelId,
     characterNames: () => useCharacterStore.getState().characters.map(character => character.name),
+    usesLedger: id => get().ledgerSessions.has(id),
     report: (kind, message) => {
       if (kind !== 'info') renderLog(kind === 'error' ? 'error' : 'info', 'Save:AgentCompaction', message)
       toast[kind](message)
     },
-    save: async (source, patch, isCurrent) => {
+    save: async (source, patch, isCurrent, candidate) => {
+      if (get().ledgerSessions.has(source.id)) {
+        const checkpoint = candidate?.checkpoint
+        const removed = source.compressed?.filter(batch => !patch.compressed?.some(kept => kept.batch === batch.batch))
+          .map(batch => batch.batch)
+        return saveLedgerProjection(source, patch, isCurrent, {
+          clearObservation: true,
+          removed,
+          added: candidate && { batch: candidate.checkpoint.batch, messages: candidate.originals },
+          checkpoint: checkpoint?.manualCheckpoint && candidate && {
+            id: checkpoint.manualCheckpoint.id, batch: checkpoint.batch, summary: checkpoint.summary, facts: candidate.facts,
+          },
+        })
+      }
       const matches = captureCompactionSource(source)
       const find = () => get().conversations.find(conversation => conversation.id === source.id)
       return mutateArchive(source.id, async () => {
@@ -554,35 +811,22 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
   },
 
   deleteConversation: (id) => {
-    set(state => {
-      const filtered = state.conversations.filter(c => c.id !== id)
-      // 如果删除的是当前会话，激活下一条或 null
-      const nextId = state.activeConversationId === id
-        ? (filtered[0]?.id ?? null)
-        : state.activeConversationId
-      // P0-1：删除可能改变活跃会话 → 实发观测一并清空
-      return {
-        conversations: filtered, activeConversationId: nextId, sendObservations: {},
-        contextDetails: nextId === state.activeConversationId ? state.contextDetails : null,
+    if (get().ledgerActivationId === id) return
+    if (get().ledgerSessions.has(id)) {
+      if ((get().activeConversationId === id && get().generating)
+        || (get().manualCompaction?.conversationId === id && get().manualCompaction?.stage === 'saving')) {
+        toast.info(t('cmd.ledgerIdle'))
+        return
       }
-    })
-    // 清空读去重状态：删除活跃会话时 activeConversationId 会切换到既有会话——
-    // 新活跃会话从未读过该文件，却会命中上一会话的 file_unchanged 桩（零内容）。
-    // 与 createConversation/selectConversation 挂钩一致（后者即使选择同一会话也清空）
-    clearReadState()
-    resetPrefixBaseline()   // P0-1：删除可能改变活跃会话，前缀基线一并重置
-    void deleteConversationArchive(id)
+      void queueLedgerWrite(id, () => ({ archive: null }), () => removeConversationFromStore(id))
+    } else {
+      removeConversationFromStore(id)
+      void deleteConversationArchive(id)
+    }
   },
 
   clearAll: () => {
-    const ids = get().conversations.map(c => c.id)
-    set({ conversations: [], activeConversationId: null, sendObservations: {}, contextDetails: null })
-    // 清空所有会话后同步清空读去重状态（防会话间模块级状态残留）
-    clearReadState()
-    resetPrefixBaseline()   // P0-1：会话全清 → 前缀基线同清
-    for (const id of ids) {
-      void deleteConversationArchive(id)
-    }
+    for (const { id } of get().conversations) get().deleteConversation(id)
   },
 
   toggleHistory: () => {
@@ -603,17 +847,115 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
 
   setModelId: (modelId) => {
     const conv = get().getActiveConversation()
-    if (!conv) return
+    if (!conv || get().ledgerActivationId === conv.id) return
     set(state => ({
       conversations: state.conversations.map(c =>
         c.id === conv.id ? { ...c, modelId } : c
       ),
     }))
+    if (get().ledgerSessions.has(conv.id)) void get().persistCurrent(conv.id)
   },
 
   sendMessage: async (content) => {
     const trimmedContent = content.trim()
     if (!trimmedContent) return
+    if (isLedgerCommand(trimmedContent)) {
+      const { args } = parseSlashCommand(trimmedContent)
+      if (!['--enable', '--retry', '--export'].includes(args)) {
+        toast.info(t('cmd.ledgerUsage'))
+        return
+      }
+      const state = get()
+      const active = state.getActiveConversation()
+      if (!active || state.generating || state.ledgerActivationId || (state.manualCompaction?.conversationId === active.id
+        && ['queued', 'running', 'saving', 'preview'].includes(state.manualCompaction.stage))) {
+        toast.info(t('cmd.ledgerIdle'))
+        return
+      }
+      const { id } = active
+      const session = state.ledgerSessions.get(id)
+      if (args === '--export') {
+        if (!session) {
+          toast.info(t('cmd.ledgerUsage'))
+          return
+        }
+        const project = captureAgentProject()
+        const directory = await ipc.invoke('dialog:select-folder').catch(() => null)
+        if (!directory || !project.isCurrent() || get().activeConversationId !== id) return
+        const exported = await ipc.invoke('fs:agent-ledger-export', id, directory).catch(() => null)
+        const path = exported?.path
+        if (exported?.success && path) toast.success(t('cmd.ledgerExported').replace('{path}', () => path))
+        else toast.error(t('cmd.ledgerExportFailed'))
+        return
+      }
+      if (args === '--retry') {
+        const saved = await mutateArchive(id, () => {
+          const latest = get().ledgerSessions.get(id)
+          if (latest?.blocked) ledgerFailure(ledgerBlockText[latest.blocked])
+          if (!latest || latest.blocked) return Promise.resolve({ success: false })
+          if (latest.pending) return retryLedgerWrite(id, latest, latest.pending)
+          if (latest.pendingFork) return sendLedgerFork(id, latest, latest.pendingFork)
+          return Promise.resolve({ success: false })
+        })
+        if (saved && (session?.pending?.restored || session?.pending?.request.archive === null || await get().persistCurrent(id))) {
+          toast.success(t('cmd.ledgerRetrySaved'))
+        }
+        return
+      }
+      if (session?.source) {
+        toast.info(t('cmd.ledgerEnabled'))
+        return
+      }
+      const project = captureAgentProject()
+      if (persistTimer?.id === id) {
+        clearTimeout(persistTimer.handle)
+        persistTimer = null
+      }
+      set({ ledgerActivationId: id })
+      try {
+        // 等同一会话的旧写入全部结束，只启用与当前渲染视图一致的档案。
+        const enabled = await mutateArchive(id, async () => {
+          const current = get().getActiveConversation()
+          if (!project.isCurrent() || current?.id !== id) return { success: false }
+          const currentArchive = serializeArchive(current)
+          const disk = session?.activationArchive ?? await ipc.invoke('fs:agent-archive-read', id)
+          const normalized = disk && parseArchive(disk)
+          if (!disk || (currentArchive !== disk && (!normalized || currentArchive !== serializeArchive(normalized)))) {
+            ledgerFailure('cmd.ledgerConflict')
+            return { success: false }
+          }
+          if (!project.isCurrent() || get().activeConversationId !== id) return { success: false }
+          const result = await ipc.invoke('fs:agent-ledger-activate', id, disk).catch(() => {
+            // 回执丢失期间按账本会话保护，之后用相同启用命令重新确认。
+            updateLedgerSession(id, { activationArchive: disk })
+            return { status: 'unavailable' } as const
+          })
+          const next = result && connectedLedger(result)
+          if (!next) return { success: false }
+          const latest = get().conversations.find(conversation => conversation.id === id)
+          if (!latest || serializeArchive(latest) !== currentArchive
+            || (result?.status === 'active' && !result.activated && next.archive !== disk)) {
+            updateLedgerSession(id, { ...next, blocked: 'conflict' })
+            ledgerFailure('cmd.ledgerConflict')
+            return { success: false }
+          }
+          updateLedgerSession(id, next)
+          if (next.archive && next.archive !== disk) {
+            const migrated = parseArchive(next.archive)
+            if (migrated) set(state => ({ conversations: state.conversations.map(c => c.id === id ? migrated : c) }))
+          }
+          return { success: true }
+        })
+        toast[enabled ? 'success' : 'error'](t(enabled ? 'cmd.ledgerEnabled' : 'cmd.ledgerActivationFailed'))
+      } catch {
+        toast.error(t('cmd.ledgerActivationFailed'))
+      } finally {
+        set({ ledgerActivationId: null })
+      }
+      return
+    }
+    const { activeConversationId, ledgerActivationId, ledgerSessions } = get()
+    if (activeConversationId && ledgerActivationId === activeConversationId) return
     if (isContextCommand(trimmedContent)) {
       if (trimmedContent !== '/context') {
         toast.info(t('cmd.contextUsage'))
@@ -625,6 +967,12 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
         return
       }
       get().setContextDetailsOpen(true)
+      return
+    }
+    const ledgerSession = activeConversationId ? ledgerSessions.get(activeConversationId) : undefined
+    if (ledgerSession && (!ledgerSession.source || ledgerSession.pending || ledgerSession.pendingFork || ledgerSession.blocked)) {
+      ledgerFailure(ledgerSession.blocked ? ledgerBlockText[ledgerSession.blocked]
+        : ledgerSession.pending || ledgerSession.pendingFork ? 'cmd.ledgerPending' : 'cmd.ledgerUnavailable')
       return
     }
     if (isCompactCommand(trimmedContent)) return get().requestManualCompaction(trimmedContent.slice('/compact'.length))
@@ -644,12 +992,20 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
           case 'clear': {
             const activeConv = get().getActiveConversation()
             if (activeConv) {
+              const patch = { messages: [], rollingSummary: undefined, rollingSummaryInvalidated: undefined,
+                compressed: undefined, subSessions: undefined }
+              if (get().ledgerSessions.has(activeConv.id)) {
+                await saveLedgerProjection(activeConv, patch, () => !get().generating, {
+                  clearOriginals: true, clearObservation: true,
+                })
+                return
+              }
               // ⚠️ P0 修复：/clear 必须同时重置滚动摘要与压缩批次——否则旧主题摘要
               //    继续注入新对话的 system 尾部（污染新主题），压缩卡片也残留旧对话
               set(state => ({
                 conversations: state.conversations.map(c =>
                   c.id === activeConv.id
-                    ? { ...c, messages: [], rollingSummary: undefined, compressed: undefined, subSessions: undefined }
+                    ? { ...c, ...patch }
                     : c
                 ),
                 // P0-1：/clear 后历史全清，实发观测同步失效
@@ -676,6 +1032,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
                 c.id === helpConv.id ? { ...c, messages: [...c.messages, helpMsg] } : c
               ),
             }))
+            if (get().ledgerSessions.has(helpConv.id)) void get().persistCurrent(helpConv.id)
             return
           }
           case 'plan':
@@ -797,7 +1154,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     }))
     // 消息写入即时落盘（leading 写 + 尾写防抖）：否则 archive 只有创建时的空壳快照，
     // 长会话刷新后无法完整恢复
-    get().persistCurrent(convId)
+    const initialSave = get().persistCurrent(convId)
 
     // 辅助函数：更新助手消息
     const updateAssistantMsg = (updater: (msg: AgentMessage) => AgentMessage) => {
@@ -815,11 +1172,17 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       }))
     }
 
+    // 记录本轮来源，取消后的迟到回执不得重新打开或覆盖会话。
+    const mySeq = ++generationSeq
+    const runtime = getAgentRuntimePorts()
+    const projectSource = captureAgentProject(runtime)
     try {
-      // 竞态防护：记录本次生成序号，旧请求（取消后）的 onDone/onError 晚到时不覆盖新请求状态
-      const mySeq = ++generationSeq
-      const runtime = getAgentRuntimePorts()
-      const projectSource = captureAgentProject(runtime)
+      if (get().ledgerSessions.has(convId)) {
+        const saved = await initialSave
+        if (mySeq !== generationSeq || !get().generating) return
+        if (!projectSource.isCurrent()) throw new Error(t('error.requestCancelled'))
+        if (!saved) throw new Error(t('cmd.ledgerPending'))
+      }
       const llmStore = useLLMStore.getState()
       const currentConv = get().conversations.find(c => c.id === convId)!
       // A 档动态策略：strategy='dynamic' 时按全局思考等级（用户可见的投入旋钮）决定路由层；
@@ -1026,6 +1389,8 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
         if (!batch.length || compressionAttempted) return false
         try {
           compressionAttempted = true
+          const usesLedger = get().ledgerSessions.has(convId)
+          let facts: readonly string[] = []
           const matchesSource = captureCompactionSource(source)
           const dependencyHash = computeConversationDependencyHash({ messages: batch })
           const summaryModelId = runtime.models.forPurpose('summarize') ?? modelId
@@ -1047,6 +1412,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
             // W1 批 2：生成长度指令与注入上限同源（强档 400 / 弱档 200），避免"死额度"
             maxTokens: contextPolicy.m1BudgetTokens,
             isSourceCurrent,
+            collectFacts: usesLedger ? value => { facts = value } : undefined,
           })
           const batchTokens = batch.reduce((sum, m) => sum + messageTokens(m), 0)
 
@@ -1104,9 +1470,10 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
 
           // 分卷确认落盘且来源仍有效，才把原消息移出会话。
           if (!isSourceCurrent()) throw new Error('compaction-source-changed')
-          if (!await writeBatchOriginal(convId, batchNum, batch)) throw new Error('compaction-original-write-failed')
+          if (!usesLedger && !await writeBatchOriginal(convId, batchNum, batch)) throw new Error('compaction-original-write-failed')
           if (!isSourceCurrent()) throw new Error('compaction-source-changed')
 
+          const checkpoint = usesLedger ? createCompactionAnchor(batch, rest, source.messages.indexOf(batch[0]), true) : undefined
           const newBatch: CompressedBatch = {
             batch: batchNum,
             original: [],                                   // 不再内联（旧字段保留仅为兼容读取）
@@ -1121,6 +1488,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
             afterTokens: beforeTokens - changeTokens,
             changeTokens,
             dependencyHash,
+            manualCheckpoint: checkpoint,
             // P1-2：保真检查结果（批次卡标注「可能丢细节」+ 自学习信号源）
             fidelity: { extracted: fidelity.extracted, retained: fidelity.retained, ratio: fidelity.ratio },
           }
@@ -1128,20 +1496,26 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
           const firstManualCheckpoint = batches.findIndex(item => item.manualCheckpoint !== undefined)
           const countOverLimit = prefs.keepBatches > 0 ? Math.max(0, batches.length - prefs.keepBatches) : 0
           // 恢复手动检查点需要其后的原文，自动清理止于最早的手动检查点。
-          const pruneCount = firstManualCheckpoint < 0 ? countOverLimit : Math.min(firstManualCheckpoint, countOverLimit)
+          // 试点保留可核验的在线分卷，恢复时能展开这条会话的完整原文。
+          const pruneCount = usesLedger ? 0 : firstManualCheckpoint < 0 ? countOverLimit : Math.min(firstManualCheckpoint, countOverLimit)
           const retainedBatches = batches.slice(pruneCount)
-          set(state => ({
-            conversations: state.conversations.map(c =>
-              c.id === convId
-                ? { ...c, messages: rest, compressed: retainedBatches, rollingSummary: summaryWithReceipts, rollingSummaryInvalidated: undefined, updatedAt: Date.now() }
-                : c
-            ),
-          }))
+          const patch = { messages: rest, compressed: retainedBatches, rollingSummary: summaryWithReceipts, rollingSummaryInvalidated: undefined }
+          if (checkpoint) {
+            if (!await saveLedgerProjection(source, patch, isSourceCurrent, {
+              added: { batch: batchNum, messages: batch },
+              checkpoint: { id: checkpoint.id, batch: batchNum, summary: summaryWithReceipts, facts },
+              clearObservation: true,
+              assistantMessageId: assistantMsg.id,
+            })) return false
+          } else {
+            set(state => ({ conversations: state.conversations.map(c =>
+              c.id === convId ? { ...c, ...patch, updatedAt: Date.now() } : c) }))
+          }
           summarySection = nextSummarySection
           systemPrompt = nextSystemPrompt
           compressionSucceeded = true
           compressionGainRatio = batchTokens > 0 ? changeTokens / batchTokens : undefined
-          const persisted = get().persistCurrent(convId)
+          const persisted = usesLedger ? Promise.resolve(true) : get().persistCurrent(convId)
 
           // 用户配置保留上限时，等新归档确认后再释放旧分卷，避免重启读到悬空引用。
           if (pruneCount > 0) {
@@ -1175,7 +1549,8 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       if (totalHistoryTokens > HISTORY_MAX_TOKENS || requestPlan?.stage === 'compact') {
         let retainedInput = initialHistoryInput
         let retainedTokens = totalHistoryTokens
-        const legacyBatch = requestPlan ? undefined : selectCompressionBatch(currentConv.messages, HISTORY_MAX_TOKENS)
+        const legacyBatch = requestPlan || get().ledgerSessions.has(convId)
+          ? undefined : selectCompressionBatch(currentConv.messages, HISTORY_MAX_TOKENS)
         const { batch, rest } = legacyBatch
           // 目录未就绪时沿用旧选取范围，本轮用户原文仍留在摘要批次之外。
           ? {
@@ -1193,6 +1568,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       }
 
       if (mySeq !== generationSeq || !get().generating) return
+      if (get().ledgerSessions.get(convId)?.pending) throw new Error(t('cmd.ledgerPending'))
       if (!projectSource.isCurrent()) throw new Error(t('error.requestCancelled'))
       // 重新计量实际发送的摘要和剩余历史。只裁剪可安全省略的发送副本，原文留在归档。
       const afterCompress = get().conversations.find(c => c.id === convId)!
@@ -1250,7 +1626,8 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       // 只在状态真的变化时写回配置（纯截断计数不单独触发——防长对话每轮 config:set），
       // 每条决策经 renderLog 留痕（LogsView 可回放「学习器何时改了什么」）
       const recordCompressionOutcome = () => {
-        if (!learning.enabled || mySeq !== generationSeq || (!compressionAttempted && droppedMessages === 0)) return
+        if (get().ledgerSessions.has(convId) || !learning.enabled || mySeq !== generationSeq
+          || (!compressionAttempted && droppedMessages === 0)) return
         const update = applyCompressionOutcome(learning, {
           attempted: compressionAttempted,
           skipped: compressionSkipped,
@@ -1442,6 +1819,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
               })
               return { systemPrompt, archivedHistory }
             }
+            if (get().ledgerSessions.get(convId)?.pending) throw new Error(t('cmd.ledgerPending'))
           }
           return systemPrompt === previousPrompt ? null : { systemPrompt, archivedHistory: [] }
         } : undefined,
@@ -1499,6 +1877,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
             }
           },
           onToolCallStart: (toolCall) => {
+            if (mySeq !== generationSeq || !projectSource.isCurrent()) return
             // 需确认的工具会收到两次 start（waiting_confirm + running），已存在则更新而非重复追加
             updateAssistantMsg(m => {
               const existing = m.toolCalls ?? []
@@ -1512,12 +1891,14 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
             })
           },
           onToolCallComplete: (toolCall) => {
+            if (mySeq !== generationSeq || !projectSource.isCurrent()) return
             updateAssistantMsg(m => ({
               ...m,
               toolCalls: (m.toolCalls ?? []).map(tc =>
                 tc.id === toolCall.id ? toolCall : tc
               ),
             }))
+            if (get().ledgerSessions.has(convId)) void get().persistCurrent(convId)
           },
           onToolResultReference: (toolCall) => {
             if (mySeq !== generationSeq || !projectSource.isCurrent()) return
@@ -1529,6 +1910,8 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
             void get().persistCurrent(convId)
           },
           onToolCallConfirmRequired: async (toolCall) => {
+            // 在审批或放行有副作用的工具前，确认所属会话仍可保存回执。
+            if (get().ledgerSessions.has(convId) && !await get().persistCurrent(convId)) return false
             // ===== A 档审批策略层：危险硬拒绝 / workspace 规则命中 → 不打扰用户 =====
             const projectPath = projectSource.project?.path ?? null
             const rules = projectPath ? await loadApprovalRules(projectPath) : []
@@ -1584,6 +1967,11 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
           onDone: (fullText, toolCalls, artifacts) => {
             // 旧请求晚到（取消后已发新消息）：忽略，避免覆盖新请求的 generating 状态
             if (mySeq !== generationSeq) return
+            if (!projectSource.isCurrent() && get().ledgerSessions.has(convId)) {
+              updateAssistantMsg(m => ({ ...m, streaming: false, error: { message: t('error.requestCancelled') } }))
+              set({ generating: false, activeRequestId: null })
+              return
+            }
             // 刷新任何残留的缓冲区
             flushChunkBuffer()
             // 最终文本全量清洗，去除所有形式的 tool_call / tool_result 标签
@@ -1622,6 +2010,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
               error: { message: error },
             }))
             set({ generating: false, activeRequestId: null })
+            if (projectSource.isCurrent() && get().ledgerSessions.has(convId)) void get().persistCurrent(convId)
           },
         },
         abortController.signal,
@@ -1645,6 +2034,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
         recordCompressionOutcome()
       })
     } catch (error) {
+      if (mySeq !== generationSeq) return
       updateAssistantMsg(m => ({
         ...m,
         content: '',
@@ -1652,6 +2042,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
         error: { message: String(error) },
       }))
       set({ generating: false, activeRequestId: null })
+      if (projectSource.isCurrent() && get().ledgerSessions.has(convId)) void get().persistCurrent(convId)
     }
   },
 
@@ -1727,6 +2118,9 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
   },
 
   cancelGeneration: async () => {
+    ++generationSeq
+    const cancelledLedgerIds = get().conversations.filter(conv => get().ledgerSessions.has(conv.id)
+      && conv.messages.some(message => message.streaming)).map(conv => conv.id)
     // 触发 AbortSignal，使 ReAct 循环中止（下一轮检查）
     if (activeAbortController) {
       activeAbortController.abort()
@@ -1762,6 +2156,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
         ),
       })),
     }))
+    for (const id of cancelledLedgerIds) void get().persistCurrent(id)
   },
 
   runSubAgentTask: async ({ description, prompt, tools }) => {
@@ -1945,31 +2340,51 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
   restoreArchives: async () => {
     const mySeq = ++archiveLoadSeq
     try {
-      const list = (await ipc.invoke('fs:agent-archive-list')) as { id: string; title: string; updatedAt: number }[]
+      const list = await ipc.invoke('fs:agent-archive-list')
       const restored: AgentConversation[] = []
+      const sessions = new Map<string, LedgerSession>()
       for (const meta of list) {
-        const raw = await ipc.invoke('fs:agent-archive-read', meta.id) as string | null
+        let raw: string | null | undefined
+        if (meta.ledger) {
+          const result = await ipc.invoke('fs:agent-ledger-read', meta.id).catch(() => ({ status: 'unavailable' } as const))
+          const session = result && connectedLedger(result)
+          sessions.set(meta.id, session ?? {})
+          raw = session?.archive
+        } else {
+          raw = await ipc.invoke('fs:agent-archive-read', meta.id)
+        }
         if (!raw) continue
         const conv = parseArchive(raw)
         if (conv) restored.push(conv)
       }
       if (mySeq !== archiveLoadSeq) return // 旧请求晚到不覆盖
+      if ([...sessions.values()].some(session => !session.source)) ledgerFailure('cmd.ledgerUnavailable')
+      if ([...sessions.values()].some(session => session.pending)) ledgerFailure('cmd.ledgerPending')
       set(state => {
         // 顺序二次调用（HMR 重执行/未来刷新入口）按 id 去重，避免整体重复
         const existingIds = new Set(state.conversations.map(c => c.id))
         const merged = [...restored.filter(c => !existingIds.has(c.id)), ...state.conversations]
-        return { conversations: merged }
+        // 重复加载不刷新已有编辑的来源水位，否则陈旧视图可覆盖其他窗口的更新。
+        const ledgerSessions = new Map(state.ledgerSessions)
+        for (const [id, session] of sessions) {
+          if (!ledgerSessions.has(id)) {
+            ledgerSessions.set(id, existingIds.has(id) ? { ...session, blocked: 'conflict' } : session)
+          }
+        }
+        return { conversations: merged, ledgerSessions }
       })
     } catch {
       // 恢复失败静默（首次启动无归档目录属正常）
     }
   },
 
-  forkFromMessage: (messageId) => {
+  forkFromMessage: (messageId, target) => {
     const conv = get().getActiveConversation()
     if (!conv) return null
-    const idx = conv.messages.findIndex(m => m.id === messageId)
+    const idx = conv.messages.findIndex(message => target ? message === target : message.id === messageId)
     if (idx < 0) return null
+    if (get().ledgerActivationId === conv.id) return null
+    if (get().ledgerSessions.has(conv.id)) return forkLedger(conv, idx, `${conv.title}${t('agent.forkSuffix')}`)
     // 复制到起点（含）——system 消息 + in-flight streaming 占位符显式过滤（评审注意点已核验：
     //   生成链路独立构建 system——sendMessage 每轮经 buildAgentSystemPromptAsync 重建（调用点 :524）+
     //   historyMessages 候选消息的 role!=='system' 过滤（:596 preCompressMessages / :640 candidateMessages），
@@ -2044,6 +2459,24 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     const target = (conv.compressed ?? []).find(b => b.batch === batch)
     if (!target) return
 
+    if (get().ledgerSessions.has(conv.id)) {
+      if (get().generating || get().ledgerActivationId === conv.id) return
+      const project = captureAgentProject()
+      const matches = captureCompactionSource(conv)
+      const isCurrent = () => !get().generating && project.isCurrent() && matches(get().getActiveConversation() ?? undefined)
+      try {
+        // 选定批次与其后的各批分卷按逆序校验、回放，再和更新后的视图一起提交。
+        const patch = await prepareManualRestore(conv, batch, true)
+        const removed = conv.compressed?.slice(conv.compressed.indexOf(target)).map(item => item.batch)
+        if (!await saveLedgerProjection(conv, patch, isCurrent, { removed, clearObservation: true })) {
+          toast.error(t('ccr.commandArchiveFailed'))
+        }
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : t('ccr.regenerateNoOriginal'))
+      }
+      return
+    }
+
     // 原文不可恢复时不插回（宁可保留 rest，也不制造"部分历史"的错觉）
     const originals = target.recoverable === false ? null : await readBatchOriginal(conv.id, batch)
     // 分卷同步删除：批号一旦复用，同号覆盖会销毁另一批原文（评审 C1）
@@ -2087,7 +2520,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     const conv = get().getActiveConversation()
     if (!conv) return null
     // 生成期间禁止：与 rewind 同款守卫（历史/摘要写回会和流式回收竞争）
-    if (get().generating) return t('ccr.regenerateBusy')
+    if (get().generating || get().ledgerActivationId === conv.id) return t('ccr.regenerateBusy')
     const target = (conv.compressed ?? []).find(b => b.batch === batch)
     if (!target) return t('ccr.regenerateNoBatch')
     const runtime = getAgentRuntimePorts()
@@ -2108,7 +2541,9 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     }
 
     // 分卷缺失 / 标记不可恢复 → 可读错误（不静默）
-    const originals = target.recoverable === false ? null : await readBatchOriginal(conv.id, batch)
+    const usesLedger = get().ledgerSessions.has(conv.id)
+    const originals = target.recoverable === false ? null
+      : usesLedger && target.original.length ? target.original : await readBatchOriginal(conv.id, batch)
     if (!isSourceCurrent()) return reportSourceChanged()
     if (!originals || originals.length === 0) {
       renderLog('error', 'Agent', t('ccr.regenerateNoOriginal'))
@@ -2130,11 +2565,13 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     if (!isSourceCurrent()) return reportSourceChanged()
 
     let summary: string
+    let facts: readonly string[] = []
     try {
       // W1 批 2：重生成同样按档位给长度指令（此前固定 250，与注入上限脱钩）
       const regenPolicy = resolveContextPolicyFor(modelId)
       summary = await generateConversationSummary({
         oldSummary: '', batch: originals, modelId, hints, maxTokens: regenPolicy.m1BudgetTokens, isSourceCurrent,
+        collectFacts: usesLedger ? value => { facts = value } : undefined,
       })
     } catch (e) {
       if (!isSourceCurrent()) return reportSourceChanged()
@@ -2146,6 +2583,16 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     if (!isSourceCurrent()) return reportSourceChanged()
     // 回执与压缩主路径同口径（头插，防重放）
     const summaryWithReceipts = prependCompactionReceipts(originals, summary)
+
+    if (usesLedger) {
+      const saved = await saveLedgerProjection(conv, {
+        compressed: (conv.compressed ?? []).map(item => item.batch === batch
+          ? { ...item, summary: summaryWithReceipts, invalidated: false } : item),
+        rollingSummary: summaryWithReceipts,
+        rollingSummaryInvalidated: false,
+      }, isSourceCurrent, { checkpoint: { id: crypto.randomUUID(), batch, summary: summaryWithReceipts, facts } })
+      return saved ? null : isSourceCurrent() ? t('ccr.commandArchiveFailed') : reportSourceChanged()
+    }
 
     set(state => ({
       conversations: state.conversations.map(c => {
@@ -2168,13 +2615,13 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     return null   // 成功：卡片据此清除内联错误
   },
 
-  rewindToMessage: (messageId) => {
+  rewindToMessage: (messageId, target) => {
     // 生成期间不可回退：截断占位符进归档而 LLM 仍继续烧 token（onDone 写回旧 conv——回复丢失无信号）。
     // 守卫放 store 层最稳（发送方唯一入口），UI 禁用留后续
     if (get().generating) return false
     const conv = get().getActiveConversation()
-    if (!conv) return false
-    const idx = conv.messages.findIndex(m => m.id === messageId)
+    if (!conv || get().ledgerActivationId === conv.id) return false
+    const idx = conv.messages.findIndex(message => target ? message === target : message.id === messageId)
     if (idx < 0) return false
     const truncated = conv.messages.slice(idx + 1)
     // 回退到最后一条消息：无截断内容，空 entry 无意义（不 append）
@@ -2197,7 +2644,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     // 生成期间不可恢复：归档 append 进流式会话会与 onDone 写回竞争（与 rewindToMessage 的 F3 守卫对称）
     if (get().generating) return false
     const conv = get().getActiveConversation()
-    if (!conv || !conv.rewound || entryIndex < 0 || entryIndex >= conv.rewound.length) return false
+    if (!conv || get().ledgerActivationId === conv.id || !conv.rewound || entryIndex < 0 || entryIndex >= conv.rewound.length) return false
     const entry = conv.rewound[entryIndex]
     set(s => ({
       conversations: s.conversations.map(c =>
@@ -2212,9 +2659,9 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     return true
   },
 
-  setMessageFeedback: (messageId, feedback) => {
+  setMessageFeedback: (messageId, feedback, target) => {
     const { conversations, activeConversationId } = get()
-    if (!activeConversationId) return
+    if (!activeConversationId || get().ledgerActivationId === activeConversationId) return
     set({
       conversations: conversations.map(c =>
         c.id === activeConversationId
@@ -2222,7 +2669,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
               ...c,
               messages: c.messages.map(m =>
                 // 再点同一档即取消（toggle）——与常见反馈控件的行为一致
-                m.id === messageId ? { ...m, feedback: m.feedback === feedback ? undefined : feedback } : m
+                (target ? m === target : m.id === messageId) ? { ...m, feedback: m.feedback === feedback ? undefined : feedback } : m
               ),
             }
           : c
@@ -2283,6 +2730,11 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
   duplicateConversation: (id) => {
     const src = get().conversations.find(c => c.id === id)
     if (!src) return
+    if (get().ledgerActivationId === id) return
+    if (get().ledgerSessions.has(id)) {
+      forkLedger(src, null, src.title)
+      return
+    }
     // 消息 id 必须重新生成：沿用原 id 会让「消息级 fork/rewind/feedback」在两条会话间串味
     const copy: AgentConversation = {
       ...src,
@@ -2327,20 +2779,29 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
   persistCurrent: async (convId?: string) => {
     // 始终按产生变更的会话 ID 保存，切换标签后仍能写回原会话的流式结果。
     const targetId = convId ?? get().activeConversationId
-    if (!targetId) return false
-    const doWrite = (cid: string) => mutateArchive(cid, () => {
+    if (!targetId || get().ledgerActivationId === targetId) return false
+    const doWrite = (cid: string) => {
+      if (get().ledgerSessions.has(cid)) return queueLedgerWrite(cid, () => {
+        const conversation = get().conversations.find(c => c.id === cid)
+        return conversation ? { archive: serializeArchive(conversation) } : undefined
+      })
+      return mutateArchive(cid, () => {
       // 排队期间可能已提交压缩，写盘时再取快照以免延迟归档覆盖新视图。
-      const conv = get().conversations.find(c => c.id === cid)
-      return conv ? ipc.invoke('fs:agent-archive-write', cid, serializeArchive(conv)) : Promise.resolve({ success: false })
-    })
+        const conv = get().conversations.find(c => c.id === cid)
+        return conv && !get().ledgerSessions.has(cid)
+          ? ipc.invoke('fs:agent-archive-write', cid, serializeArchive(conv)) : Promise.resolve({ success: false })
+      })
+    }
+    if (get().ledgerSessions.has(targetId)) return doWrite(targetId)
     if (persistTimer) {
-      clearTimeout(persistTimer)
+      clearTimeout(persistTimer.handle)
     }
     const write = doWrite(targetId)
-    persistTimer = setTimeout(() => {
+    const handle = setTimeout(() => {
       persistTimer = null
       void doWrite(targetId)
     }, 500)
+    persistTimer = { id: targetId, handle }
     return write
   },
 }))

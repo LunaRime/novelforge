@@ -2,7 +2,8 @@ import type { ChatBranchSnapshot } from '../core'
 
 export type ConversationPilotRead =
   | { status: 'legacy' | 'unavailable' | 'deleted' }
-  | { status: 'active'; source: ChatBranchSnapshot; archive: string; originals: string | null; recovered?: true; activated?: true }
+  | { status: 'active'; source: ChatBranchSnapshot; archive: string; originals: string | null; recovered?: true;
+      activated?: true; pendingWrite?: ConversationPilotWrite }
 
 export interface ConversationPilotWrite {
   source: ChatBranchSnapshot

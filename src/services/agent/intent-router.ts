@@ -94,6 +94,10 @@ function getBuiltinCommands(): SlashCommand[] {
       name: 'context', displayName: t('cmd.context'), description: t('cmd.contextDesc'),
       source: 'builtin_command',
     },
+    {
+      name: 'ledger', displayName: t('cmd.ledger'), description: t('cmd.ledgerUsage'),
+      source: 'builtin_command', takesArgs: true,
+    },
     ...Object.entries(writingSlashCommands).map(([name, entry]): SlashCommand => ({
       name, displayName: t(entry.label), description: t(entry.description), source: 'builtin_command', takesArgs: true,
     })),
@@ -144,6 +148,10 @@ export function isSlashCommand(input: string): boolean {
 /** 上下文查看是本地动作，与正在生成的回复互不影响。 */
 export function isContextCommand(input: string): boolean {
   return /^\/context(?:\s|$)/u.test(input.trimStart())
+}
+
+export function isLedgerCommand(input: string): boolean {
+  return /^\/ledger(?:\s|$)/u.test(input.trimStart())
 }
 
 /**

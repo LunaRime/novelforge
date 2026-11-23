@@ -18,7 +18,7 @@ export function buildCcrSummaryPrompt(
   batchText: string,
   hints?: string[],
   maxTokens?: number,
-  manual?: { focus?: string },
+  manual?: { focus?: string; includeSharedFacts?: boolean },
 ): string {
   // P1-1：固定分节的标题字符串单一来源——prompt 里的 {facts}/{instructions}/{tasks}/{decisions}
   // 由分节标题键填充；注入端（context-builder.trimSessionSummary）按同源值跨语言裁剪
@@ -44,8 +44,8 @@ export function buildCcrSummaryPrompt(
     parts.push(`${t('ccr.oldSummaryLabel')}\n${oldSummary}`)
   }
   parts.push(`${t('ccr.batchLabel')}\n${batchText}`)
-  // P3 SharedContext：提取指令追在批文本之后（机器锚点 [可复用事实] 三语字面量一致）
-  if (!manual) parts.push(t('ccr.sharedFactsInstruction'))
+  // 事务候选可以按需提取事实；兼容手动摘要只生成原有固定分节。
+  if (!manual || manual.includeSharedFacts) parts.push(t('ccr.sharedFactsInstruction'))
   return parts.join('\n\n')
 }
 
@@ -90,9 +90,11 @@ export async function generateConversationSummary(opts: {
   hints?: string[]
   /** 期望输出上限（缺省 250），由模型上限进一步约束。 */
   maxTokens?: number
-  /** 项目、会话或摘要路由变化时，停止后续分块和事实写入。 */
+  /** 项目、会话或摘要路由变化时，停止后续分块和事实交付。 */
   isSourceCurrent?: () => boolean
-  /** 手动候选只生成摘要和费用，项目记忆仍由原来的自动入口维护。 */
+  /** 提供时只收集内存候选，账本调用方在检查点事务中决定是否发布。 */
+  collectFacts?: (facts: readonly string[]) => void
+  /** 手动候选记录费用和焦点；是否提取事务候选由 collectFacts 决定。 */
   manual?: { focus?: string; onUsage: (cost: number | null) => void }
 }): Promise<string> {
   const batchText = opts.batch
@@ -115,6 +117,8 @@ export async function generateConversationSummary(opts: {
     throw new Error(t('ccr.requestCallLimit'))
   }
   const facts = new Set<string>()
+  const manualPrompt = opts.manual && { focus: opts.manual.focus, includeSharedFacts: Boolean(opts.collectFacts) }
+  const extractFacts = !opts.manual || Boolean(opts.collectFacts)
   let offset = 0
   let rolling = opts.oldSummary
   let calls = 0
@@ -123,18 +127,18 @@ export async function generateConversationSummary(opts: {
     if (calls === MAX_SUMMARY_CALLS) throw new Error(t('ccr.requestCallLimit'))
     // 先为固定指令、旧摘要、学习提示及消息封套留足空间，剩余额度才可装入原文。
     // 用厂商适配器相同的文本封套估算 UTF-8 字节，主进程在实际发送前复核。
-    const base = buildCcrSummaryPrompt(rolling, '', opts.hints, outputTokens, opts.manual)
+    const base = buildCcrSummaryPrompt(rolling, '', opts.hints, outputTokens, manualPrompt)
     const requiredInputTokens = textEncoder.encode(JSON.stringify(providerTextInput(model?.protocol, summaryMessages(base)))).byteLength
     const { fits, remainingInputTokens } = planRequestBudget(capability, { ...budgetOptions, requiredInputTokens })
     const end = findChunkEnd(batchText, offset, remainingInputTokens)
     if (!fits || (end === offset && offset < batchText.length)) throw new Error(t('ccr.requestTooLarge'))
 
-    const prompt = buildCcrSummaryPrompt(rolling, batchText.slice(offset, end), opts.hints, outputTokens, opts.manual)
+    const prompt = buildCcrSummaryPrompt(rolling, batchText.slice(offset, end), opts.hints, outputTokens, manualPrompt)
     const response = await requestSummary(models, mid, model, prompt, outputTokens)
     rolling = response.content
     opts.manual?.onUsage(response.cost)
     if (!rolling.trim()) throw new Error(t('ccr.emptySummary'))
-    if (!opts.manual) {
+    if (extractFacts) {
       for (const fact of parseSharedFacts(rolling)) facts.add(fact)
     }
     offset = end
@@ -142,8 +146,10 @@ export async function generateConversationSummary(opts: {
   } while (offset < batchText.length)
 
   if (opts.isSourceCurrent?.() === false) throw new RuntimeScopeChanged()
-  // 所有分块成功后才合并写入，避免失败或取消时发布部分事实。
-  if (!opts.manual) {
+  // 所有分块成功且来源仍有效后才交付，失败或取消时不会留下部分事实。
+  if (opts.collectFacts) {
+    opts.collectFacts([...facts])
+  } else if (!opts.manual) {
     await upsertSharedFacts([...facts], opts.isSourceCurrent)
     if (opts.isSourceCurrent?.() === false) throw new RuntimeScopeChanged()
   }

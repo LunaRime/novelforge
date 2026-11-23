@@ -244,6 +244,62 @@ describe('SharedContext：压缩摘要附带提取可复用事实（P3）', () =
     expect(writes).toHaveLength(0)
   })
 
+  it('事务候选合并所有成功分块的事实，且不接触项目记忆文件', async () => {
+    const collectFacts = vi.fn()
+    mockLlmState.models.push({ id: 'agent-model', contextWindow: 8192, maxInputTokens: 2400, maxTokens: 200 })
+    mockLlmState.generate
+      .mockResolvedValueOnce({ success: true, content: '首块摘要\n\n[可复用事实]\n- 同一事实\n- 首块事实' })
+      .mockImplementation(async () => {
+        expect(collectFacts).not.toHaveBeenCalled()
+        return { success: true, content: '合并摘要\n\n[可复用事实]\n- 同一事实\n- 后续事实' }
+      })
+
+    await expect(generateConversationSummary({
+      oldSummary: '', batch: [{ ...batchMsg[0], content: '批'.repeat(3000) }], modelId: 'agent-model', collectFacts,
+    })).resolves.toContain('合并摘要')
+
+    expect(mockLlmState.generate.mock.calls.length).toBeGreaterThan(1)
+    expect(collectFacts).toHaveBeenCalledExactlyOnceWith(['同一事实', '首块事实', '后续事实'])
+    expect(mockIpcInvoke.mock.calls.some(([channel]) => channel === 'memory:read' || channel === 'memory:write')).toBe(false)
+  })
+
+  it('手动事务候选可收集事实，费用回报仍保持独立', async () => {
+    const collectFacts = vi.fn()
+    const onUsage = vi.fn()
+    mockLlmState.generate.mockResolvedValue({ success: true, content: '摘要\n\n[可复用事实]\n- 手动候选' })
+
+    await generateConversationSummary({
+      oldSummary: '', batch: batchMsg, modelId: 'agent-model', collectFacts,
+      manual: { focus: '角色决策', onUsage },
+    })
+
+    expect(mockLlmState.generate.mock.calls[0][0][0].content).toContain(t('ccr.sharedFactsInstruction'))
+    expect(collectFacts).toHaveBeenCalledExactlyOnceWith(['手动候选'])
+    expect(onUsage).toHaveBeenCalledExactlyOnceWith(null)
+    expect(mockIpcInvoke.mock.calls.some(([channel]) => channel === 'memory:read' || channel === 'memory:write')).toBe(false)
+  })
+
+  it.each(['失效', '空摘要'])('后续分块%s时不交出之前收集的事务候选', async failure => {
+    const collectFacts = vi.fn()
+    let current = true
+    mockLlmState.models.push({ id: 'agent-model', contextWindow: 8192, maxInputTokens: 2400, maxTokens: 200 })
+    mockLlmState.generate
+      .mockResolvedValueOnce({ success: true, content: '首块摘要\n\n[可复用事实]\n- 首块事实' })
+      .mockImplementationOnce(async () => {
+        current = failure !== '失效'
+        return { success: true, content: current ? '' : '末块摘要\n\n[可复用事实]\n- 迟到事实' }
+      })
+
+    await expect(generateConversationSummary({
+      oldSummary: '', batch: [{ ...batchMsg[0], content: '批'.repeat(3000) }], modelId: 'agent-model', collectFacts,
+      isSourceCurrent: () => current,
+    })).rejects.toThrow()
+
+    expect(mockLlmState.generate).toHaveBeenCalledTimes(2)
+    expect(collectFacts).not.toHaveBeenCalled()
+    expect(mockIpcInvoke.mock.calls.some(([channel]) => channel === 'memory:read' || channel === 'memory:write')).toBe(false)
+  })
+
   it('手动候选记录用量并传达焦点，生成期间不写项目记忆', async () => {
     const onUsage = vi.fn()
     mockLlmState.generate.mockResolvedValue({ success: true, content: '摘要\n\n[可复用事实]\n- 预览候选' })

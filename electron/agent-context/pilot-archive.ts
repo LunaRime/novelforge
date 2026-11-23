@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { ConversationEventInput } from '../../src/core'
+import { computePrefixFingerprint } from '../../src/shared/agent-record-fingerprint'
 import type { ConversationPilotFork } from '../../src/shared/conversation-pilot'
 import type { LegacyArchiveManifest } from './legacy-archive-types'
 
@@ -46,7 +47,34 @@ function originalBatch(view: ArchiveView, originals: Record<string, unknown>, nu
   if (!record(batch) || batch.recoverable === false) return null
   const values = Array.isArray(batch.original) && batch.original.length ? batch.original : originals[String(number)]
   if (!Array.isArray(values) || !values.length || (typeof batch.originalCount === 'number' && batch.originalCount !== values.length)) return null
+  const checkpoint = batch.manualCheckpoint
+  if (record(checkpoint) && typeof checkpoint.originalHash === 'string'
+    && checkpoint.originalHash !== computePrefixFingerprint(JSON.stringify(values))) return null
   return values
+}
+
+/** 工具引用换成子会话授权后，用原先已验证的分卷更新兼容恢复指纹。 */
+export function rehashPilotOriginals(id: string, before: { archive: string; originals: string | null },
+  after: { archive: string; originals: string | null }): string {
+  if (before.archive === after.archive && before.originals === after.originals) return after.archive
+  const prior = parsePilotArchive(id, before.archive)
+  const next = parsePilotArchive(id, after.archive)
+  const oldRecords = parseOriginals(before.originals)
+  const newRecords = parseOriginals(after.originals)
+  if (!prior || !next || !oldRecords || !newRecords || !Array.isArray(next.data.compressed)) return after.archive
+  let changed = false
+  for (const batch of next.data.compressed) {
+    if (!record(batch) || typeof batch.batch !== 'number' || !record(batch.manualCheckpoint)
+      || typeof batch.manualCheckpoint.originalHash !== 'string' || !originalBatch(prior, oldRecords, batch.batch)) continue
+    const values = Array.isArray(batch.original) && batch.original.length ? batch.original : newRecords[String(batch.batch)]
+    if (!Array.isArray(values)) continue
+    const hash = computePrefixFingerprint(JSON.stringify(values))
+    if (batch.manualCheckpoint.originalHash !== hash) {
+      batch.manualCheckpoint.originalHash = hash
+      changed = true
+    }
+  }
+  return changed ? JSON.stringify(next.data) : after.archive
 }
 
 export function verifyPilotCheckpoint(before: ArchiveView, after: ArchiveView, currentOriginals: string | null, nextOriginals: string | null,

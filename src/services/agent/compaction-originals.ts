@@ -19,19 +19,35 @@ interface OriginalsFile {
   batches: Record<string, AgentMessage[]>
 }
 
+function decodeOriginals(content: string | null): OriginalsFile | null {
+  if (content === null) return { version: 1, batches: {} }
+  const parsed = JSON.parse(content) as Partial<OriginalsFile>
+  if (parsed?.version !== 1 || !parsed.batches ||
+      typeof parsed.batches !== 'object' || Array.isArray(parsed.batches)) return null
+  return { version: 1, batches: parsed.batches }
+}
+
+/** 在已知账本水位的分卷上计算变更，交由主进程与会话视图同时提交。 */
+export function updateLedgerOriginals(
+  content: string | null, remove: number[], added?: { batch: number; messages: AgentMessage[] },
+): { content: string | null } | null {
+  try {
+    const file = decodeOriginals(content)
+    if (!file) return null
+    for (const batch of remove) delete file.batches[String(batch)]
+    if (added) file.batches[String(added.batch)] = added.messages
+    return { content: Object.keys(file.batches).length ? JSON.stringify(file) : null }
+  } catch {
+    return null
+  }
+}
+
 /** 只有主进程明确回报文件不存在时，才允许从空分卷开始写入。 */
 async function readAll(convId: string): Promise<OriginalsFile | null> {
   try {
     const res = await ipc.invoke('fs:agent-archive-original-read', convId)
-    if (res?.success !== true) return null
-    if (res.content === null) return { version: 1, batches: {} }
-    if (typeof res.content !== 'string') return null
-    const parsed = JSON.parse(res.content) as Partial<OriginalsFile>
-    if (parsed?.version !== 1 || !parsed.batches ||
-        typeof parsed.batches !== 'object' || Array.isArray(parsed.batches)) {
-      return null
-    }
-    return { version: 1, batches: parsed.batches }
+    if (res?.success !== true || res.content === undefined) return null
+    return decodeOriginals(res.content)
   } catch {
     return null
   }

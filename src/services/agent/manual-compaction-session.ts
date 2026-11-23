@@ -17,7 +17,8 @@ interface Bindings {
   setView: (view: ManualCompactionView | null) => void
   modelFor: (conversation: AgentConversation) => string | undefined
   characterNames: () => string[]
-  save: (source: AgentConversation, patch: CompactionViewPatch, isCurrent: () => boolean) => Promise<boolean>
+  usesLedger: (conversationId: string) => boolean
+  save: (source: AgentConversation, patch: CompactionViewPatch, isCurrent: () => boolean, candidate?: ManualCandidate) => Promise<boolean>
   report: (kind: 'success' | 'error' | 'info', message: string) => void
 }
 
@@ -30,7 +31,7 @@ type Job = {
 }
 
 /** 只持有一个当前命令，候选来源和取消状态不进入归档。 */
-export function createManualCompactionSession({ get, setView, modelFor, characterNames, save, report }: Bindings) {
+export function createManualCompactionSession({ get, setView, modelFor, characterNames, usesLedger, save, report }: Bindings) {
   let job: Job | undefined
   const ownsView = (entry: Job) => job === entry && get().manualCompaction?.id === entry.key.id
   const isActive = (entry: Job) => ownsView(entry) && entry.isProjectCurrent()
@@ -47,12 +48,13 @@ export function createManualCompactionSession({ get, setView, modelFor, characte
   async function savePrepared(entry: Job, source: Source, patch: CompactionViewPatch, candidate?: ManualCandidate) {
     if (!source.isCurrent()) throw new Error(t('ccr.regenerateSourceChanged'))
     setView({ ...entry.key, stage: 'saving' })
-    // 原文回执先于归档切换。失败时现有会话继续引用原来的完整历史。
-    if (candidate && !await writeBatchOriginal(source.conversation.id, candidate.checkpoint.batch, candidate.originals)) {
+    // 旧归档单独保存分卷。账本在同一事务提交原文、摘要和经验候选。
+    if (candidate && !usesLedger(source.conversation.id)
+      && !await writeBatchOriginal(source.conversation.id, candidate.checkpoint.batch, candidate.originals)) {
       throw new Error(t('ccr.originalWriteFailed'))
     }
     if (!source.isCurrent()) throw new Error(t('ccr.regenerateSourceChanged'))
-    if (!await save(source.conversation, patch, source.isCurrent)) {
+    if (!await save(source.conversation, patch, source.isCurrent, candidate)) {
       throw new Error(source.isCurrent() ? t('ccr.commandArchiveFailed') : t('ccr.regenerateSourceChanged'))
     }
     const message = t(candidate ? 'ccr.commandCommitted' : 'ccr.commandRestored')
@@ -76,7 +78,7 @@ export function createManualCompactionSession({ get, setView, modelFor, characte
     const sameConversation = () => isActive(entry) && !get().generating && matches(get().getActiveConversation() ?? undefined)
     try {
       if (entry.request.mode === 'restore') {
-        const patch = await prepareManualRestore(conversation, entry.request.checkpointId)
+        const patch = await prepareManualRestore(conversation, entry.request.checkpointId, usesLedger(conversation.id))
         await savePrepared(entry, { conversation, isCurrent: sameConversation }, patch)
         return
       }
@@ -97,7 +99,7 @@ export function createManualCompactionSession({ get, setView, modelFor, characte
             && live.find(model => model.id === summaryId) === summaryProfile
         },
       }
-      const candidate = await prepareManualCompaction(conversation, modelId, entry.request, characterNames(), source.isCurrent)
+      const candidate = await prepareManualCompaction(conversation, modelId, entry.request, characterNames(), source.isCurrent, usesLedger(conversation.id))
       if (!source.isCurrent()) throw new Error(t('ccr.regenerateSourceChanged'))
       if (!candidate) {
         setView({ ...entry.key, stage: 'notice', message: t('ccr.commandNoHistory') })

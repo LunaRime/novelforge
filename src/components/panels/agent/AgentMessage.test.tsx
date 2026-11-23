@@ -105,25 +105,25 @@ describe('AgentMessage 分支操作', () => {
     act(() => { root.unmount() })
   })
 
-  it('点击 fork 按钮回调携带 messageId', () => {
+  it('点击 fork 按钮回调携带实际消息及其 ID', () => {
     const onFork = vi.fn()
     const msg = { id: 'm1', role: 'assistant' as const, content: '正文', createdAt: 0 }
     const { container, root } = render(<AgentMessage message={msg} onFork={onFork} />)
     const fork = container.querySelector<HTMLButtonElement>('[title="从此处分支"]')
     expect(fork).toBeTruthy()
     act(() => { fork!.click() })
-    expect(onFork).toHaveBeenCalledWith('m1')
+    expect(onFork).toHaveBeenCalledExactlyOnceWith('m1', msg)
     act(() => { root.unmount() })
   })
 
-  it('点击 rewind 按钮回调携带 messageId（B2 补强）', () => {
+  it('点击 rewind 按钮回调携带实际消息及其 ID', () => {
     const onRewind = vi.fn()
     const msg = { id: 'm1', role: 'assistant' as const, content: '正文', createdAt: 0 }
     const { container, root } = render(<AgentMessage message={msg} onRewind={onRewind} />)
     const rewind = container.querySelector<HTMLButtonElement>('[title="回退到此处"]')
     expect(rewind).toBeTruthy()
     act(() => { rewind!.click() })
-    expect(onRewind).toHaveBeenCalledWith('m1')
+    expect(onRewind).toHaveBeenCalledExactlyOnceWith('m1', msg)
     act(() => { root.unmount() })
   })
 

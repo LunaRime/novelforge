@@ -156,8 +156,15 @@ describe('会话账本主进程入口', () => {
       expect(await call('fs:agent-archive-write', id, operation.archive)).toEqual({ success: false })
       expect(await readFile(archivePath(id), 'utf8')).toBe(old)
       db.exec('ROLLBACK')
+      // 清除模块状态，模拟新的主进程注册同样的 IPC 并从磁盘读取待提交意图。
+      vi.resetModules()
+      const restarted = await import('./fs-controller')
+      restarted.registerFSController()
+      expect(await call('fs:agent-ledger-read', id)).toMatchObject({ status: 'active', archive: old, pendingWrite: operation })
       expect(await call('fs:agent-ledger-write', operation)).toMatchObject({ status: 'saved' })
+      expect(await call('fs:agent-ledger-read', id)).not.toHaveProperty('pendingWrite')
     } finally {
+      registerFSController()
       db.close()
     }
   })

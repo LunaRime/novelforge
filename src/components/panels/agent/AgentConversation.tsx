@@ -1,7 +1,7 @@
 import { CreateIcon } from '../../ui/ActionIcons'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react'
 import { GitFork, Trash2, Pin, Pencil, Archive, ChevronRight, MoreHorizontal, History, Folder, X } from 'lucide-react'
-import { useAgentStore } from '../../../stores/agent-store'
+import { useAgentStore, type AgentMessage as AgentMessageData } from '../../../stores/agent-store'
 import { useLayoutStore } from '../../../stores/layout-store'
 import { useProjectStore } from '../../../stores/project-store'
 import AgentMessage from './AgentMessage'
@@ -218,18 +218,18 @@ function ActiveConversation({ scope, conversationId }: { scope: string; conversa
 
   /** 分支：从指定消息 fork 新会话（B1 数据层：复制起点含历史，自动激活）
    *  useCallback：稳定引用，配合 AgentMessage 的 memo —— 流式输出时历史消息不重渲染 */
-  const handleFork = useCallback((messageId: string) => {
-    useAgentStore.getState().forkFromMessage(messageId)
+  const handleFork = useCallback((messageId: string, target: AgentMessageData) => {
+    useAgentStore.getState().forkFromMessage(messageId, target)
   }, [])
 
   /** 回退：确认后截断到指定消息（可恢复）。useCallback 理由同上（t 为稳定引用） */
-  const handleRewind = useCallback(async (messageId: string) => {
+  const handleRewind = useCallback(async (messageId: string, target: AgentMessageData) => {
     const ok = await confirm(t('agent.confirmRewind'), {
       title: t('agent.confirmRewindTitle'),
       confirmText: t('dialog.confirmRewind'),
       danger: true,
     })
-    if (ok) useAgentStore.getState().rewindToMessage(messageId)
+    if (ok) useAgentStore.getState().rewindToMessage(messageId, target)
   }, [t])
 
   // ⚠️ 两个 hook 必须放在 `if (!activeConv) return null` **之前**（条件调用 useMemo 会被
@@ -242,7 +242,7 @@ function ActiveConversation({ scope, conversationId }: { scope: string; conversa
   // C 档第二轮：子会话卡的消息归属——按 task 工具调用的 description 匹配（同一子会话只挂一次：
   // 从最早的匹配消息认领，后续重复出现的同描述调用不再重复挂）
   const subAgentCards = useMemo(() => {
-    const map = new Map<string, SubAgentSession[]>()
+    const map = new Map<AgentMessageData, SubAgentSession[]>()
     const claimed = new Set<string>()
     for (const msg of visibleMessages) {
       const tasks = (msg.toolCalls ?? []).filter(tc => tc.toolName === 'task')
@@ -256,7 +256,7 @@ function ActiveConversation({ scope, conversationId }: { scope: string; conversa
         for (const s of subSessions ?? []) {
           if (claimed.has(s.id) || s.description !== wanted) continue
           claimed.add(s.id)
-          map.set(msg.id, [...(map.get(msg.id) ?? []), s])
+          map.set(msg, [...(map.get(msg) ?? []), s])
         }
       }
     }
@@ -265,8 +265,9 @@ function ActiveConversation({ scope, conversationId }: { scope: string; conversa
 
   if (!activeConv) return null
 
-  /** 末条可见消息 id（F6/D1）：rewind 到末条无内容可截断（store 静默 no-op）——按钮禁用 + 解释性 tooltip */
-  const lastVisibleId = visibleMessages.length > 0 ? visibleMessages[visibleMessages.length - 1].id : null
+  // 兼容包含重复消息 ID 的旧归档，渲染键与动作都按实际消息位置区分。
+  const lastVisible = visibleMessages.at(-1)
+  const occurrences = new Map<string, number>()
 
   return (
     <div className="flex flex-col h-full relative">
@@ -292,22 +293,24 @@ function ActiveConversation({ scope, conversationId }: { scope: string; conversa
             .map(b => (
               <CompressedBatchCard key={b.batch} batch={b} summaryStale={activeConv.rollingSummaryInvalidated === true} />
             ))}
-          {visibleMessages.map(msg => (
-            <div key={msg.id}>
+          {visibleMessages.map(msg => {
+            const occurrence = (occurrences.get(msg.id) ?? 0) + 1
+            occurrences.set(msg.id, occurrence)
+            return <div key={JSON.stringify([msg.id, occurrence])}>
               <AgentMessage
                 message={msg}
                 onFork={handleFork}
                 onRewind={handleRewind}
                 // 末条：不可回退（F6 store 已 no-op）——禁用 + 解释性 tooltip 消除无声失败
-                rewindDisabled={msg.id === lastVisibleId}
+                rewindDisabled={msg === lastVisible}
               />
               {/* C 档第二轮：挂在触发派发的助手消息下（按 task 调用的 description 关联——
                   不做假关联：description 不匹配就不渲染） */}
-              {(subAgentCards.get(msg.id) ?? []).map(s => (
+              {(subAgentCards.get(msg) ?? []).map(s => (
                 <SubAgentSessionCard key={s.id} session={s} />
               ))}
             </div>
-          ))}
+          })}
           {/* 元信息层①（线②）：流内实时计时行——最后一条 assistant 消息生成中时显示「生成中，用时 x」 */}
           {(() => {
             const lastAssistant = [...visibleMessages].reverse().find(m => m.role === 'assistant')

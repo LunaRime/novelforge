@@ -10,28 +10,7 @@
  * 哈希用 FNV-1a 双拼接（同步、零依赖）。记账不需要抗碰撞强度：漏检只影响观测精度。
  */
 
-/** 指纹长度（双 FNV-1a 拼接后截断为 12） */
-const FINGERPRINT_LEN = 12
-
-function fnv1a(input: string, seed: number): number {
-  let h = seed
-  for (let i = 0; i < input.length; i++) {
-    h ^= input.charCodeAt(i)
-    h = Math.imul(h, 0x01000193) >>> 0
-  }
-  return h
-}
-
-/**
- * 计算 **system 段**的前缀指纹（空文本 → 空串，调用方据此跳过记账）。
- * ⚠️ 只传 system 文本 —— 含 history/user 会让指纹每轮必变、告警沦为噪音。
- */
-export function computePrefixFingerprint(systemText: string): string {
-  if (!systemText) return ''
-  const a = fnv1a(systemText, 0x811c9dc5).toString(16).padStart(8, '0')
-  const b = fnv1a(systemText, 0x01234567).toString(16).padStart(8, '0')
-  return `${a}${b}`.slice(0, FINGERPRINT_LEN)
-}
+export { computePrefixFingerprint } from '../../shared/agent-record-fingerprint'
 
 /**
  * 比较两轮的前缀。

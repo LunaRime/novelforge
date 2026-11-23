@@ -106,9 +106,9 @@
 - [x] 在独立临时库测试 fresh/upgrade、事件追加、revision CAS、blob 引用与事务回滚，并实现会话仓储。
 - [x] 实现旧 archive、originals、rewound 与 subSessions 的影子导入；核对消息/内容 hash，测试损坏原文和未知项目归属。
 - [ ] 完成统一请求预算与能力快照。已覆盖 8K/32K/128K/1M、独立输入和输出上限、未知 tokenizer 回退、CCR 小模型分块及厂商文本请求的发送前校验。端点能力和实发用量校准、非文本计量待接入。
-- [ ] 接入 `/compact` 预览/提交/恢复和自动阈值。手动命令、聊天首轮及工具续行自动阈值已接入旧归档兼容路径。空闲候选和 v2 写入待接入。
+- [ ] 接入 `/compact` 预览/提交/恢复和自动阈值。手动命令、聊天首轮及工具续行自动阈值已接入旧归档和试点 SQLite。空闲候选与联合实测待完成。
 - [ ] 将 engine 每个工具循环与工作流模型调用接入发送前最终校验。文本通道已有主进程最终校验，主聊天工具续行已加渲染端预检。子 Agent、工作流预检和重启后写入对账仍待验收。
-- [ ] 关闭旧副作用式 shared.md 写入，先把候选事件交 outbox；经验消费者未启用时可排队，不丢来源。
+- [ ] 关闭旧副作用式 shared.md 写入，先把候选事件交 outbox；试点压缩、重生成已切换，未启用账本的旧会话仍沿用兼容路径。
 - [ ] 覆盖双窗口、取消、项目/模型切换、满盘/锁库/迟到响应，逐项通过后再将 v2 按会话启用。
 
 交付：两种确定性压缩入口与可恢复原文，第三种学习入口暂不晋级策略。验收使用 [02 的矩阵](02-agent-compaction-design.md#11-验收矩阵)。
@@ -135,7 +135,9 @@
 - [x] 仓储写入与检查点事务。快照版本和事件水位同时比较，重复操作返回原回执，冲突保留当前版本。检查点、摘要、统计和 outbox 同一事务生效，恢复先验证仍可用的较早检查点，再回到完整原文。上述 79 项契约包含写入冲突、注入 outbox 失败后事务回滚及重开恢复。
 - [x] 仓储工具引用与分叉授权。只继承分叉位置前可达、已核验的内容。摘要提交前核对原文所带工具结果；缺损引用保留不可用状态。上述 79 项契约包含分叉重试、不同作品拒绝、损坏内容拒绝与重启回读。
 - [x] 主进程入口与冻结备份。安装按会话启用、读写、分叉和兼容导出 IPC，启用后旧入口仅回读账本视图。作品经已打开的 SQLite 核验后登记可随目录移动的身份；同路径重开也拒绝排队的旧请求。`pnpm exec vitest run electron/controllers/fs-conversation-pilot.test.ts electron/controllers/fs-file-project.test.ts src/shared/ipc-channel-parity.test.ts --silent=passed-only` 通过 13 项，覆盖锁库、解锁重试、过期版本、作品移动和单独导出目录。
-- [ ] 聊天入口、故障恢复与试点联合验收。入口和完整矩阵的验证记录随各接入模块补齐。
+- [x] 聊天入口与重试。`/ledger --enable`、`--retry`、`--export` 分别启用、重试和导出。消息、编辑、删除、分叉、回退走版本化写入，重复旧消息 ID 按实际位置区分。锁库后普通待写意图可跨主进程重开再对账；过期压缩候选从当前来源重新生成。
+- [x] 压缩事务与 outbox。试点手动、自动和重生成先确认来源及完整分卷，再提交摘要、统计、活动指针和事实候选。试点关闭该链路的 `shared.md` 写入；预览与恢复不会调用写入工具。`pnpm exec vitest run src/stores/agent-store.test.ts src/services/agent/ccr-summary.test.ts src/services/agent/compact-command.test.ts src/services/agent/compaction-originals.test.ts src/components/panels/agent/AgentMessage.test.tsx electron/controllers/fs-conversation-pilot.test.ts src/shared/i18n-key-guard.test.ts --silent=passed-only` 通过 213 项，覆盖重启后的待写重试、原文恢复、预览无落盘、取消后迟到回复和自动压缩。
+- [ ] 试点完整矩阵。两个实际桌面窗口、损坏活动分卷且无完整副本、远端厂商使用量实测仍待联合验收。物理磁盘无法写入时，新的待写意图只能保留在内存至磁盘恢复。
 
 #### P1 请求预算实施记录
 

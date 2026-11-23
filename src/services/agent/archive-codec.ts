@@ -29,7 +29,7 @@ export interface CompressedBatch {
   dependencyHash?: string
   invalidated?: boolean
   /** 显式压缩的稳定标识和原文恢复锚点，不依赖可能复用的旧批号。 */
-  manualCheckpoint?: { id: string; nextMessageId: string; originalHash: string }
+  manualCheckpoint?: { id: string; nextMessageId: string; nextMessageOccurrence?: number; originalHash: string }
   /** P1-2：保真检查结果（实体保留率；旧档案无此字段） */
   fidelity?: { extracted: number; retained: number; ratio: number }
 }

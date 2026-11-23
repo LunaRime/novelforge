@@ -38,6 +38,8 @@ export interface ManualCandidate {
   checkpoint: CompressedBatch
   patch: CompactionViewPatch
   details: PreviewDetails
+  /** 暂存在候选中，只有确认并提交检查点时才交给事务层。 */
+  facts: readonly string[]
 }
 
 const SECTION_KEYS = ['ccr.summarySectionFacts', 'ccr.summarySectionInstructions', 'ccr.summarySectionTasks', 'ccr.summarySectionDecisions'] as const
@@ -46,10 +48,19 @@ function originalHash(messages: AgentMessage[]): string {
   return computePrefixFingerprint(JSON.stringify(messages))
 }
 
+/** 把恢复锚点定在压缩后视图的同 ID 次序，兼容通过迁移保留的重复 ID。 */
+export function createCompactionAnchor(
+  batch: AgentMessage[], rest: AgentMessage[], start: number, countOccurrences: boolean,
+): NonNullable<CompressedBatch['manualCheckpoint']> {
+  const nextMessageId = rest[start].id
+  const nextMessageOccurrence = countOccurrences ? rest.slice(0, start + 1).filter(message => message.id === nextMessageId).length : undefined
+  return { id: crypto.randomUUID(), nextMessageId, nextMessageOccurrence, originalHash: originalHash(batch) }
+}
+
 /** 准备候选时不写会话或原文分卷。预览和直接提交共用本函数。 */
 export async function prepareManualCompaction(
   conv: AgentConversation, modelId: string | undefined, request: CompactOptions,
-  characterNames: string[], isSourceCurrent: () => boolean,
+  characterNames: string[], isSourceCurrent: () => boolean, includeFacts = false,
 ): Promise<ManualCandidate | null> {
   const { batch, rest, startIndex } = selectClosedCompactionBatch(conv.messages)
   if (batch.length === 0) return null
@@ -70,8 +81,10 @@ export async function prepareManualCompaction(
   if (maxTokens < 1) throw new Error(t('ccr.commandTargetTooSmall'))
 
   let cost: number | null = 0
+  let facts: readonly string[] = []
   const summary = await generateConversationSummary({
     oldSummary, batch, modelId, maxTokens, isSourceCurrent,
+    collectFacts: includeFacts ? value => { facts = value } : undefined,
     manual: { focus: request.focus, onUsage: value => { cost = value === null || cost === null ? null : cost + value } },
   })
   const withReceipts = prependCompactionReceipts(batch, summary)
@@ -91,7 +104,7 @@ export async function prepareManualCompaction(
     originalCount: batch.length, recoverable: true, beforeTokens: before, afterTokens: after, changeTokens: before - after,
     dependencyHash: computeConversationDependencyHash({ messages: batch }),
     fidelity: { extracted: fidelity.extracted, retained: fidelity.retained, ratio: fidelity.ratio },
-    manualCheckpoint: { id: crypto.randomUUID(), nextMessageId: conv.messages[startIndex + batch.length].id, originalHash: originalHash(batch) },
+    manualCheckpoint: createCompactionAnchor(batch, rest, startIndex, includeFacts),
   }
   const missing = [...new Set([
     ...missingSections.map(key => t(key).replace(/^##\s+/u, '')),
@@ -102,13 +115,16 @@ export async function prepareManualCompaction(
     checkpoint,
     patch: { messages: rest, compressed: [...(conv.compressed ?? []), checkpoint], rollingSummary: withReceipts, rollingSummaryInvalidated: undefined },
     details: { summary: withReceipts, count: batch.length, before, after, missing, cost, blockingError },
+    facts,
   }
 }
 
 /** 恢复选定检查点及其后续批次；逐批回放原文布局，完全不走聊天引擎。 */
-export async function prepareManualRestore(conv: AgentConversation, checkpointId: string): Promise<CompactionViewPatch> {
+export async function prepareManualRestore(
+  conv: AgentConversation, checkpointId: string | number, usesLedger = false,
+): Promise<CompactionViewPatch> {
   const batches = conv.compressed ?? []
-  const index = batches.findIndex(batch => batch.manualCheckpoint?.id === checkpointId)
+  const index = batches.findIndex(batch => typeof checkpointId === 'number' ? batch.batch === checkpointId : batch.manualCheckpoint?.id === checkpointId)
   if (index < 0) throw new Error(t('ccr.commandMissingCheckpoint'))
   const suffix = batches.slice(index)
   const byBatch = new Map(suffix.map(batch => [batch.batch, batch]))
@@ -122,12 +138,21 @@ export async function prepareManualRestore(conv: AgentConversation, checkpointId
   const ids = new Set(messages.map(message => message.id))
   for (const batch of [...suffix].reverse()) {
     const entries = originals.get(batch.batch)!
-    const anchor = batch.manualCheckpoint
-      ? messages.findIndex(message => message.id === batch.manualCheckpoint?.nextMessageId)
+    const checkpoint = batch.manualCheckpoint
+    if (usesLedger && checkpoint && !checkpoint.nextMessageOccurrence
+      && messages.filter(message => message.id === checkpoint.nextMessageId).length > 1) {
+      throw new Error(t('ccr.commandRestoreConflict'))
+    }
+    let occurrence = checkpoint?.nextMessageOccurrence ?? 1
+    const anchor = checkpoint
+      ? messages.findIndex(message => message.id === checkpoint.nextMessageId && --occurrence === 0)
       : messages.findIndex(message => message.role !== 'system')
     if (anchor < 0) throw new Error(t('ccr.commandRestoreConflict'))
     for (const message of entries) {
-      if (ids.has(message.id)) throw new Error(t('ccr.commandRestoreConflict'))
+      // 旧锚点只有 ID，遇到重复时无法判定当时的位置。
+      if ((!usesLedger || (checkpoint && !checkpoint.nextMessageOccurrence)) && ids.has(message.id)) {
+        throw new Error(t('ccr.commandRestoreConflict'))
+      }
       ids.add(message.id)
     }
     messages = [...messages.slice(0, anchor), ...entries, ...messages.slice(anchor)]

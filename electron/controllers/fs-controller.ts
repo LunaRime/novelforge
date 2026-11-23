@@ -10,6 +10,7 @@ import { AGENT_RESULT_MAX_CHARS, AGENT_RESULT_URI_PREFIX, getAgentResultHash, is
 import type { ConversationPilotFork, ConversationPilotRead, ConversationPilotWrite, ConversationPilotWriteResult } from '../../src/shared/conversation-pilot'
 import { importLegacyArchive } from '../agent-context/archive-migration'
 import { openConversationRepository } from '../agent-context/conversation-repository'
+import { PendingPilotWrites } from '../agent-context/pending-pilot-write'
 import { capturePilotProject, isCurrentPilotProject, PILOT_PROJECT_ID_FILE, pilotProjectIdentity } from '../agent-context/pilot-project'
 import type { PilotLegacyToolResultReference } from '../agent-context/pilot-tool-references'
 import { reconcileToolResult } from '../agent-context/tool-result-reconciliation'
@@ -55,6 +56,7 @@ const EXTERNAL_READABLE_EXTS = new Set(['.md', '.txt', '.json', '.yaml', '.yml',
 const AGENT_RESULT_DIR = path.join(NOVELFORGE_HOME, 'agent-results')
 const AGENT_ARCHIVE_DIR = path.join(NOVELFORGE_HOME, 'agent-archive')
 const AGENT_LEDGER_DIR = path.join(NOVELFORGE_HOME, 'agent-v2')
+const pendingPilotWrites = new PendingPilotWrites(path.join(AGENT_LEDGER_DIR, 'pending'))
 const ARCHIVE_ID = /^[A-Za-z0-9_-]+$/
 let sessionLedger: ReturnType<typeof openConversationRepository> | undefined
 const PENDING_PILOT_RESULT_LIMIT = 256
@@ -665,7 +667,14 @@ export function registerFSController() {
   guardedHandle('fs:agent-ledger-read', async (_e, id: string): Promise<ConversationPilotRead> => {
     if (!isArchiveId(id)) return { status: 'unavailable' }
     try {
-      return await withConversationMutex(id, async () => readPilot(id))
+      const project = capturePilotProject()
+      return await withConversationMutex(id, async () => {
+        const state = readPilot(id)
+        if (state.status !== 'active' || !isCurrentPilotProject(project)
+          || (state.source.projectId !== null && pilotProjectIdentity(project) !== state.source.projectId)) return state
+        const pendingWrite = pendingPilotWrites.read(state.source)
+        return pendingWrite ? { ...state, pendingWrite } : state
+      })
     } catch {
       return { status: 'unavailable' }
     }
@@ -677,6 +686,12 @@ export function registerFSController() {
     try {
       return await withConversationMutex(id, async (): Promise<ConversationPilotRead> => {
         const existing = readPilot(id)
+        if (existing.status === 'active' && expectedArchive !== undefined && isCurrentPilotProject(project)
+          && (existing.source.projectId === null || pilotProjectIdentity(project) === existing.source.projectId)
+          && conversationLedger()?.matchesPilotActivationSource(existing.source, expectedArchive)) {
+          // 重放激活回执只确认尚未推进的源，仍使用冻结旧档核对发送方看到的内容。
+          return { ...existing, activated: true }
+        }
         if (existing.status !== 'legacy') return existing
         const [archive, originals] = await Promise.all([
           fsPromises.readFile(archivePath(id), 'utf8'), readLegacyOriginals(id),
@@ -711,7 +726,22 @@ export function registerFSController() {
           return { status: 'conflict' }
         }
         const toolScope = source.projectId === null ? null : project.root
-        return conversationLedger()?.writePilot(request, verifyLedgerToolResult(toolScope)) ?? { status: 'unavailable' }
+        const unavailable = (): ConversationPilotWriteResult => {
+          if (fs.existsSync(path.join(AGENT_LEDGER_DIR, 'sessions.db'))) {
+            try { pendingPilotWrites.keep(request) }
+            catch { logger.warn('AgentLedger', '待重试会话写入暂未能落盘') }
+          }
+          return { status: 'unavailable' }
+        }
+        let result: ConversationPilotWriteResult
+        try { result = conversationLedger()?.writePilot(request, verifyLedgerToolResult(toolScope)) ?? { status: 'unavailable' } }
+        catch { return unavailable() }
+        if (result.status === 'unavailable') return unavailable()
+        if (result.status === 'saved') {
+          // 清理失败时仍交付已提交回执，重启后可用同一操作 ID 对账。
+          try { pendingPilotWrites.clear(request) } catch { logger.warn('AgentLedger', '已提交的待重试记录未能清理') }
+        }
+        return result
       })
     } catch {
       return { status: 'unavailable' }

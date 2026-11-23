@@ -11,7 +11,7 @@ import {
 import { ConversationBlobStore, isConversationBlobRef } from './blob-store'
 import { LEGACY_CHAT_BRANCH_ID, hashLegacyMessagePayloads, type LegacyArchiveManifest } from './legacy-archive-types'
 import { migrateConversationSchema, withConversationTransaction } from './schema'
-import { legacyPilotView, parsePilotArchive, pilotArchiveEvents, pilotForkView, recoverPilotOriginalView, verifyPilotCheckpoint } from './pilot-archive'
+import { legacyPilotView, parsePilotArchive, pilotArchiveEvents, pilotForkView, recoverPilotOriginalView, rehashPilotOriginals, verifyPilotCheckpoint } from './pilot-archive'
 import { collectPilotLegacyToolReferences, collectPilotToolReferences, rewritePilotToolReferences, type PilotLegacyToolResultReference } from './pilot-tool-references'
 import type { ConversationPilotFork, ConversationPilotRead, ConversationPilotWrite, ConversationPilotWriteResult } from '../../src/shared/conversation-pilot'
 import { getAgentResultHash, isAgentResultConversationId, isAgentResultSourceHash, type AgentResultReference } from '../../src/shared/agent-result-reference'
@@ -197,6 +197,12 @@ export class ConversationRepository implements ConversationCheckpointPort {
   }
 
   /** 只有已核验的导入备份与当前旧档一致，才登记 SQLite 作为该会话的写入源。 */
+  matchesPilotActivationSource(source: ChatBranchSnapshot, expectedArchive: string): boolean {
+    const manifest = this.readLegacyImport(source.conversationId)
+    return !!manifest && source.revision === Number(manifest.messageCount > 0) && source.eventWatermark === manifest.messageCount
+      && this.readLegacyBackup(manifest.backup.archive)?.equals(Buffer.from(expectedArchive, 'utf8')) === true
+  }
+
   activatePilot(id: string, archive: string, originals: string | null, verify?: PilotToolVerifier): ConversationPilotRead {
     return withConversationTransaction(this.db, () => {
       const current = this.readPilot(id)
@@ -360,9 +366,11 @@ export class ConversationRepository implements ConversationCheckpointPort {
   private rewritePilotLegacyRefs(view: { archive: string; originals: string | null }, id: string,
     tools: ReturnType<ConversationRepository['preparePilotTools']>): void {
     if (tools.legacyPaths.size === 0) return
+    const prior = { ...view }
     const verified = new Set([...tools.refs].filter(([, ref]) => !!ref).map(([hash]) => hash))
     view.archive = rewritePilotToolReferences(view.archive, id, id, verified, tools.legacyPaths)
     if (view.originals) view.originals = rewritePilotToolReferences(view.originals, id, id, verified, tools.legacyPaths)
+    view.archive = rehashPilotOriginals(id, prior, view)
   }
 
   private savePilotToolRefs(id: string, refs: ReadonlyMap<string, string | null>): void {
@@ -407,8 +415,10 @@ export class ConversationRepository implements ConversationCheckpointPort {
         if (bytes) refs.set(hash, JSON.stringify(this.storeBlob(bytes)))
       }
       const verified = new Set(refs.keys())
+      const prior = { ...view }
       view.archive = rewritePilotToolReferences(view.archive, source.conversationId, childId, verified)
       if (view.originals) view.originals = rewritePilotToolReferences(view.originals, source.conversationId, childId, verified)
+      view.archive = rehashPilotOriginals(childId, prior, view)
       const payload = parsePilotArchive(childId, view.archive)
       if (!payload) return { status: 'unavailable' }
       const child = this.createRootChat({ conversationId: childId, branchId: LEGACY_CHAT_BRANCH_ID, projectId: source.projectId })
