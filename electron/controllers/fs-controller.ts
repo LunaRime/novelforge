@@ -3,9 +3,16 @@ import fs from 'node:fs'
 import fsPromises from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { isChatBranchSnapshot } from '../../src/core'
 import { FileNode, WorkflowOutputTailOptions } from '../../src/shared/ipc-channels'
-import { AGENT_RESULT_MAX_CHARS, AGENT_RESULT_URI_PREFIX, getAgentResultHash, isAgentResultConversationId, isAgentResultSourceHash, type AgentResultWriteReceipt } from '../../src/shared/agent-result-reference'
+import { AGENT_RESULT_MAX_CHARS, AGENT_RESULT_URI_PREFIX, getAgentResultHash, isAgentResultConversationId, isAgentResultSourceHash, type AgentResultReference, type AgentResultWriteReceipt } from '../../src/shared/agent-result-reference'
+import type { ConversationPilotFork, ConversationPilotRead, ConversationPilotWrite, ConversationPilotWriteResult } from '../../src/shared/conversation-pilot'
+import { importLegacyArchive } from '../agent-context/archive-migration'
+import { openConversationRepository } from '../agent-context/conversation-repository'
+import { capturePilotProject, isCurrentPilotProject, PILOT_PROJECT_ID_FILE, pilotProjectIdentity } from '../agent-context/pilot-project'
+import type { PilotLegacyToolResultReference } from '../agent-context/pilot-tool-references'
+import { reconcileToolResult } from '../agent-context/tool-result-reconciliation'
 import { NOVELFORGE_HOME } from '../utils/config-utils'
 import { getCurrentProjectPath } from '../database'
 import {
@@ -46,6 +53,98 @@ const EXTERNAL_MAX_BYTES = 1_048_576 // 1MB
 const INTERNAL_MAX_BYTES = 5 * 1_048_576 // 5MB（项目内读取上限）
 const EXTERNAL_READABLE_EXTS = new Set(['.md', '.txt', '.json', '.yaml', '.yml', '.csv', '.markdown'])
 const AGENT_RESULT_DIR = path.join(NOVELFORGE_HOME, 'agent-results')
+const AGENT_ARCHIVE_DIR = path.join(NOVELFORGE_HOME, 'agent-archive')
+const AGENT_LEDGER_DIR = path.join(NOVELFORGE_HOME, 'agent-v2')
+const ARCHIVE_ID = /^[A-Za-z0-9_-]+$/
+let sessionLedger: ReturnType<typeof openConversationRepository> | undefined
+const PENDING_PILOT_RESULT_LIMIT = 256
+const pendingPilotResults = new Map<string, ReturnType<typeof capturePilotProject>>()
+
+function isArchiveId(value: unknown): value is string {
+  return typeof value === 'string' && ARCHIVE_ID.test(value)
+}
+
+function conversationLedger(create = false) {
+  if (sessionLedger) return sessionLedger
+  try {
+    if (!fs.lstatSync(path.join(AGENT_LEDGER_DIR, 'sessions.db')).isFile()) throw new Error('无效的会话账本文件')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    const directory = fs.lstatSync(AGENT_LEDGER_DIR, { throwIfNoEntry: false })
+    if (directory && (!directory.isDirectory() || fs.readdirSync(AGENT_LEDGER_DIR).length > 0)) {
+      throw new Error('会话账本数据库缺失')
+    }
+    // 默认使用旧档，只有显式激活可建立账本。
+    if (!create) return undefined
+  }
+  sessionLedger = openConversationRepository(AGENT_LEDGER_DIR)
+  return sessionLedger
+}
+
+function archivePath(id: string, originals = false): string {
+  return path.join(AGENT_ARCHIVE_DIR, `${id}${originals ? '.originals' : ''}.json`)
+}
+
+function withConversationMutex<T>(id: string, task: () => Promise<T>): Promise<T> {
+  // 旧盘可能不区分大小写，主档、分卷和激活须持有同一把锁。
+  return withFileMutex(archivePath(id.toLowerCase()), task)
+}
+
+function isFrozenArchive(id: string): boolean {
+  const repo = conversationLedger()
+  return !!repo && (repo.isPilot(id) || repo.listPilots().some(pilot => pilot.id.toLowerCase() === id.toLowerCase()))
+}
+
+function readPilot(id: string): ConversationPilotRead {
+  const state: ConversationPilotRead = conversationLedger()?.readPilot(id) ?? { status: 'legacy' }
+  return state.status === 'legacy' && isFrozenArchive(id) ? { status: 'unavailable' } : state
+}
+
+function verifyLedgerToolResult(projectPath: string | null) {
+  return (reference: AgentResultReference | PilotLegacyToolResultReference): Buffer | null => {
+    const target = 'path' in reference ? reference.path : reference
+    const result = reconcileToolResult(AGENT_RESULT_DIR, { projectPath, conversationId: reference.conversationId }, target)
+    return result.status === 'verified' ? result.bytes : null
+  }
+}
+
+function legacyArchiveExists(id: string): boolean {
+  return [archivePath(id), archivePath(id, true)].some(file => !!fs.lstatSync(file, { throwIfNoEntry: false }))
+}
+
+async function readLegacyOriginals(id: string): Promise<string | null> {
+  try { return await fsPromises.readFile(archivePath(id, true), 'utf8') }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+}
+
+async function mutateLegacyArchive(id: string, originals: boolean, content?: string): Promise<{ success: boolean }> {
+  if (!isArchiveId(id)) return { success: false }
+  try {
+    return await withConversationMutex(id, async () => {
+      if (isFrozenArchive(id)) return { success: false }
+      const target = archivePath(id, originals)
+      if (content === undefined) {
+        // 旧档删除幂等；账本会话通过版本化操作记录逻辑删除。
+        await fsPromises.rm(target, { force: true })
+      } else {
+        await fsPromises.mkdir(AGENT_ARCHIVE_DIR, { recursive: true })
+        const temp = `${target}.${randomUUID()}.tmp`
+        try {
+          await fsPromises.writeFile(temp, content, { encoding: 'utf8', flag: 'wx' })
+          await fsPromises.rename(temp, target)
+        } finally {
+          await fsPromises.rm(temp, { force: true })
+        }
+      }
+      return { success: true }
+    })
+  } catch {
+    return { success: false }
+  }
+}
 
 /** 作品路径只取主进程状态，模型提供的引用不包含作品或会话选择。 */
 function agentResultProject(): string | null {
@@ -56,6 +155,21 @@ function agentResultProject(): string | null {
 function agentResultReceiptPath(project: string | null, conversationId: string, sourceHash: string): string {
   const scope = createHash('sha256').update(JSON.stringify([project, conversationId])).digest('hex')
   return path.join(AGENT_RESULT_DIR, 'references', scope, `${sourceHash}.ref`)
+}
+
+function rememberPendingPilotResult(receipt: string, scope: ReturnType<typeof capturePilotProject>): void {
+  // 仅保留近期由本进程签发的未对账结果；重启后只从账本回读。
+  pendingPilotResults.delete(receipt)
+  pendingPilotResults.set(receipt, scope)
+  if (pendingPilotResults.size > PENDING_PILOT_RESULT_LIMIT) {
+    const oldest = pendingPilotResults.keys().next().value
+    if (oldest !== undefined) pendingPilotResults.delete(oldest)
+  }
+}
+
+function canAccessPilotToolScope(scope: ReturnType<typeof capturePilotProject>, projectId: string | null): boolean {
+  return isCurrentPilotProject(scope)
+    && (projectId === null ? scope.root === null : pilotProjectIdentity(scope) === projectId)
 }
 
 async function recordAgentResultReference(project: string | null, conversationId: string, sourceHash: string): Promise<void> {
@@ -152,6 +266,7 @@ const workflowOutputStore = new WorkflowOutputFileStore(WORKFLOW_OUTPUT_DIR)
 
 /** 禁止访问的敏感目录（纵深防御第二道；边界由白名单承担）——S8 补齐了评审点名缺失的项 */
 const BLOCKED_PATHS = [
+  AGENT_LEDGER_DIR,
   path.join(os.homedir(), '.ssh'),
   path.join(os.homedir(), '.gnupg'),
   path.join(os.homedir(), '.aws'),
@@ -178,7 +293,7 @@ function currentPathPolicy(): PathPolicy {
     velaHome: NOVELFORGE_HOME,
     projectRoot: getCurrentProjectPath(),
     granted: currentGrants(),
-    blockedPaths: BLOCKED_PATHS,
+    blockedPaths: [...BLOCKED_PATHS, AGENT_RESULT_DIR],
     // ⚠️ S9（本行即「移除主目录根」的**单点开关**）：
     //   改造前 `SANDBOX_ROOTS = [NOVELFORGE_HOME, os.homedir()]` —— 整个用户主目录可读写。
     //   现在起边界 = NOVELFORGE_HOME ∪ 当前项目根 ∪ 主进程对话框签发的授权，其余默认拒绝。
@@ -187,6 +302,11 @@ function currentPathPolicy(): PathPolicy {
     //   项目」（如 D:\…）反而因此**修好了**（改造前它连文件树都读不出来）。
     legacyHomeDir: null,
   }
+}
+
+function pathContains(root: string, candidate: string): boolean {
+  const relative = path.relative(root.toLowerCase(), candidate.toLowerCase())
+  return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`)
 }
 
 /**
@@ -213,6 +333,12 @@ export function revokeGrantedPath(absPath: string): void {
  */
 function validateSandbox(filePath: string, intent: PathIntent = 'read'): string {
   const safePath = assertPathAllowed(filePath, intent, currentPathPolicy())
+  // 会话源文件只通过专用 IPC 更新；递归删除的父目录也不能移除账本和冻结归档。
+  if ((intent !== 'read' && (pathContains(AGENT_ARCHIVE_DIR, safePath)
+    || path.basename(safePath).toLowerCase() === PILOT_PROJECT_ID_FILE))
+    || (intent === 'delete' && [AGENT_ARCHIVE_DIR, AGENT_LEDGER_DIR, AGENT_RESULT_DIR].some(root => pathContains(safePath, root)))) {
+    throw new Error(t('error.fsAccessProtected').replace('{path}', () => filePath))
+  }
   if (intent === 'write') assertProjectWriteHasNoLinks(safePath, getCurrentProjectPath())
   if (intent !== 'read') assertFileProjectWritePath(safePath, intent)
   return safePath
@@ -470,103 +596,181 @@ export function registerFSController() {
     }
   })
 
-  // ===== Agent 会话归档（~/.novelforge/agent-archive/<id>.json，CCR 持久化层） =====
-  // 渲染进程不持有 NOVELFORGE_HOME 路径，归档目录由主进程统一定位（同模板/技能/日志惯例）
-  const archivePath = (id: string): string => {
-    const safe = String(id).replace(/[^a-zA-Z0-9_-]/g, '') // uuid 防御性清洗，防路径穿越
-    return path.join(NOVELFORGE_HOME, 'agent-archive', `${safe}.json`)
-  }
-  /** 被压缩对话的原文分卷（B 档第二轮）：与会话 JSON 同目录、不同后缀 */
-  const archiveOriginalsPath = (id: string): string => {
-    const safe = String(id).replace(/[^a-zA-Z0-9_-]/g, '')
-    return path.join(NOVELFORGE_HOME, 'agent-archive', `${safe}.originals.json`)
-  }
-
-  guardedHandle('fs:agent-archive-list', async (): Promise<{ id: string; title: string; updatedAt: number }[]> => {
-    const dir = path.join(NOVELFORGE_HOME, 'agent-archive')
+  // 会话主档和原文分卷由主进程定位。激活后，旧 IPC 仅提供账本的兼容视图。
+  guardedHandle('fs:agent-archive-list', async (): Promise<{ id: string; title: string; updatedAt: number; ledger?: boolean }[]> => {
     try {
-      await fsPromises.mkdir(dir, { recursive: true })
-      const entries = await fsPromises.readdir(dir, { withFileTypes: true })
-      const out: { id: string; title: string; updatedAt: number }[] = []
+      await fsPromises.mkdir(AGENT_ARCHIVE_DIR, { recursive: true })
+      const entries = await fsPromises.readdir(AGENT_ARCHIVE_DIR, { withFileTypes: true })
+      const legacy: { id: string; title: string; updatedAt: number }[] = []
       for (const entry of entries) {
         if (!entry.isFile() || !entry.name.endsWith('.json')) continue
         const id = entry.name.slice(0, -5)
+        if (!isArchiveId(id)) continue
         try {
-          const raw = await fsPromises.readFile(path.join(dir, entry.name), 'utf-8')
+          const raw = await fsPromises.readFile(archivePath(id), 'utf-8')
           const data = JSON.parse(raw) as { title?: string; updatedAt?: number }
-          out.push({ id, title: data.title ?? id, updatedAt: data.updatedAt ?? 0 })
+          legacy.push({ id, title: data.title ?? id, updatedAt: data.updatedAt ?? 0 })
         } catch {
-          // 损坏归档跳过（列表仍可用，读取时再降级）
+          // 跳过不可读或损坏的旧档，继续列出其他会话。
         }
       }
-      return out.sort((a, b) => b.updatedAt - a.updatedAt)
+      // 最后查询账本，避免目录读取期间已激活或删除的会话混入旧档列表。
+      const pilots = conversationLedger()?.listPilots() ?? []
+      const recorded = new Set(pilots.map(({ id }) => id.toLowerCase()))
+      return [
+        ...legacy.filter(({ id }) => !recorded.has(id.toLowerCase())),
+        ...pilots.flatMap(({ id, title, updatedAt, deleted }) => deleted ? [] : [{ id, title, updatedAt, ledger: true }]),
+      ].sort((a, b) => b.updatedAt - a.updatedAt)
     } catch {
       return []
     }
   })
 
   guardedHandle('fs:agent-archive-read', async (_e, id: string): Promise<string | null> => {
+    if (!isArchiveId(id)) return null
     try {
-      return await fsPromises.readFile(archivePath(id), 'utf-8')
+      return await withConversationMutex(id, async () => {
+        const state = readPilot(id)
+        if (state.status === 'active') return state.archive
+        return state.status === 'legacy' ? fsPromises.readFile(archivePath(id), 'utf8') : null
+      })
     } catch {
       return null
     }
   })
 
-  guardedHandle('fs:agent-archive-write', async (_e, id: string, content: string): Promise<{ success: boolean }> => {
-    try {
-      const dir = path.join(NOVELFORGE_HOME, 'agent-archive')
-      await fsPromises.mkdir(dir, { recursive: true })
-      const target = archivePath(id)
-      const temp = `${target}.${Date.now()}.tmp`
-      await fsPromises.writeFile(temp, content, 'utf-8')
-      await fsPromises.rename(temp, target)
-      return { success: true }
-    } catch {
-      return { success: false }
-    }
-  })
+  guardedHandle('fs:agent-archive-write', async (_e, id: string, content: string) =>
+    typeof content === 'string' ? mutateLegacyArchive(id, false, content) : { success: false })
+  guardedHandle('fs:agent-archive-delete', async (_e, id: string) => mutateLegacyArchive(id, false))
 
-  guardedHandle('fs:agent-archive-delete', async (_e, id: string): Promise<{ success: boolean }> => {
-    try {
-      await fsPromises.unlink(archivePath(id))
-      return { success: true }
-    } catch (error) {
-      // 文件不存在视为成功（幂等删除），与 fs:delete-file 惯例对齐
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { success: true }
-      return { success: false }
-    }
-  })
-
-  // 原文分卷（B 档第二轮）：写用临时文件 + rename（与 archive-write 同款原子写）
   guardedHandle('fs:agent-archive-original-read', async (_e, id: string): Promise<{ success: boolean; content?: string | null }> => {
+    if (!isArchiveId(id)) return { success: false }
     try {
-      const content = await fsPromises.readFile(archiveOriginalsPath(id), 'utf-8')
-      return { success: true, content }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { success: true, content: null }
-      return { success: false }
-    }
-  })
-  guardedHandle('fs:agent-archive-original-write', async (_e, id: string, content: string): Promise<{ success: boolean }> => {
-    try {
-      const dir = path.join(NOVELFORGE_HOME, 'agent-archive')
-      await fsPromises.mkdir(dir, { recursive: true })
-      const target = archiveOriginalsPath(id)
-      const temp = `${target}.${Date.now()}.tmp`
-      await fsPromises.writeFile(temp, content, 'utf-8')
-      await fsPromises.rename(temp, target)
-      return { success: true }
+      return await withConversationMutex(id, async () => {
+        const state = readPilot(id)
+        if (state.status === 'unavailable') return { success: false }
+        const content = state.status === 'active' ? state.originals
+          : state.status === 'legacy' ? await readLegacyOriginals(id) : null
+        return { success: true, content }
+      })
     } catch {
       return { success: false }
     }
   })
-  guardedHandle('fs:agent-archive-original-delete', async (_e, id: string): Promise<{ success: boolean }> => {
+
+  guardedHandle('fs:agent-archive-original-write', async (_e, id: string, content: string) =>
+    typeof content === 'string' ? mutateLegacyArchive(id, true, content) : { success: false })
+  guardedHandle('fs:agent-archive-original-delete', async (_e, id: string) => mutateLegacyArchive(id, true))
+
+  guardedHandle('fs:agent-ledger-read', async (_e, id: string): Promise<ConversationPilotRead> => {
+    if (!isArchiveId(id)) return { status: 'unavailable' }
     try {
-      await fsPromises.unlink(archiveOriginalsPath(id))
-      return { success: true }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { success: true }
+      return await withConversationMutex(id, async () => readPilot(id))
+    } catch {
+      return { status: 'unavailable' }
+    }
+  })
+
+  guardedHandle('fs:agent-ledger-activate', async (_e, id: string, expectedArchive?: string): Promise<ConversationPilotRead> => {
+    if (!isArchiveId(id) || (expectedArchive !== undefined && typeof expectedArchive !== 'string')) return { status: 'unavailable' }
+    const project = capturePilotProject()
+    try {
+      return await withConversationMutex(id, async (): Promise<ConversationPilotRead> => {
+        const existing = readPilot(id)
+        if (existing.status !== 'legacy') return existing
+        const [archive, originals] = await Promise.all([
+          fsPromises.readFile(archivePath(id), 'utf8'), readLegacyOriginals(id),
+        ])
+        // 接收窗口刚确认的旧档时，另一个窗口的变更必须先由用户重新加载。
+        if (!isCurrentPilotProject(project) || (expectedArchive !== undefined && archive !== expectedArchive)) {
+          return { status: 'unavailable' }
+        }
+        const repo = conversationLedger(true)!
+        const previous = repo.readLegacyImport(id)
+        const imported = importLegacyArchive(repo, {
+          directory: AGENT_ARCHIVE_DIR, id,
+          // 已登记的未绑定影子数据沿用原归属，避免按当前作品猜测补绑。
+          resolveProject: archivedPath => previous?.projectId === null ? null : pilotProjectIdentity(project, archivedPath),
+        })
+        if (imported.status !== 'imported' && imported.status !== 'already-imported') return { status: 'unavailable' }
+        const toolScope = imported.manifest.projectId === null ? null : project.root
+        return repo.activatePilot(id, archive, originals, verifyLedgerToolResult(toolScope))
+      })
+    } catch {
+      return { status: 'unavailable' }
+    }
+  })
+
+  guardedHandle('fs:agent-ledger-write', async (_e, request: ConversationPilotWrite): Promise<ConversationPilotWriteResult> => {
+    const source = request?.source
+    if (!source || !isChatBranchSnapshot(source) || !isArchiveId(source.conversationId)) return { status: 'invalid' }
+    const project = capturePilotProject()
+    try {
+      return await withConversationMutex(source.conversationId, async (): Promise<ConversationPilotWriteResult> => {
+        if (!isCurrentPilotProject(project) || (source.projectId !== null && pilotProjectIdentity(project) !== source.projectId)) {
+          return { status: 'conflict' }
+        }
+        const toolScope = source.projectId === null ? null : project.root
+        return conversationLedger()?.writePilot(request, verifyLedgerToolResult(toolScope)) ?? { status: 'unavailable' }
+      })
+    } catch {
+      return { status: 'unavailable' }
+    }
+  })
+
+  guardedHandle('fs:agent-ledger-fork', async (_e, request: ConversationPilotFork): Promise<ConversationPilotRead> => {
+    const source = request?.source
+    if (!source || !isChatBranchSnapshot(source) || !isArchiveId(source.conversationId) || !isArchiveId(request.childId)) {
+      return { status: 'unavailable' }
+    }
+    const project = capturePilotProject()
+    const [first, second] = [source.conversationId, request.childId].map(id => id.toLowerCase()).sort()
+    if (first === second) return { status: 'unavailable' }
+    try {
+      // 固定获取两把锁的次序，防止分叉与目标旧档写入竞争。
+      return await withConversationMutex(first, () => withConversationMutex(second, async (): Promise<ConversationPilotRead> => {
+        if (!isCurrentPilotProject(project) || (source.projectId !== null && pilotProjectIdentity(project) !== source.projectId)) {
+          return { status: 'unavailable' }
+        }
+        const repo = conversationLedger()
+        if (!repo || (!repo.isPilot(request.childId) && (isFrozenArchive(request.childId) || legacyArchiveExists(request.childId)))) {
+          return { status: 'unavailable' }
+        }
+        return repo.forkPilot(request)
+      }))
+    } catch {
+      return { status: 'unavailable' }
+    }
+  })
+
+  guardedHandle('fs:agent-ledger-export', async (_e, id: string, targetDirectory: string): Promise<{ success: boolean; path?: string }> => {
+    if (!isArchiveId(id)) return { success: false }
+    const project = capturePilotProject()
+    try {
+      const directory = validateSandbox(targetDirectory, 'write')
+      if (!hasGrantFor(directory, 'write')) return { success: false }
+      return await withConversationMutex(id, async () => {
+        const state = readPilot(id)
+        if (state.status !== 'active' || !hasGrantFor(directory, 'write') || !isCurrentPilotProject(project)
+          || (state.source.projectId !== null && pilotProjectIdentity(project) !== state.source.projectId)) return { success: false }
+        validateSandbox(directory, 'write')
+        const exported = await fsPromises.mkdtemp(path.join(directory, 'agent-ledger-export-'))
+        try {
+          await fsPromises.writeFile(path.join(exported, `${id}.json`), state.archive, { encoding: 'utf8', flag: 'wx' })
+          if (state.originals !== null) {
+            await fsPromises.writeFile(path.join(exported, `${id}.originals.json`), state.originals, { encoding: 'utf8', flag: 'wx' })
+          }
+          if (!isCurrentPilotProject(project)) throw new Error(t('error.requestCancelled'))
+          return { success: true, path: exported }
+        } catch {
+          // 清理本次创建的空目录或未完成副本，源账本与归档都不写入。
+          await fsPromises.rm(path.join(exported, `${id}.json`), { force: true })
+          await fsPromises.rm(path.join(exported, `${id}.originals.json`), { force: true })
+          await fsPromises.rmdir(exported)
+          return { success: false }
+        }
+      })
+    } catch {
       return { success: false }
     }
   })
@@ -584,24 +788,37 @@ export function registerFSController() {
       const bytes = Buffer.from(content, 'utf8')
       const sourceHash = createHash('sha256').update(bytes).digest('hex')
       const target = path.join(AGENT_RESULT_DIR, `${sourceHash}.txt`)
-      return await withFileMutex(target, async (): Promise<AgentResultWriteReceipt> => {
-        await fsPromises.mkdir(AGENT_RESULT_DIR, { recursive: true })
-        try {
-          await fsPromises.writeFile(target, bytes, { flag: 'wx' })
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-        }
-        if (!await readVerifiedAgentResult(target, sourceHash)) return { success: false, error: t('error.agentResultIntegrity') }
-        if (typeof conversationId === 'string') {
-          if (agentResultProject() !== project) return { success: false, error: t('error.agentResultUnavailable') }
-          await recordAgentResultReference(project, conversationId, sourceHash)
-          if (agentResultProject() !== project) return { success: false, error: t('error.agentResultUnavailable') }
-          return { success: true, path: target, sourceHash, reference: { uri: `${AGENT_RESULT_URI_PREFIX}${sourceHash}`, conversationId } }
-        }
-        // 旧调用仍可使用本进程签发的精确文件授权。
-        grantExternalFile(target)
-        return { success: true, path: target, sourceHash }
-      })
+      const write = async (): Promise<AgentResultWriteReceipt> => {
+        const id = typeof conversationId === 'string' ? conversationId : undefined
+        const pilotId = id ? conversationLedger()?.pilotProjectId(id) : undefined
+        const scope = pilotId !== undefined ? capturePilotProject() : null
+        const unavailable = () => ({ success: false, error: t('error.agentResultUnavailable') })
+        if (agentResultProject() !== project
+          || (scope && pilotId !== undefined && !canAccessPilotToolScope(scope, pilotId))
+          || (id && pilotId === undefined && isFrozenArchive(id))) return unavailable()
+
+        return withFileMutex(target, async (): Promise<AgentResultWriteReceipt> => {
+          await fsPromises.mkdir(AGENT_RESULT_DIR, { recursive: true })
+          try {
+            await fsPromises.writeFile(target, bytes, { flag: 'wx' })
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+          }
+          if (!await readVerifiedAgentResult(target, sourceHash)) return { success: false, error: t('error.agentResultIntegrity') }
+          if (id) {
+            const stillCurrent = () => agentResultProject() === project && (!scope || isCurrentPilotProject(scope))
+            if (!stillCurrent()) return unavailable()
+            await recordAgentResultReference(project, id, sourceHash)
+            if (!stillCurrent()) return unavailable()
+            if (scope) rememberPendingPilotResult(agentResultReceiptPath(project, id, sourceHash), scope)
+            return { success: true, path: target, sourceHash, reference: { uri: `${AGENT_RESULT_URI_PREFIX}${sourceHash}`, conversationId: id } }
+          }
+          // 旧调用仍可使用本进程签发的精确文件授权。
+          grantExternalFile(target)
+          return { success: true, path: target, sourceHash }
+        })
+      }
+      return typeof conversationId === 'string' ? await withConversationMutex(conversationId, write) : await write()
     } catch (error) {
       return { success: false, error: safeErrorMessage(error) }
     }
@@ -613,11 +830,36 @@ export function registerFSController() {
     if (!sourceHash || !isAgentResultConversationId(conversationId)) return unavailable()
     const project = agentResultProject()
     try {
-      const receipt = await fsPromises.lstat(agentResultReceiptPath(project, conversationId, sourceHash))
-      if (!receipt.isFile() || receipt.size !== 0) return unavailable()
-      const bytes = await readVerifiedAgentResult(path.join(AGENT_RESULT_DIR, `${sourceHash}.txt`), sourceHash)
-      if (agentResultProject() !== project) return unavailable()
-      if (!bytes) return { success: false, content: '', error: t('error.agentResultIntegrity') }
+      let bytes: Buffer | null
+      const repo = conversationLedger()
+      const projectId = repo?.pilotProjectId(conversationId)
+      if (projectId !== undefined) {
+        const scope = capturePilotProject()
+        if (!canAccessPilotToolScope(scope, projectId)) return unavailable()
+        const verified = repo!.readPilotToolResult(conversationId, projectId, sourceHash)
+        const receipt = agentResultReceiptPath(project, conversationId, sourceHash)
+        if (verified === undefined) {
+          const pending = pendingPilotResults.get(receipt)
+          if (!pending || !isCurrentPilotProject(pending)) return unavailable()
+          // 仅允许本会话刚执行的结果在账本提交前回读，旧路径不能绕过账本授权。
+          const result = reconcileToolResult(AGENT_RESULT_DIR, { projectPath: project, conversationId }, { uri, conversationId })
+          if (result.status === 'integrity') return { success: false, content: '', error: t('error.agentResultIntegrity') }
+          bytes = result.status === 'verified' ? result.bytes : null
+        } else {
+          pendingPilotResults.delete(receipt)
+          if (verified === null) return { success: false, content: '', error: t('error.agentResultIntegrity') }
+          bytes = verified
+        }
+        if (bytes === null || !isCurrentPilotProject(scope)) return unavailable()
+      } else {
+        if (isFrozenArchive(conversationId)) return unavailable()
+        const receipt = await fsPromises.lstat(agentResultReceiptPath(project, conversationId, sourceHash))
+        if (!receipt.isFile() || receipt.size !== 0) return unavailable()
+        bytes = await readVerifiedAgentResult(path.join(AGENT_RESULT_DIR, `${sourceHash}.txt`), sourceHash)
+        // 回读等待期间试点可能已切换权威来源，拒绝返回旧路径结果。
+        if (agentResultProject() !== project || isFrozenArchive(conversationId)) return unavailable()
+        if (!bytes) return { success: false, content: '', error: t('error.agentResultIntegrity') }
+      }
       const spec = parseReadWindow(options)
       const content = bytes.toString('utf8')
       return { success: true, ...(spec.windowed ? windowFromFullText(content, spec) : { content }) }

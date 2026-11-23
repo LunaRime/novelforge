@@ -11,6 +11,7 @@ import type { CharacterMergeIdentity, MergeStats } from '../services/character-c
 // 双向都是 `import type`，编译后互相擦除，不构成运行时环。
 import type { ModelOverrides } from './provider-accounts'
 import type { ThinkingLevel } from './thinking-level'
+import type { ConversationPilotFork, ConversationPilotRead, ConversationPilotWrite, ConversationPilotWriteResult } from './conversation-pilot'
 
 // ===== 全局配置 =====
 export interface ConfigChannels {
@@ -465,7 +466,7 @@ export interface FileChannels {
   }
   'fs:agent-archive-list': {
     args: [];
-    return: { id: string; title: string; updatedAt: number }[];
+    return: { id: string; title: string; updatedAt: number; ledger?: boolean }[];
   },
   'fs:agent-archive-read': {
     args: [id: string];
@@ -479,7 +480,7 @@ export interface FileChannels {
     args: [id: string];
     return: { success: boolean };
   },
-  /** 被压缩对话的原文分卷（B 档第二轮）：与会话 JSON 同目录、`.originals.json` 后缀 */
+  /** 被压缩对话的原文分卷；试点从账本读取，旧档使用 `.originals.json`。 */
   'fs:agent-archive-original-read': {
     args: [id: string];
     return: { success: boolean; content?: string | null };
@@ -492,6 +493,26 @@ export interface FileChannels {
     args: [id: string];
     return: { success: boolean };
   },
+  'fs:agent-ledger-read': {
+    args: [id: string]
+    return: ConversationPilotRead
+  }
+  'fs:agent-ledger-activate': {
+    args: [id: string, expectedArchive?: string]
+    return: ConversationPilotRead
+  }
+  'fs:agent-ledger-write': {
+    args: [request: ConversationPilotWrite]
+    return: ConversationPilotWriteResult
+  }
+  'fs:agent-ledger-fork': {
+    args: [request: ConversationPilotFork]
+    return: ConversationPilotRead
+  }
+  'fs:agent-ledger-export': {
+    args: [id: string, targetDirectory: string]
+    return: { success: boolean; path?: string }
+  }
   /** Agent 工具结果按 SHA-256 落盘；有会话时返回绑定来源的持久引用。 */
   'fs:agent-result-write': {
     args: [content: string, conversationId?: string, expectedProjectPath?: string | null];

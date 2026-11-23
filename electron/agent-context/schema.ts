@@ -18,7 +18,8 @@ export function withConversationTransaction<T>(db: DatabaseSync, work: () => T):
 }
 
 export function migrateConversationSchema(db: DatabaseSync): void {
-  db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000')
+  // DatabaseSync 占用主进程线程，锁争用只短暂等待，后续由同一操作号重试。
+  db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 150')
   withConversationTransaction(db, () => {
     const { user_version: version } = db.prepare('PRAGMA user_version').get() as { user_version: number }
     const { application_id: applicationId } = db.prepare('PRAGMA application_id').get() as { application_id: number }
