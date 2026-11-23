@@ -139,6 +139,31 @@ describe('会话账本试点', () => {
     } finally { probe.close(); repo.close() }
   }))
 
+  it('合并分卷损坏时从独立批次回读原文，缺少批次时停止恢复', () => withFixture(root => {
+    const { repo, dbDir, archive, view } = fixture(root, messages)
+    const originals = JSON.stringify({ version: 1, batches: { 1: [messages[0]] } })
+    const summary = '可核验的摘要'
+    const compacted = JSON.stringify({ ...view, messages: [messages[1]], rollingSummary: summary,
+      compressed: [{ batch: 1, original: [], originalCount: 1, summary }] })
+    const blobPath = (text: string) => join(dbDir, 'blobs', `${createHash('sha256').update(text).digest('hex')}.bin`)
+    try {
+      const active = repo.activatePilot(conversationId, archive, null)
+      if (active.status !== 'active') throw new Error('试点未启用')
+      expect(repo.writePilot({ source: active.source, operationId: 'compact-split', archive: compacted,
+        originals, checkpoint: { id: 'split', batch: 1, summary, facts: [] } })).toMatchObject({ status: 'saved' })
+    } finally { repo.close() }
+
+    // 合并文件不可用时仍可展开原文，原始字节和工具回执字段由分卷哈希约束。
+    writeFileSync(blobPath(originals), '{损坏分卷')
+    const restarted = openConversationRepository(dbDir)
+    try {
+      expect(restarted.readPilot(conversationId)).toMatchObject({ status: 'active', archive: compacted, originals })
+      expect(readFileSync(blobPath(originals), 'utf8')).toBe('{损坏分卷')
+      rmSync(blobPath(JSON.stringify([messages[0]])))
+      expect(restarted.readPilot(conversationId)).toEqual({ status: 'unavailable' })
+    } finally { restarted.close() }
+  }))
+
   it('分叉只传递已核验且可达的回执，重启后读取按作品隔离并拒绝损坏内容', () => withFixture(root => {
     const result = (name: string) => {
       const bytes = Buffer.from(name)

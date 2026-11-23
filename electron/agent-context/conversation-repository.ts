@@ -23,6 +23,7 @@ type CheckpointRow = { intent_json: string; intent_hash: string; committed_revis
 type CheckpointIntent = { checkpoint: PreparedChatCheckpoint; summary: ConversationBlobRef }
 type LegacyImportRow = { manifest_json: string; manifest_hash: string }
 type PilotRow = { branch_id: string; archive_ref: string; originals_ref: string | null; deleted: number }
+type PilotOriginalsRef = ConversationBlobRef & { batches?: Record<string, ConversationBlobRef> }
 type PilotToolVerifier = (reference: AgentResultReference | PilotLegacyToolResultReference) => Buffer | null
 
 type CheckpointStageResult = { status: 'staged' | 'already-staged' | 'invalid-source' | 'unavailable-blob' | 'conflict' }
@@ -147,6 +148,43 @@ export class ConversationRepository implements ConversationCheckpointPort {
     } catch { return null }
   }
 
+  private storePilotOriginals(text: string): string {
+    const ref: PilotOriginalsRef = this.storeBlob(Buffer.from(text, 'utf8'))
+    let parsed: { version?: unknown; batches?: Record<string, unknown> } | null
+    try { parsed = JSON.parse(text) } catch { return JSON.stringify(ref) }
+    const batches = parsed?.batches
+    // 渲染端按此格式写分卷。旧档可能包含额外字段或原始排版，继续保留原始字节。
+    if (parsed?.version === 1 && batches && typeof batches === 'object' && !Array.isArray(batches)
+        && JSON.stringify({ version: 1, batches }) === text) {
+      const entries = Object.entries(batches)
+      if (entries.every(([batch, messages]) => /^[1-9]\d*$/.test(batch) && Array.isArray(messages))) {
+        ref.batches = Object.fromEntries(entries.map(([batch, messages]) =>
+          [batch, this.storeBlob(Buffer.from(JSON.stringify(messages), 'utf8'))]))
+      }
+    }
+    return JSON.stringify(ref)
+  }
+
+  private readPilotOriginals(value: string): string | null {
+    let ref: PilotOriginalsRef | null
+    try { ref = JSON.parse(value) } catch { return null }
+    if (!isConversationBlobRef(ref)) return null
+    const whole = this.readBlob(ref)
+    if (whole) return whole.toString('utf8')
+    if (!ref.batches || typeof ref.batches !== 'object' || Array.isArray(ref.batches)) return null
+
+    // 合并分卷丢失后逐个校验批次，再核对整体字节数和哈希。读取不会覆盖损坏文件。
+    const parts: string[] = []
+    for (const [batch, part] of Object.entries(ref.batches)) {
+      if (!/^[1-9]\d*$/.test(batch)) return null
+      const bytes = this.readBlob(part)
+      if (!bytes) return null
+      parts.push(`${JSON.stringify(batch)}:${bytes.toString('utf8')}`)
+    }
+    const text = `{"version":1,"batches":{${parts.join(',')}}}`
+    return Buffer.byteLength(text) === ref.bytes && hashText(text) === ref.sha256 ? text : null
+  }
+
   readPilot(id: string, verifyCheckpointEvents = true): ConversationPilotRead {
     // 用一个 SQL 语句读取视图和版本，防止另一连接在两次读取之间推进水位。
     const row = this.db.prepare(`
@@ -162,7 +200,7 @@ export class ConversationRepository implements ConversationCheckpointPort {
     if (!row) return { status: 'legacy' }
     if (row.deleted) return { status: 'deleted' }
     const archive = this.readPilotBlob(row.archive_ref)
-    const originals = row.originals_ref ? this.readPilotBlob(row.originals_ref) : null
+    const originals = row.originals_ref ? this.readPilotOriginals(row.originals_ref) : null
     if (archive === null || (row.originals_ref && originals === null)) return { status: 'unavailable' }
     const source = toSnapshot({ conversationId: id, branchId: row.branch_id }, row)
     if (row.checkpoint_id) {
@@ -226,9 +264,9 @@ export class ConversationRepository implements ConversationCheckpointPort {
       const tools = this.preparePilotTools(id, [normalized.archive, normalized.originals], verify)
       this.rewritePilotLegacyRefs(normalized, id, tools)
       const archiveRef = this.storeBlob(Buffer.from(normalized.archive, 'utf8'))
-      const originalsRef = normalized.originals !== null ? this.storeBlob(Buffer.from(normalized.originals, 'utf8')) : null
+      const originalsRef = normalized.originals !== null ? this.storePilotOriginals(normalized.originals) : null
       this.db.prepare('INSERT INTO conversation_pilots VALUES (?, ?, ?, ?, ?, ?, 0)')
-        .run(id, source.branchId, JSON.stringify(archiveRef), originalsRef && JSON.stringify(originalsRef), view.title, view.updatedAt)
+        .run(id, source.branchId, JSON.stringify(archiveRef), originalsRef, view.title, view.updatedAt)
       this.savePilotToolRefs(id, tools.refs)
       return { status: 'active', source, ...normalized, activated: true }
     })
@@ -272,7 +310,7 @@ export class ConversationRepository implements ConversationCheckpointPort {
 
       const archiveRef = this.storeBlob(Buffer.from(view.archive, 'utf8'))
       const originalsRef = view.originals === current.originals ? row.originals_ref
-        : view.originals === null ? null : JSON.stringify(this.storeBlob(Buffer.from(view.originals, 'utf8')))
+        : view.originals === null ? null : this.storePilotOriginals(view.originals)
       const eventKey = hashText(operationId)
       const events = pilotArchiveEvents(before, after && (parsePilotArchive(conversationId, view.archive) ?? after), eventKey)
       events.push({ eventId: `pilot:${eventKey}:view`, kind: 'archive-view', role: null,
@@ -400,7 +438,7 @@ export class ConversationRepository implements ConversationCheckpointPort {
       if (previous) {
         if (previous.request_hash !== requestHash) return { status: 'unavailable' }
         const archive = this.readPilotBlob(previous.archive_ref)
-        const originals = previous.originals_ref ? this.readPilotBlob(previous.originals_ref) : null
+        const originals = previous.originals_ref ? this.readPilotOriginals(previous.originals_ref) : null
         if (archive === null || (previous.originals_ref && originals === null)) return { status: 'unavailable' }
         return { status: 'active', archive, originals, source: { ...source, conversationId: childId, branchId: LEGACY_CHAT_BRANCH_ID,
           revision: previous.result_revision, eventWatermark: previous.result_watermark } }
@@ -429,16 +467,16 @@ export class ConversationRepository implements ConversationCheckpointPort {
       if (!payload) return { status: 'unavailable' }
       const child = this.createRootChat({ conversationId: childId, branchId: LEGACY_CHAT_BRANCH_ID, projectId: source.projectId })
       const archiveRef = this.storeBlob(Buffer.from(view.archive))
-      const originalsRef = view.originals && this.storeBlob(Buffer.from(view.originals))
+      const originalsRef = view.originals !== null ? this.storePilotOriginals(view.originals) : null
       const events = pilotArchiveEvents({ ...payload, messages: [] }, payload, requestHash)
       events.push({ eventId: `pilot:${requestHash}:view`, kind: 'archive-view', role: null,
         createdAtMs: payload.updatedAt, payload: { kind: 'blob', ref: archiveRef } })
       const outcome = this.appendEventsLocked(child, request.operationId, events)
       if (outcome.status !== 'appended') throw new Error('会话分叉事件写入失败')
       this.db.prepare('INSERT INTO conversation_pilots VALUES (?, ?, ?, ?, ?, ?, 0)')
-        .run(childId, child.branchId, JSON.stringify(archiveRef), originalsRef && JSON.stringify(originalsRef), payload.title, payload.updatedAt)
+        .run(childId, child.branchId, JSON.stringify(archiveRef), originalsRef, payload.title, payload.updatedAt)
       this.db.prepare('INSERT INTO conversation_pilot_forks VALUES (?, ?, ?, ?, ?, ?, ?)').run(childId, source.conversationId,
-        requestHash, JSON.stringify(archiveRef), originalsRef && JSON.stringify(originalsRef), outcome.snapshot.revision, outcome.snapshot.eventWatermark)
+        requestHash, JSON.stringify(archiveRef), originalsRef, outcome.snapshot.revision, outcome.snapshot.eventWatermark)
       this.savePilotToolRefs(childId, refs)
       return { status: 'active', source: outcome.snapshot, ...view }
     })
