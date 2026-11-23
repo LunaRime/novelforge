@@ -24,7 +24,7 @@ export interface ConversationBlobRef {
 
 export interface ConversationEventInput {
   eventId: string
-  kind: 'message' | 'message-edited' | 'message-deleted' | 'tool-receipt'
+  kind: 'message' | 'message-edited' | 'message-deleted' | 'tool-receipt' | 'archive-view'
   role: 'system' | 'user' | 'assistant' | 'tool' | null
   createdAtMs: number
   payload: { kind: 'inline'; text: string } | { kind: 'blob'; ref: ConversationBlobRef }

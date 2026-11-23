@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 
 // 独立会话库使用自己的 application_id 和版本，不占用作品库的 user_version。
 const APPLICATION_ID = 0x4e464147
-export const CONVERSATION_SCHEMA_VERSION = 3
+export const CONVERSATION_SCHEMA_VERSION = 4
 
 export function withConversationTransaction<T>(db: DatabaseSync, work: () => T): T {
   db.exec('BEGIN IMMEDIATE')
@@ -33,6 +33,7 @@ export function migrateConversationSchema(db: DatabaseSync): void {
     if (version === 0) db.exec(CONVERSATION_SCHEMA_V1)
     if (version < 2) db.exec(CONVERSATION_SCHEMA_V2)
     if (version < 3) db.exec(CONVERSATION_SCHEMA_V3)
+    if (version < 4) db.exec(CONVERSATION_SCHEMA_V4)
   })
 }
 
@@ -103,4 +104,57 @@ const CONVERSATION_SCHEMA_V3 = `
     FOREIGN KEY (conversation_id, branch_id) REFERENCES conversation_branches ON DELETE CASCADE
   ) STRICT;
   PRAGMA user_version = 3;
+`
+
+const CONVERSATION_SCHEMA_V4 = `
+  CREATE TABLE conversation_pilots (
+    conversation_id TEXT PRIMARY KEY NOT NULL REFERENCES conversations(conversation_id) ON DELETE CASCADE,
+    branch_id TEXT NOT NULL,
+    archive_ref TEXT NOT NULL,
+    originals_ref TEXT,
+    title TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
+    FOREIGN KEY (conversation_id, branch_id) REFERENCES conversation_branches ON DELETE CASCADE
+  ) STRICT;
+  CREATE TABLE conversation_pilot_operations (
+    conversation_id TEXT NOT NULL REFERENCES conversation_pilots(conversation_id) ON DELETE CASCADE,
+    operation_id TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    result_revision INTEGER NOT NULL,
+    result_watermark INTEGER NOT NULL,
+    PRIMARY KEY (conversation_id, operation_id)
+  ) STRICT;
+  CREATE TABLE conversation_experience_outbox (
+    conversation_id TEXT NOT NULL REFERENCES conversation_pilots(conversation_id) ON DELETE CASCADE,
+    checkpoint_id TEXT NOT NULL,
+    project_id TEXT,
+    source_revision INTEGER NOT NULL,
+    facts_json TEXT NOT NULL,
+    PRIMARY KEY (conversation_id, checkpoint_id)
+  ) STRICT;
+  CREATE TABLE conversation_pilot_tool_refs (
+    conversation_id TEXT NOT NULL REFERENCES conversation_pilots(conversation_id) ON DELETE CASCADE,
+    source_hash TEXT NOT NULL,
+    blob_ref TEXT,
+    PRIMARY KEY (conversation_id, source_hash)
+  ) STRICT;
+  CREATE TABLE conversation_pilot_forks (
+    conversation_id TEXT PRIMARY KEY NOT NULL REFERENCES conversation_pilots(conversation_id) ON DELETE CASCADE,
+    parent_id TEXT NOT NULL REFERENCES conversation_pilots(conversation_id),
+    request_hash TEXT NOT NULL,
+    archive_ref TEXT NOT NULL,
+    originals_ref TEXT,
+    result_revision INTEGER NOT NULL,
+    result_watermark INTEGER NOT NULL
+  ) STRICT;
+  CREATE TABLE conversation_pilot_checkpoints (
+    conversation_id TEXT NOT NULL,
+    branch_id TEXT NOT NULL,
+    checkpoint_id TEXT NOT NULL,
+    batch INTEGER NOT NULL,
+    PRIMARY KEY (conversation_id, branch_id, checkpoint_id),
+    FOREIGN KEY (conversation_id, branch_id, checkpoint_id) REFERENCES conversation_checkpoints ON DELETE CASCADE
+  ) STRICT;
+  PRAGMA user_version = 4;
 `

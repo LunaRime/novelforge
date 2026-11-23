@@ -1,0 +1,173 @@
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { describe, expect, it } from 'vitest'
+import { importLegacyArchive } from '../../electron/agent-context/archive-migration'
+import { openConversationRepository } from '../../electron/agent-context/conversation-repository'
+import { AGENT_RESULT_URI_PREFIX } from '../shared/agent-result-reference'
+
+const conversationId = 'pilot-chat'
+const messages = [
+  { id: 'old-id', role: 'user', content: '旧消息一', createdAt: 1 },
+  { id: 'old-id', role: 'assistant', content: '旧消息二', createdAt: 2 },
+]
+
+function withFixture(action: (root: string) => void) {
+  const root = mkdtempSync(join(tmpdir(), 'nf-pilot-'))
+  try { action(root) } finally { rmSync(root, { recursive: true, force: true }) }
+}
+
+function fixture(root: string, visible: unknown[]) {
+  const oldDir = join(root, 'legacy')
+  const dbDir = join(root, 'ledger')
+  mkdirSync(oldDir)
+  const view = { id: conversationId, title: '旧会话', messages: visible, updatedAt: 4 }
+  const archive = JSON.stringify(view)
+  writeFileSync(join(oldDir, `${conversationId}.json`), archive)
+  const repo = openConversationRepository(dbDir)
+  importLegacyArchive(repo, { directory: oldDir, id: conversationId, resolveProjectId: () => 'project-a' })
+  return { repo, dbDir, archive, view }
+}
+
+describe('会话账本试点', () => {
+  it('导入先保留旧档，显式启用后可跨连接读取逐字节投影并区分重复 ID', () => withFixture(root => {
+    const oldDir = join(root, 'legacy')
+    const dbDir = join(root, 'ledger')
+    mkdirSync(oldDir)
+    const archive = JSON.stringify({ id: conversationId, title: '旧会话', messages, updatedAt: 2 }, null, 2)
+    const file = join(oldDir, `${conversationId}.json`)
+    writeFileSync(file, archive)
+    const repo = openConversationRepository(dbDir)
+    try {
+      const imported = importLegacyArchive(repo, { directory: oldDir, id: conversationId })
+      expect(imported.status).toBe('imported')
+      expect(repo.readPilot(conversationId)).toEqual({ status: 'legacy' })
+      expect(repo.activatePilot(conversationId, archive, null).status).toBe('active')
+      expect(repo.activatePilot(conversationId, archive, null).status).toBe('active')
+      expect(readFileSync(file, 'utf8')).toBe(archive)
+    } finally { repo.close() }
+    const reopened = openConversationRepository(dbDir)
+    try {
+      const loaded = reopened.readPilot(conversationId)
+      expect(loaded).toMatchObject({ status: 'active', archive, originals: null })
+      if (loaded.status !== 'active') throw new Error('试点未启用')
+      expect(reopened.readEvents(loaded.source)?.map(event => [event.seq, event.payload])).toEqual(
+        messages.map((message, i) => [i + 1, { kind: 'inline', text: JSON.stringify(message) }]),
+      )
+    } finally { reopened.close() }
+  }))
+
+  it('两连接只提交匹配当前版本的变更，重试返回原回执并拒绝复用操作号的异内容', () => withFixture(root => {
+    const oldDir = join(root, 'legacy')
+    mkdirSync(oldDir)
+    const archive = (text: string) => JSON.stringify({ id: conversationId, title: '旧会话', messages: [
+      messages[0], { ...messages[1], content: text },
+    ], updatedAt: 2 })
+    writeFileSync(join(oldDir, `${conversationId}.json`), archive('旧消息二'))
+    const repo = openConversationRepository(join(root, 'ledger'))
+    const second = openConversationRepository(join(root, 'ledger'))
+    try {
+      importLegacyArchive(repo, { directory: oldDir, id: conversationId })
+      const active = repo.activatePilot(conversationId, archive('旧消息二'), null)
+      if (active.status !== 'active') throw new Error('试点未启用')
+      const write = { source: active.source, operationId: 'edit-1', archive: archive('新正文') }
+      const outcome = repo.writePilot(write)
+      expect(outcome).toMatchObject({ status: 'saved', source: { revision: active.source.revision + 1 } })
+      expect(second.writePilot(write)).toEqual(outcome)
+      expect(second.writePilot({ ...write, archive: archive('另一个正文') })).toEqual({ status: 'conflict' })
+      expect(second.writePilot({ ...write, operationId: 'edit-2' })).toEqual({ status: 'conflict' })
+      expect(repo.readPilot(conversationId)).toMatchObject({ status: 'active', archive: write.archive })
+    } finally { second.close(); repo.close() }
+  }))
+
+  it('检查点、原文、摘要、统计和经验候选同时提交；失败可重试并支持逐级恢复', () => withFixture(root => {
+    const tail = { id: 'tail', role: 'user', content: '后续消息', createdAt: 3 }
+    const { repo, dbDir, archive, view } = fixture(root, [...messages, tail])
+    const probe = new DatabaseSync(join(dbDir, 'sessions.db'))
+    try {
+      const active = repo.activatePilot(conversationId, archive, null)
+      if (active.status !== 'active') throw new Error('试点未启用')
+      const firstBatch = { batch: 1, original: [], originalCount: 1, summary: '第一份摘要', beforeTokens: 24, afterTokens: 12 }
+      const secondBatch = { batch: 2, original: [], originalCount: 1, summary: '第二份摘要' }
+      const first = {
+        source: active.source, operationId: 'compact-1',
+        archive: JSON.stringify({ ...view, messages: [messages[1], tail], compressed: [firstBatch], rollingSummary: firstBatch.summary }),
+        originals: JSON.stringify({ version: 1, batches: { 1: [messages[0]] } }),
+        checkpoint: { id: 'first', batch: 1, summary: firstBatch.summary, facts: ['作品线索', '作品线索'] },
+      }
+      const corrupted = { ...first, originals: JSON.stringify({ version: 1, batches: { 1: [{ ...messages[0], content: '替换原文' }] } }) }
+      expect(repo.writePilot(corrupted)).toEqual({ status: 'invalid' })
+      probe.exec(`CREATE TRIGGER simulate_outbox_failure BEFORE INSERT ON conversation_experience_outbox
+        BEGIN SELECT RAISE(ABORT, 'outbox failed'); END;`)
+      expect(() => repo.writePilot(first)).toThrow('outbox failed')
+      expect(repo.readPilot(conversationId)).toMatchObject({ status: 'active', source: active.source, archive, originals: null })
+      expect(repo.readActiveCheckpoint(active.source)).toBeNull()
+      probe.exec('DROP TRIGGER simulate_outbox_failure')
+      const saved = repo.writePilot(first)
+      if (saved.status !== 'saved') throw new Error('压缩提交失败')
+      expect(repo.writePilot(first)).toEqual(saved)
+      expect(probe.prepare('SELECT facts_json FROM conversation_experience_outbox').get()).toMatchObject({ facts_json: '["作品线索"]' })
+      expect(repo.readPilot(conversationId)).toMatchObject({ archive: first.archive, originals: first.originals })
+      const next = repo.writePilot({
+        source: saved.source, operationId: 'compact-2',
+        archive: JSON.stringify({ ...view, messages: [tail], compressed: [firstBatch, secondBatch], rollingSummary: secondBatch.summary }),
+        originals: JSON.stringify({ version: 1, batches: { 1: [messages[0]], 2: [messages[1]] } }),
+        checkpoint: { id: 'second', batch: 2, summary: secondBatch.summary, facts: [] },
+      })
+      expect(next.status).toBe('saved')
+      repo.close()
+      const restarted = openConversationRepository(dbDir)
+      try {
+        const removeSummary = (summary: string) => rmSync(join(dbDir, 'blobs', `${createHash('sha256').update(summary).digest('hex')}.bin`))
+        removeSummary(secondBatch.summary)
+        const nearest = restarted.readPilot(conversationId)
+        expect(nearest).toMatchObject({ status: 'active', recovered: true })
+        if (nearest.status !== 'active') throw new Error('较近检查点恢复失败')
+        expect(JSON.parse(nearest.archive)).toMatchObject({ messages: [messages[1], tail], rollingSummary: firstBatch.summary })
+        removeSummary(firstBatch.summary)
+        const original = restarted.readPilot(conversationId)
+        if (original.status !== 'active') throw new Error('完整原文恢复失败')
+        expect(JSON.parse(original.archive)).toMatchObject({ messages: [...messages, tail], compressed: [] })
+      } finally { restarted.close() }
+    } finally { probe.close(); repo.close() }
+  }))
+
+  it('分叉只传递已核验且可达的回执，重启后读取按作品隔离并拒绝损坏内容', () => withFixture(root => {
+    const result = (name: string) => {
+      const bytes = Buffer.from(name)
+      const hash = createHash('sha256').update(bytes).digest('hex')
+      return { hash, bytes, uri: `${AGENT_RESULT_URI_PREFIX}${hash}` }
+    }
+    const [first, late, broken] = ['先执行', '后执行', '损坏'].map(result)
+    const call = ({ uri }: typeof first) => ({ id: uri, status: 'completed', resultReference: { uri, conversationId } })
+    const { repo, dbDir, archive } = fixture(root, [messages[0], { ...messages[1], toolCalls: [call(first), call(broken)] },
+      { id: 'later', role: 'assistant', content: '后续', toolCalls: [call(late)] }])
+    try {
+      const active = repo.activatePilot(conversationId, archive, null, reference =>
+        'uri' in reference ? [first, late].find(item => item.uri === reference.uri)?.bytes ?? null : null)
+      if (active.status !== 'active') throw new Error('试点未启用')
+      const childId = 'pilot-child'
+      const request = { childId, source: active.source, operationId: 'fork-1', through: 1, title: '分叉' }
+      const fork = repo.forkPilot(request)
+      const replay = repo.forkPilot(request)
+      expect(replay).toEqual(fork)
+      expect(repo.forkPilot({ ...request, through: 2 })).toEqual({ status: 'unavailable' })
+      if (fork.status !== 'active') throw new Error('分叉失败')
+      expect(JSON.parse(fork.archive).messages[1].toolCalls[0].resultReference).toEqual({ uri: first.uri, conversationId: childId })
+      expect(repo.readPilotToolResult(childId, active.source.projectId, late.hash)).toBeUndefined()
+      expect(repo.readPilotToolResult(conversationId, active.source.projectId, broken.hash)).toBeNull()
+      expect(repo.writePilot({ source: fork.source, operationId: 'child-edit', archive: fork.archive }).status).toBe('saved')
+      expect(repo.forkPilot(request)).toEqual(fork)
+      repo.close()
+      const restarted = openConversationRepository(dbDir)
+      try {
+        expect(restarted.readPilotToolResult(childId, 'other-project', first.hash)).toBeNull()
+        expect(restarted.readPilotToolResult(childId, active.source.projectId, first.hash)).toEqual(first.bytes)
+        writeFileSync(join(dbDir, 'blobs', `${first.hash}.bin`), '已损坏')
+        expect(restarted.readPilotToolResult(childId, active.source.projectId, first.hash)).toBeNull()
+      } finally { restarted.close() }
+    } finally { repo.close() }
+  }))
+})

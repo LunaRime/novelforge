@@ -11,6 +11,10 @@ import {
 import { ConversationBlobStore, isConversationBlobRef } from './blob-store'
 import { LEGACY_CHAT_BRANCH_ID, hashLegacyMessagePayloads, type LegacyArchiveManifest } from './legacy-archive-types'
 import { migrateConversationSchema, withConversationTransaction } from './schema'
+import { legacyPilotView, parsePilotArchive, pilotArchiveEvents, pilotForkView, recoverPilotOriginalView, verifyPilotCheckpoint } from './pilot-archive'
+import { collectPilotLegacyToolReferences, collectPilotToolReferences, rewritePilotToolReferences, type PilotLegacyToolResultReference } from './pilot-tool-references'
+import type { ConversationPilotFork, ConversationPilotRead, ConversationPilotWrite, ConversationPilotWriteResult } from '../../src/shared/conversation-pilot'
+import { getAgentResultHash, isAgentResultConversationId, isAgentResultSourceHash, type AgentResultReference } from '../../src/shared/agent-result-reference'
 
 type HeadRow = { project_id: string | null; revision: number; event_watermark: number }
 type AppendRow = { request_hash: string; result_revision: number; result_watermark: number }
@@ -18,12 +22,14 @@ type EventRow = { seq: number; event_id: string; event_json: string; event_hash:
 type CheckpointRow = { intent_json: string; intent_hash: string; committed_revision: number | null }
 type CheckpointIntent = { checkpoint: PreparedChatCheckpoint; summary: ConversationBlobRef }
 type LegacyImportRow = { manifest_json: string; manifest_hash: string }
+type PilotRow = { branch_id: string; archive_ref: string; originals_ref: string | null; deleted: number }
+type PilotToolVerifier = (reference: AgentResultReference | PilotLegacyToolResultReference) => Buffer | null
 
 type CheckpointStageResult = { status: 'staged' | 'already-staged' | 'invalid-source' | 'unavailable-blob' | 'conflict' }
 type ActiveCheckpoint = CheckpointIntent & { committedRevision: number }
 
 const hashText = (text: string) => createHash('sha256').update(text).digest('hex')
-const eventKinds = ['message', 'message-edited', 'message-deleted', 'tool-receipt']
+const eventKinds = ['message', 'message-edited', 'message-deleted', 'tool-receipt', 'archive-view']
 const roles = ['system', 'user', 'assistant', 'tool']
 
 function validBranch(branch: NewChatBranch): boolean {
@@ -115,6 +121,311 @@ export class ConversationRepository implements ConversationCheckpointPort {
 
   readBlob(ref: ConversationBlobRef): Buffer | null {
     return this.blobs.read(ref)
+  }
+
+  private pilotRow(id: string): PilotRow | undefined {
+    return this.db.prepare('SELECT branch_id, archive_ref, originals_ref, deleted FROM conversation_pilots WHERE conversation_id = ?')
+      .get(id) as PilotRow | undefined
+  }
+
+  isPilot(id: string): boolean { return !!this.pilotRow(id) }
+
+  listPilots(): Array<{ id: string; title: string; updatedAt: number; deleted: boolean }> {
+    const rows = this.db.prepare('SELECT conversation_id AS id, title, updated_at AS updatedAt, deleted FROM conversation_pilots')
+      .all() as Array<{ id: string; title: string; updatedAt: number; deleted: number }>
+    return rows.map(row => ({ ...row, deleted: row.deleted === 1 }))
+  }
+
+  private readPilotBlob(value: string): string | null {
+    return this.readPilotBytes(value)?.toString('utf8') ?? null
+  }
+
+  private readPilotBytes(value: string, expectedHash?: string): Buffer | null {
+    try {
+      const ref = JSON.parse(value) as ConversationBlobRef | null
+      return isConversationBlobRef(ref) && (!expectedHash || ref.sha256 === expectedHash) ? this.readBlob(ref) : null
+    } catch { return null }
+  }
+
+  readPilot(id: string): ConversationPilotRead {
+    // 用一个 SQL 语句读取视图和版本，防止另一连接在两次读取之间推进水位。
+    const row = this.db.prepare(`
+      SELECT p.branch_id, p.archive_ref, p.originals_ref, p.deleted, c.project_id, c.revision, b.event_watermark,
+             a.checkpoint_id, k.intent_json, k.intent_hash, k.committed_revision
+      FROM conversation_pilots p JOIN conversations c USING (conversation_id)
+      JOIN conversation_branches b USING (conversation_id, branch_id)
+      LEFT JOIN conversation_active_checkpoints a USING (conversation_id, branch_id)
+      LEFT JOIN conversation_checkpoints k ON k.conversation_id = p.conversation_id AND k.branch_id = p.branch_id
+        AND k.checkpoint_id = a.checkpoint_id
+      WHERE p.conversation_id = ?
+    `).get(id) as (PilotRow & HeadRow & CheckpointRow & { checkpoint_id: string | null }) | undefined
+    if (!row) return { status: 'legacy' }
+    if (row.deleted) return { status: 'deleted' }
+    const archive = this.readPilotBlob(row.archive_ref)
+    const originals = row.originals_ref ? this.readPilotBlob(row.originals_ref) : null
+    if (archive === null || (row.originals_ref && originals === null)) return { status: 'unavailable' }
+    const source = toSnapshot({ conversationId: id, branchId: row.branch_id }, row)
+    if (row.checkpoint_id) {
+      const intent = row.intent_json && readCheckpointIntent(row)
+      if (!intent || !this.readBlob(intent.summary)) {
+        const recovered = this.recoverPilotCheckpoint(source, row.checkpoint_id, archive, originals)
+          ?? recoverPilotOriginalView(archive, originals, id)
+        return recovered ? { status: 'active', archive: recovered, originals, source, recovered: true } : { status: 'unavailable' }
+      }
+    }
+    return { status: 'active', archive, originals, source }
+  }
+
+  private recoverPilotCheckpoint(source: ChatBranchSnapshot, invalidId: string, archive: string, originals: string | null): string | null {
+    const candidates = this.db.prepare(`SELECT k.intent_json, k.intent_hash, k.committed_revision, p.batch
+      FROM conversation_pilot_checkpoints p JOIN conversation_checkpoints k USING (conversation_id, branch_id, checkpoint_id)
+      WHERE p.conversation_id = ? AND p.branch_id = ? AND p.checkpoint_id <> ? AND k.committed_revision <= ?
+      ORDER BY k.committed_revision DESC`).all(source.conversationId, source.branchId, invalidId, source.revision) as
+      Array<CheckpointRow & { batch: number }>
+    // 若较新的摘要损坏，优先恢复到仍可验证且仍属于当前视图的检查点。
+    for (const row of candidates) {
+      const intent = readCheckpointIntent(row)
+      const summary = intent && this.readBlob(intent.summary)?.toString('utf8')
+      if (!intent || !summary) continue
+      const { source: origin, firstEventSeq, lastEventSeq, sourceManifestHash } = intent.checkpoint
+      if (origin.projectId !== source.projectId || origin.conversationId !== source.conversationId || origin.branchId !== source.branchId
+        || this.manifestForRange(origin, firstEventSeq, lastEventSeq) !== sourceManifestHash) continue
+      const view = recoverPilotOriginalView(archive, originals, source.conversationId, { batch: row.batch, summary })
+      if (view) return view
+    }
+    return null
+  }
+
+  /** 只有已核验的导入备份与当前旧档一致，才登记 SQLite 作为该会话的写入源。 */
+  activatePilot(id: string, archive: string, originals: string | null, verify?: PilotToolVerifier): ConversationPilotRead {
+    return withConversationTransaction(this.db, () => {
+      const current = this.readPilot(id)
+      if (current.status !== 'legacy') return current
+      const manifest = this.readLegacyImport(id)
+      const source = this.readSnapshot({ conversationId: id, branchId: LEGACY_CHAT_BRANCH_ID })
+      const view = parsePilotArchive(id, archive)
+      const legacyArchive = manifest && this.readLegacyBackup(manifest.backup.archive)
+      const legacyOriginals = manifest?.backup.originals ? this.readLegacyBackup(manifest.backup.originals) : null
+      if (!manifest || !source || !view || source.projectId !== manifest.projectId || source.eventWatermark !== manifest.messageCount
+        || source.revision !== Number(manifest.messageCount > 0) || !legacyArchive?.equals(Buffer.from(archive, 'utf8'))
+        || (originals === null ? manifest.backup.originals !== null : !legacyOriginals?.equals(Buffer.from(originals, 'utf8')))) {
+        return { status: 'unavailable' }
+      }
+      const normalized = legacyPilotView(view, archive, originals, manifest)
+      const tools = this.preparePilotTools(id, [normalized.archive, normalized.originals], verify)
+      this.rewritePilotLegacyRefs(normalized, id, tools)
+      const archiveRef = this.storeBlob(Buffer.from(normalized.archive, 'utf8'))
+      const originalsRef = normalized.originals !== null ? this.storeBlob(Buffer.from(normalized.originals, 'utf8')) : null
+      this.db.prepare('INSERT INTO conversation_pilots VALUES (?, ?, ?, ?, ?, ?, 0)')
+        .run(id, source.branchId, JSON.stringify(archiveRef), originalsRef && JSON.stringify(originalsRef), view.title, view.updatedAt)
+      this.savePilotToolRefs(id, tools.refs)
+      return { status: 'active', source, ...normalized, activated: true }
+    })
+  }
+
+  /** 快照、事件、操作回执与可选压缩候选由同一个事务发布。 */
+  writePilot(request: ConversationPilotWrite, verify?: PilotToolVerifier): ConversationPilotWriteResult {
+    if (!request || !isChatBranchSnapshot(request.source) || !hasIdentity(request.operationId)
+      || (request.archive !== null && typeof request.archive !== 'string')
+      || (request.originals != null && typeof request.originals !== 'string')
+      || (request.checkpoint && (!hasIdentity(request.checkpoint.id) || !Number.isSafeInteger(request.checkpoint.batch)
+        || request.checkpoint.batch < 1 || typeof request.checkpoint.summary !== 'string'
+        || !request.checkpoint.summary.trim() || !Array.isArray(request.checkpoint.facts) || request.checkpoint.facts.some(fact => typeof fact !== 'string')))) {
+      return { status: 'invalid' }
+    }
+    const { source, operationId, archive, originals, checkpoint } = request
+    const { conversationId, branchId } = source
+    const requestHash = hashText(JSON.stringify([branchId, source.projectId, source.revision, source.eventWatermark, archive,
+      originals === undefined ? [] : [originals], checkpoint ? [checkpoint.id, checkpoint.batch, checkpoint.summary, checkpoint.facts] : []]))
+    return withConversationTransaction(this.db, () => {
+      const previous = this.db.prepare(`SELECT request_hash, result_revision, result_watermark FROM conversation_pilot_operations
+        WHERE conversation_id = ? AND operation_id = ?`).get(conversationId, operationId) as AppendRow | undefined
+      if (previous) return previous.request_hash === requestHash ? { status: 'saved', source: {
+        ...source, revision: previous.result_revision, eventWatermark: previous.result_watermark,
+      } } : { status: 'conflict' }
+      const row = this.pilotRow(conversationId)
+      if (!row || row.deleted || row.branch_id !== branchId || !this.isCurrentSnapshot(source)) return { status: 'conflict' }
+      const current = this.readPilot(conversationId)
+      if (current.status !== 'active') return { status: 'unavailable' }
+      const before = parsePilotArchive(conversationId, current.archive)
+      const after = archive === null ? null : parsePilotArchive(conversationId, archive)
+      if (!before) return { status: 'unavailable' }
+      if ((archive !== null && !after) || (checkpoint && !after)) return { status: 'invalid' }
+      const view = { archive: archive ?? current.archive, originals: originals === undefined ? current.originals : originals }
+      const verifiedOriginals = checkpoint && after && verifyPilotCheckpoint(before, after, current.originals, view.originals, checkpoint)
+      if (checkpoint && !verifiedOriginals) return { status: 'invalid' }
+      const tools = this.preparePilotTools(conversationId, [view.archive, view.originals], verify)
+      if (verifiedOriginals && !this.checkPilotTools(conversationId, JSON.stringify(verifiedOriginals), tools)) return { status: 'invalid' }
+      this.rewritePilotLegacyRefs(view, conversationId, tools)
+
+      const archiveRef = this.storeBlob(Buffer.from(view.archive, 'utf8'))
+      const originalsRef = view.originals === current.originals ? row.originals_ref
+        : view.originals === null ? null : JSON.stringify(this.storeBlob(Buffer.from(view.originals, 'utf8')))
+      const eventKey = hashText(operationId)
+      const events = pilotArchiveEvents(before, after && (parsePilotArchive(conversationId, view.archive) ?? after), eventKey)
+      events.push({ eventId: `pilot:${eventKey}:view`, kind: 'archive-view', role: null,
+        createdAtMs: after?.updatedAt ?? before.updatedAt, payload: { kind: 'blob', ref: archiveRef } })
+
+      const manifest = checkpoint && this.manifestForRange(source, 1, source.eventWatermark)
+      if (checkpoint && (!manifest || this.checkpointRow(source, checkpoint.id))) return { status: 'conflict' }
+      const outcome = this.appendEventsLocked(source, `pilot-write:${eventKey}`, events)
+      if (outcome.status !== 'appended') return { status: outcome.status === 'unavailable-blob' ? 'unavailable' : 'conflict' }
+      const head = outcome.snapshot
+      if (checkpoint && manifest) {
+        const prepared = { source, checkpointId: checkpoint.id, firstEventSeq: 1,
+          lastEventSeq: source.eventWatermark, sourceManifestHash: manifest }
+        const summary = this.storeBlob(Buffer.from(checkpoint.summary, 'utf8'))
+        const intent = JSON.stringify({ checkpoint: checkpointIdentity(prepared), summary })
+        this.db.prepare('INSERT INTO conversation_checkpoints VALUES (?, ?, ?, ?, ?, ?)')
+          .run(conversationId, branchId, checkpoint.id, intent, hashText(intent), head.revision)
+        this.db.prepare('INSERT INTO conversation_pilot_checkpoints VALUES (?, ?, ?, ?)')
+          .run(conversationId, branchId, checkpoint.id, checkpoint.batch)
+        this.setActiveCheckpoint(source, checkpoint.id)
+        if (checkpoint.facts.length > 0) this.db.prepare('INSERT INTO conversation_experience_outbox VALUES (?, ?, ?, ?, ?)')
+          .run(conversationId, checkpoint.id, source.projectId, source.revision, JSON.stringify([...new Set(checkpoint.facts)]))
+      }
+      if (!checkpoint && (current.recovered || !after || after.data.rollingSummaryInvalidated
+        || before.data.rollingSummary !== after.data.rollingSummary)) {
+        this.db.prepare('DELETE FROM conversation_active_checkpoints WHERE conversation_id = ? AND branch_id = ?')
+          .run(conversationId, branchId)
+      }
+      this.db.prepare(`UPDATE conversation_pilots SET archive_ref = ?, originals_ref = ?, title = ?, updated_at = ?, deleted = ?
+        WHERE conversation_id = ?`).run(JSON.stringify(archiveRef), originalsRef, after?.title ?? before.title,
+        after?.updatedAt ?? before.updatedAt, after ? 0 : 1, conversationId)
+      this.savePilotToolRefs(conversationId, tools.refs)
+      this.db.prepare('INSERT INTO conversation_pilot_operations VALUES (?, ?, ?, ?, ?)')
+        .run(conversationId, operationId, requestHash, head.revision, head.eventWatermark)
+      return { status: 'saved', source: head }
+    })
+  }
+
+  pilotProjectId(id: string): string | null | undefined {
+    const row = this.db.prepare(`SELECT c.project_id FROM conversation_pilots p JOIN conversations c USING (conversation_id)
+      WHERE p.conversation_id = ? AND p.deleted = 0`).get(id) as { project_id: string | null } | undefined
+    return row?.project_id
+  }
+
+  /** 二次核对账本授权和内容哈希，再将已核验结果交给当前会话。 */
+  readPilotToolResult(id: string, projectId: string | null, sourceHash: string): Buffer | null | undefined {
+    if (!isAgentResultSourceHash(sourceHash)) return null
+    const row = this.db.prepare(`SELECT p.deleted, c.project_id, t.source_hash, t.blob_ref
+      FROM conversation_pilots p JOIN conversations c USING (conversation_id)
+      LEFT JOIN conversation_pilot_tool_refs t ON t.conversation_id = p.conversation_id AND t.source_hash = ?
+      WHERE p.conversation_id = ?`).get(sourceHash, id) as
+      { deleted: number; project_id: string | null; source_hash: string | null; blob_ref: string | null } | undefined
+    if (!row || row.deleted || row.project_id !== projectId) return null
+    if (!row.source_hash) return undefined
+    return row.blob_ref ? this.readPilotBytes(row.blob_ref, sourceHash) : null
+  }
+
+  private preparePilotTools(id: string, values: Array<string | null>, verify?: PilotToolVerifier) {
+    const refs = new Map<string, string | null>()
+    const legacyPaths = new Set<string>()
+    const existing = this.db.prepare('SELECT source_hash, blob_ref FROM conversation_pilot_tool_refs WHERE conversation_id = ?')
+      .all(id) as { source_hash: string; blob_ref: string | null }[]
+    const prior = new Map(existing.map(row => [row.source_hash, row.blob_ref]))
+    for (const raw of values) {
+      if (raw === null) continue
+      for (const ref of collectPilotToolReferences(raw)) {
+        const hash = getAgentResultHash(ref.uri)
+        if (!hash || ref.conversationId !== id || refs.has(hash)) continue
+        const stored = prior.get(hash)
+        if (stored) refs.set(hash, stored)
+        else {
+          const bytes = verify?.(ref)
+          refs.set(hash, bytes && createHash('sha256').update(bytes).digest('hex') === hash ? JSON.stringify(this.storeBlob(bytes)) : null)
+        }
+      }
+      for (const ref of collectPilotLegacyToolReferences(raw)) {
+        if (ref.conversationId !== id) continue
+        const bytes = verify?.(ref)
+        if (bytes && createHash('sha256').update(bytes).digest('hex') === ref.sourceHash) {
+          refs.set(ref.sourceHash, JSON.stringify(this.storeBlob(bytes)))
+          legacyPaths.add(ref.path)
+        } else if (!refs.has(ref.sourceHash)) refs.set(ref.sourceHash, null)
+      }
+    }
+    return { refs, legacyPaths }
+  }
+
+  private checkPilotTools(id: string, raw: string, tools: ReturnType<ConversationRepository['preparePilotTools']>): boolean {
+    const verified = (hash: string | undefined) => {
+      const ref = hash && tools.refs.get(hash)
+      return !!ref && !!this.readPilotBytes(ref, hash)
+    }
+    return collectPilotToolReferences(raw).every(ref => ref.conversationId === id && verified(getAgentResultHash(ref.uri)))
+      && collectPilotLegacyToolReferences(raw).every(ref => ref.conversationId === id && tools.legacyPaths.has(ref.path) && verified(ref.sourceHash))
+  }
+
+  private rewritePilotLegacyRefs(view: { archive: string; originals: string | null }, id: string,
+    tools: ReturnType<ConversationRepository['preparePilotTools']>): void {
+    if (tools.legacyPaths.size === 0) return
+    const verified = new Set([...tools.refs].filter(([, ref]) => !!ref).map(([hash]) => hash))
+    view.archive = rewritePilotToolReferences(view.archive, id, id, verified, tools.legacyPaths)
+    if (view.originals) view.originals = rewritePilotToolReferences(view.originals, id, id, verified, tools.legacyPaths)
+  }
+
+  private savePilotToolRefs(id: string, refs: ReadonlyMap<string, string | null>): void {
+    const insert = this.db.prepare(`INSERT INTO conversation_pilot_tool_refs VALUES (?, ?, ?)
+      ON CONFLICT (conversation_id, source_hash) DO UPDATE SET blob_ref = COALESCE(excluded.blob_ref, blob_ref)`)
+    for (const [hash, ref] of refs) insert.run(id, hash, ref)
+  }
+
+  /** 分叉重放仅接受相同来源水位及参数，子会话不继承分叉点之后的引用权限。 */
+  forkPilot(request: ConversationPilotFork): ConversationPilotRead {
+    if (!request || !isChatBranchSnapshot(request.source) || !isAgentResultConversationId(request.childId)
+      || !hasIdentity(request.operationId) || typeof request.title !== 'string'
+      || (request.through !== null && !isEventSequence(request.through))) return { status: 'unavailable' }
+    const { childId, source } = request
+    const requestHash = hashText(JSON.stringify([source.conversationId, source.branchId, source.projectId, source.revision,
+      source.eventWatermark, request.operationId, request.title, request.through]))
+    return withConversationTransaction(this.db, () => {
+      const previous = this.db.prepare(`SELECT request_hash, archive_ref, originals_ref, result_revision, result_watermark
+        FROM conversation_pilot_forks WHERE conversation_id = ?`).get(childId) as
+        (AppendRow & { archive_ref: string; originals_ref: string | null }) | undefined
+      if (previous) {
+        if (previous.request_hash !== requestHash) return { status: 'unavailable' }
+        const archive = this.readPilotBlob(previous.archive_ref)
+        const originals = previous.originals_ref ? this.readPilotBlob(previous.originals_ref) : null
+        if (archive === null || (previous.originals_ref && originals === null)) return { status: 'unavailable' }
+        return { status: 'active', archive, originals, source: { ...source, conversationId: childId, branchId: LEGACY_CHAT_BRANCH_ID,
+          revision: previous.result_revision, eventWatermark: previous.result_watermark } }
+      }
+      if (!this.isCurrentSnapshot(source) || this.db.prepare('SELECT 1 FROM conversations WHERE conversation_id = ?').get(childId)) {
+        return { status: 'unavailable' }
+      }
+      const current = this.readPilot(source.conversationId)
+      if (current.status !== 'active' || current.source.branchId !== source.branchId) return { status: 'unavailable' }
+      const parent = parsePilotArchive(source.conversationId, current.archive)
+      const view = parent && pilotForkView(parent, current.originals, request)
+      if (!view) return { status: 'unavailable' }
+      const refs = new Map<string, string | null>()
+      for (const raw of [view.archive, view.originals]) if (raw) for (const ref of collectPilotToolReferences(raw)) {
+        const hash = getAgentResultHash(ref.uri)
+        if (!hash || ref.conversationId !== source.conversationId || refs.has(hash)) continue
+        const bytes = this.readPilotToolResult(source.conversationId, source.projectId, hash)
+        if (bytes) refs.set(hash, JSON.stringify(this.storeBlob(bytes)))
+      }
+      const verified = new Set(refs.keys())
+      view.archive = rewritePilotToolReferences(view.archive, source.conversationId, childId, verified)
+      if (view.originals) view.originals = rewritePilotToolReferences(view.originals, source.conversationId, childId, verified)
+      const payload = parsePilotArchive(childId, view.archive)
+      if (!payload) return { status: 'unavailable' }
+      const child = this.createRootChat({ conversationId: childId, branchId: LEGACY_CHAT_BRANCH_ID, projectId: source.projectId })
+      const archiveRef = this.storeBlob(Buffer.from(view.archive))
+      const originalsRef = view.originals && this.storeBlob(Buffer.from(view.originals))
+      const events = pilotArchiveEvents({ ...payload, messages: [] }, payload, requestHash)
+      events.push({ eventId: `pilot:${requestHash}:view`, kind: 'archive-view', role: null,
+        createdAtMs: payload.updatedAt, payload: { kind: 'blob', ref: archiveRef } })
+      const outcome = this.appendEventsLocked(child, request.operationId, events)
+      if (outcome.status !== 'appended') throw new Error('会话分叉事件写入失败')
+      this.db.prepare('INSERT INTO conversation_pilots VALUES (?, ?, ?, ?, ?, ?, 0)')
+        .run(childId, child.branchId, JSON.stringify(archiveRef), originalsRef && JSON.stringify(originalsRef), payload.title, payload.updatedAt)
+      this.db.prepare('INSERT INTO conversation_pilot_forks VALUES (?, ?, ?, ?, ?, ?, ?)').run(childId, source.conversationId,
+        requestHash, JSON.stringify(archiveRef), originalsRef && JSON.stringify(originalsRef), outcome.snapshot.revision, outcome.snapshot.eventWatermark)
+      this.savePilotToolRefs(childId, refs)
+      return { status: 'active', source: outcome.snapshot, ...view }
+    })
   }
 
   appendEvents(source: ChatBranchSnapshot, operationId: string,
@@ -338,14 +649,18 @@ export class ConversationRepository implements ConversationCheckpointPort {
         UPDATE conversation_checkpoints SET committed_revision = ?
         WHERE conversation_id = ? AND branch_id = ? AND checkpoint_id = ?
       `).run(revision, conversationId, branchId, checkpointId)
-      this.db.prepare(`
-        INSERT INTO conversation_active_checkpoints (conversation_id, branch_id, checkpoint_id)
-        VALUES (?, ?, ?)
-        ON CONFLICT (conversation_id, branch_id) DO UPDATE SET checkpoint_id = excluded.checkpoint_id
-      `).run(conversationId, branchId, checkpointId)
+      this.setActiveCheckpoint(source, checkpointId)
       this.db.prepare('UPDATE conversations SET revision = ? WHERE conversation_id = ?').run(revision, conversationId)
       return { status: 'committed', checkpointId }
     })
+  }
+
+  private setActiveCheckpoint(source: ChatBranchKey, checkpointId: string): void {
+    this.db.prepare(`
+      INSERT INTO conversation_active_checkpoints (conversation_id, branch_id, checkpoint_id)
+      VALUES (?, ?, ?)
+      ON CONFLICT (conversation_id, branch_id) DO UPDATE SET checkpoint_id = excluded.checkpoint_id
+    `).run(source.conversationId, source.branchId, checkpointId)
   }
 
   readActiveCheckpoint(snapshot: ChatBranchSnapshot): ActiveCheckpoint | null {
