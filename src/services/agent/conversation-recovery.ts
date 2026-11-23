@@ -26,6 +26,7 @@
  */
 
 import type { AgentMessage } from '../../shared/agent-conversation'
+import { isAgentResultReference } from '../../shared/agent-result-reference'
 import type { CheckpointData, WorkflowRun, WorkflowStep, WorkflowType, WorkflowParams } from '../../shared/workflow-types'
 import { stripDsmlMarkup } from './dsml-tool-calls'
 
@@ -83,7 +84,10 @@ export function sanitizeAgentMessage(msg: AgentMessage): AgentMessage | null {
   const cleaned = msg.role === 'assistant' ? cleanupMessageText(msg.content) : msg.content
   // 线②：错误消息 content 为空、失败回执承载在 error 字段——不得按「纯空白消息」过滤
   // （否则失败回执在会话持久化 → parseArchive → sanitizeMessageList 时被静默丢弃）
-  if (cleaned.trim() === '' && !msg.error && !msg.artifacts?.length && !msg.legacyArtifacts?.length) return null
+  // 工具结果可能是整条回复的唯一产物，恢复时仍保留已完成工具的引用。
+  const hasResultReference = msg.role === 'assistant' && Array.isArray(msg.toolCalls)
+    && msg.toolCalls.some(call => call?.status === 'completed' && isAgentResultReference(call.resultReference))
+  if (cleaned.trim() === '' && !msg.error && !msg.artifacts?.length && !msg.legacyArtifacts?.length && !hasResultReference) return null
   if (cleaned === msg.content && msg.streaming !== true) return msg
   if (cleaned === msg.content) {
     // 仅陈旧 streaming flag：清 flag，正文不变

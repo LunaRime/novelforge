@@ -341,6 +341,31 @@ describe('自动压缩的首轮请求预算', () => {
     expect(vi.mocked(runAgentLoop).mock.lastCall?.slice(1, 3)).toEqual([[], user])
   })
 
+  it('恢复后仅将来源会话的有效结果引用放回模型上下文', async () => {
+    const id = seed([])
+    const original = useAgentStore.getState().getActiveConversation()!
+    const own = `agent-result://${'a'.repeat(64)}`
+    const foreign = `agent-result://${'b'.repeat(64)}`
+    const archive = { ...original, messages: [{
+      id: 'returned-tool', role: 'assistant', content: '', createdAt: 1,
+      toolCalls: [
+        { id: 'read-1', toolName: 'read_architecture', status: 'completed', arguments: {}, resultReference: { uri: own, conversationId: id } },
+        { id: 'read-2', toolName: 'read_architecture', status: 'completed', arguments: {}, resultReference: { uri: foreign, conversationId: 'other-chat' } },
+      ],
+    }] }
+    await useAgentStore.getState().persistCurrent(id)
+    archiveFiles.set(id, JSON.stringify(archive))
+    useAgentStore.setState({ conversations: [], activeConversationId: null })
+    await useAgentStore.getState().restoreArchives()
+    useAgentStore.getState().selectConversation(id)
+    await useAgentStore.getState().sendMessage(user)
+
+    const historyContent = vi.mocked(runAgentLoop).mock.lastCall?.[1].map(message => message.content).join('\n')
+    expect(historyContent).toContain(own)
+    expect(historyContent).not.toContain(foreign)
+    expect(generate).not.toHaveBeenCalled()
+  })
+
   it('软阈值没有摘要调用，硬阈值压缩后同一轮使用新摘要并保留最近完整回合', async () => {
     seed(history)
     await useAgentStore.getState().sendMessage(user)

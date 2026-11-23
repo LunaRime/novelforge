@@ -49,6 +49,7 @@ import { stripDsmlMarkup } from '../services/agent/dsml-tool-calls'
 import type { LLMGenerateFn } from '../services/agent/agent-engine'
 import { isCompactCommand, selectClosedCompactionBatch } from '../services/agent/compact-command'
 import { createChatInputMeter, getChatInputLimits, needsAutomaticCompaction, planAutomaticCompaction } from '../services/agent/auto-compaction-budget'
+import { isAgentResultReference } from '../shared/agent-result-reference'
 import type { ManualCompactionView } from '../services/agent/manual-compaction'
 import { createManualCompactionSession } from '../services/agent/manual-compaction-session'
 import { toast } from '../components/ui/Toast'
@@ -922,14 +923,33 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
         }
       }
 
-      // 本轮用户消息由引擎单独追加；历史预算和实发历史共用同一个筛选口径。
-      const isHistoryMessage = (m: AgentMessage) => m.id !== userMsg.id && !m.streaming && m.role !== 'system' && !m.error
+      // 归档只保存结构化引用，预算和实发共用同一个补全后的历史视图。
+      const historyPayloads = new WeakMap<AgentMessage, LLMMessage>()
+      const historyPayload = (message: AgentMessage): LLMMessage => {
+        const cached = historyPayloads.get(message)
+        if (cached) return cached
+        const references = new Set<string>()
+        if (message.role === 'assistant' && Array.isArray(message.toolCalls)) {
+          for (const call of message.toolCalls) {
+            const ref = call?.resultReference
+            if (call?.status === 'completed' && isAgentResultReference(ref) && ref.conversationId === convId) references.add(ref.uri)
+          }
+        }
+        const parts = [message.error ? '' : message.content,
+          ...[...references].map(uri => t('engine.previousResultReference').replace('{reference}', uri))]
+        const payload = { role: message.role, content: parts.filter(Boolean).join('\n\n') }
+        historyPayloads.set(message, payload)
+        return payload
+      }
+      // 当前用户原文由引擎单独追加，失败回合只转发已经落盘的结果引用。
+      const isHistoryMessage = (m: AgentMessage) => m.id !== userMsg.id && !m.streaming && m.role !== 'system'
+        && (!m.error || historyPayload(m).content !== '')
       const preCompressMessages = currentConv.messages.filter(isHistoryMessage)
       const tokenCounts = new WeakMap<AgentMessage, number>()
       const messageTokens = (message: AgentMessage) => {
         const cached = tokenCounts.get(message)
         if (cached !== undefined) return cached
-        const tokens = estimateTokens(message.content)
+        const tokens = estimateTokens(historyPayload(message).content)
         tokenCounts.set(message, tokens)
         return tokens
       }
@@ -938,7 +958,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       const inputLimits = chatModel && getChatInputLimits(chatModel)
       const meter = chatModel && createChatInputMeter(chatModel.protocol, enrichedUserMessage)
       const historyInput = (messages: AgentMessage[]) =>
-        messages.reduce((sum, m) => sum + (isHistoryMessage(m) ? meter?.historyInput(m) ?? 0 : 0), 0)
+        messages.reduce((sum, m) => sum + (isHistoryMessage(m) ? meter?.historyInput(historyPayload(m)) ?? 0 : 0), 0)
       const initialHistoryInput = historyInput(preCompressMessages)
       let useAutomaticRecall = true
       let summarySection = systemSegments.memoryM1
@@ -1213,7 +1233,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
         }
         sent = candidateMessages.slice(first)
       }
-      const historyMessages: LLMMessage[] = sent.map(({ role, content }) => ({ role, content }))
+      const historyMessages = sent.map(historyPayload)
 
       // ===== P0-2：硬截断兜底必须留痕 =====
       // 真正丢消息的一步此前是**静默的**：压缩失败 / 无收益跳过 / 压缩不足以降到预算下三种
@@ -1383,7 +1403,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       // 走 ipc.invoke（带 30s 超时，同 fs:agent-archive-* 调用惯例）——裸 window.novelforgeAPI.invoke
       // 无超时保护，写盘挂起会让 ReAct 循环该轮永卡；超时 reject → catch → {success:false} → 引擎降级
       const agentDeps: AgentEngineDeps = {
-        runtime,
+        runtime: { ...runtime, resultConversationId: convId },
         isCurrent: projectSource.isCurrent,
         compactHistory: meter && inputLimits ? async ({ actualExtraInput, projectedExtraInput, requiredExtraInput }) => {
           if (get().activeConversationId !== convId || mySeq !== generationSeq || !projectSource.isCurrent()) return null
@@ -1427,7 +1447,8 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
         } : undefined,
         writeResult: async (content) => {
           try {
-            return await ipc.invoke('fs:agent-result-write', content)
+            if (mySeq !== generationSeq || !projectSource.isCurrent()) return { success: false }
+            return await ipc.invoke('fs:agent-result-write', content, convId, projectSource.project?.path ?? null)
           } catch {
             return { success: false, error: 'fs:agent-result-write unavailable' }
           }
@@ -1497,6 +1518,15 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
                 tc.id === toolCall.id ? toolCall : tc
               ),
             }))
+          },
+          onToolResultReference: (toolCall) => {
+            if (mySeq !== generationSeq || !projectSource.isCurrent()) return
+            updateAssistantMsg(m => ({
+              ...m,
+              toolCalls: (m.toolCalls ?? []).map(call => call.id === toolCall.id ? toolCall : call),
+            }))
+            // 模型续行期间亦写入引用，恢复半途终止的会话时仍可找到结果。
+            void get().persistCurrent(convId)
           },
           onToolCallConfirmRequired: async (toolCall) => {
             // ===== A 档审批策略层：危险硬拒绝 / workspace 规则命中 → 不打扰用户 =====
