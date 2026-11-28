@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterAll, describe, expect, test, vi } from 'vitest'
 import type { ConversationPilotRead } from '../../src/shared/conversation-pilot'
 import type { AgentResultWriteReceipt } from '../../src/shared/agent-result-reference'
+import { computePrefixFingerprint } from '../../src/shared/agent-record-fingerprint'
 import { grantDirectory, registerFSController, revokeGrantedPath } from './fs-controller'
 
 const { handlers, project, temp, connections } = await vi.hoisted(async () => {
@@ -115,6 +116,35 @@ describe('会话账本主进程入口', () => {
     expect(await call('fs:agent-archive-list')).toEqual([])
     expect(await call('fs:agent-archive-read', id)).toBeNull()
     expect(await readFile(archivePath(id), 'utf8')).toBe(original)
+  })
+
+  test('启用中的候选入队失败后，旧档可编辑并以新版本重新启用', async () => {
+    const seed = 'activation-transaction-seed'
+    expect(await call('fs:agent-archive-write', seed, archive(seed))).toEqual({ success: true })
+    await activate(seed)
+    const id = 'activation-transaction-retry'
+    const original = [{ id: 'compacted', role: 'user', content: '已压缩原文' }]
+    const data = archive(id, { compressed: [{ batch: 1, original, summary: '摘要', pendingExperience: {
+      conversationId: id, originalHash: computePrefixFingerprint(JSON.stringify(original)), facts: ['待处理事实'],
+    } }] })
+    expect(await call('fs:agent-archive-write', id, data)).toEqual({ success: true })
+    const db = new DatabaseSync(join(temp, 'home', 'agent-v2', 'sessions.db'))
+    try {
+      db.exec(`CREATE TRIGGER block_activation_outbox BEFORE INSERT ON conversation_experience_outbox
+        BEGIN SELECT RAISE(ABORT, 'candidate write failed'); END;`)
+      expect(await call('fs:agent-ledger-activate', id, data)).toEqual({ status: 'unavailable' })
+      expect(await call('fs:agent-ledger-read', id)).toEqual({ status: 'legacy' })
+      db.exec('DROP TRIGGER block_activation_outbox')
+      const edited = JSON.stringify({ ...JSON.parse(data), title: '失败后继续编辑的版本' })
+      expect(await call('fs:agent-archive-write', id, edited)).toEqual({ success: true })
+      expect(await call('fs:agent-ledger-activate', id, edited)).toMatchObject({ status: 'active', activated: true })
+      expect(await readFile(archivePath(id), 'utf8')).toBe(edited)
+      expect(db.prepare('SELECT facts_json FROM conversation_experience_outbox WHERE conversation_id = ?').all(id))
+        .toEqual([{ facts_json: '["待处理事实"]' }])
+    } finally {
+      db.exec('DROP TRIGGER IF EXISTS block_activation_outbox')
+      db.close()
+    }
   })
 
   test('作品身份跟随项目目录移动，切换和同目录重开拒绝排队写入', async () => {

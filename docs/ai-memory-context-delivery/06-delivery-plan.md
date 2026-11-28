@@ -139,6 +139,7 @@
 - [x] 压缩事务与 outbox。试点手动、自动和重生成先确认来源及完整分卷，再提交摘要、统计、活动指针和事实候选。试点关闭该链路的 `shared.md` 写入。预览与恢复不会调用写入工具。`pnpm exec vitest run src/stores/agent-store.test.ts src/services/agent/ccr-summary.test.ts src/services/agent/compact-command.test.ts src/services/agent/compaction-originals.test.ts src/components/panels/agent/AgentMessage.test.tsx electron/controllers/fs-conversation-pilot.test.ts src/shared/i18n-key-guard.test.ts --silent=passed-only` 通过 213 项，覆盖重启后的待写重试、原文恢复、预览无落盘、取消后迟到回复和自动压缩。
 - [x] 旧会话事实候选移交。自动压缩和重生成只随归档批次保存事实候选，已有 `shared.md` 仍经记忆读取入口兼容读取。启用账本时，核对来源会话、作品、原文 SHA-256 和候选记录的原文指纹后入队。缺失、已失效、篡改原文或分叉带出的候选保留在冻结备份中。重生成写归档失败时保留此前摘要。Windows 定向测试 6 个文件、185 项通过，含 outbox 注入失败时启用回滚、重试无重复、自动压缩与重生成归档。
 - [x] 含旧产物卡的分卷候选。重生成在兼容解码前读取存盘原文并计算候选指纹，解码出的消息仍用于摘要。渲染及真实账本用例覆盖字段重排、冻结旧档启用及原文已变时跳过。Windows 定向测试 3 个文件、157 项通过。
+- [x] 启用失败后可继续编辑旧档。产品入口将新导入的事件、清单、账本启用和候选入队放入同一 SQLite 事务。候选写入失败时回滚导入状态，原始文件和备份保留。真实主进程入口测试注入 outbox 中断，验证旧档改标题后可以重新启用、只入队一次。定向测试 3 个文件、21 项通过。
 - [x] 工具对账和容量验证。`pnpm exec vitest run src/contracts/conversation-ledger-scale.contract.test.ts src/contracts/conversation-pilot.contract.test.ts electron/agent-context/tool-result-reconciliation.test.ts electron/agent-context/pilot-tool-references.test.ts --silent=passed-only` 通过 18 项。10 万条旧消息经试点导入、压缩、重生成、分叉及重开后按 SHA-256 核对原文和工具结果。另用 200 个会话验证隔离，用真实 SQLite 页数限制和竞争连接复现 `SQLITE_FULL`、`SQLITE_BUSY`。
 - [x] 重启恢复与回执核验。读取活动检查点时复核有序来源事件清单。重放已经提交的旧操作只确认回执，保留已经恢复的较新水位。`pnpm exec vitest run src/contracts/conversation-pilot.contract.test.ts electron/controllers/fs-conversation-pilot.test.ts --silent=passed-only` 通过 8 项，`pnpm exec vitest run src/stores/agent-store.test.ts --silent=passed-only` 通过 130 项。
 - [x] 活动原文分卷故障。新写入的标准分卷保存独立批次引用。合并文件损坏后，重启可从批次重组，并复核完整 SHA-256 与字节数。缺失批次时返回不可用并保留损坏文件。旧格式继续按原始字节读取，既有仅有合并文件的分卷需要完整原件。Windows 定向运行试点、容量和主进程入口契约，3 个文件、14 项通过。
@@ -158,6 +159,7 @@
 - 原生工具和附件计量、能力跨重启恢复与远端厂商实际用量仍待验收。CCR 作业的调用额度独立于普通聊天的续行判定。
 - [x] 文本请求用量校准。三个协议的流式与非流式响应把厂商回报的完整输入交给主进程预算服务。仅补足观察到的低估，按协议、端点、模型和凭据隔离，主进程保留最近 30 分钟的低估样本，继续使用保守安全余量。缓存输入仍占上下文。OpenAI 官方端点请求流式用量并读到结束标记或 EOF，兼容端点读取主动返回的用量。Anthropic 合并普通、缓存读写输入，Gemini 记录缓存输入与思考输出。Windows 定向测试 4 个文件、40 项通过，使用合成厂商响应。协议字段见 [OpenAI](https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events)、[Anthropic](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) 和 [Gemini](https://ai.google.dev/api/generate-content)。
 - [x] Anthropic 流式累计用量。结束增量返回 `null` 或省略输入计量字段时沿用已收到的数值，显式零仍可更新。定向测试 3 个文件、39 项通过，包含结束帧空值、缓存用量以及下一次请求按完整输入校准。
+- [x] 本机 HTTP 流式收发。Electron 43.8.4 随包 Node 从 `127.0.0.1` 通过正常适配器发送请求，核对三个协议的序列化输入、分帧用量及缓存命中。模拟厂商分别回报 109、90、131 个输入 token，缓存各为 12。每协议实际产生一次 HTTP 请求，校准后的下一次请求在出站前拒绝。远端厂商验收仍待执行。
 - [x] 目录端点限制接入主进程终检。目录分别解析总窗口、输入和输出，只接收有效的正整数。用户拉取实际端点目录后，当前主进程按协议、地址、凭据和模型复用该快照，和有效配置逐项取较小限制。显式输出不足时拒绝发送，默认输出可以收紧。生成沿用现有网络入口，内置目录保持本地查表。Windows 定向测试 6 个文件、104 项通过，覆盖目录字段、切换凭据、默认收紧及超限不发 HTTP。主进程重启后需重新拉取端点目录。
 - [x] 目录刷新保留已知硬限制。拉取其他端点以及同端点返回部分字段时，当前进程继续执行既有输入、输出及窗口约束。三协议回归覆盖连续查询 17 个其他目录、当前目录缺字段与超限拒绝。
 - [x] 当前端点快照接入渲染端预算。模型列表 IPC 回传匹配实际凭据的临时能力，聊天预检、自动压缩和 CCR 摘要规划统一合并能力与配置。设置保存剔除临时快照，主进程发送前仍核对当前端点。Windows 定向测试 7 个文件、133 项通过，覆盖模型设置往返、切换端点、凭据隔离、无快照回退和旧配置读取。

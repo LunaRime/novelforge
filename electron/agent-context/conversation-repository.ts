@@ -9,7 +9,7 @@ import {
   type ConversationEvent, type ConversationEventInput, type NewChatBranch, type PreparedChatCheckpoint,
 } from '../../src/core'
 import { ConversationBlobStore, isConversationBlobRef } from './blob-store'
-import { LEGACY_CHAT_BRANCH_ID, hashLegacyMessagePayloads, type LegacyArchiveManifest } from './legacy-archive-types'
+import { LEGACY_CHAT_BRANCH_ID, hashLegacyMessagePayloads, type LegacyArchiveManifest, type PreparedLegacyArchive } from './legacy-archive-types'
 import { migrateConversationSchema, withConversationTransaction } from './schema'
 import { legacyPilotView, parsePilotArchive, pilotArchiveEvents, pilotForkView, recoverPilotOriginalView, rehashPilotOriginals, verifyPilotCheckpoint } from './pilot-archive'
 import { collectPilotLegacyToolReferences, collectPilotToolReferences, rewritePilotToolReferences, type PilotLegacyToolResultReference } from './pilot-tool-references'
@@ -248,36 +248,59 @@ export class ConversationRepository implements ConversationCheckpointPort {
   }
 
   activatePilot(id: string, archive: string, originals: string | null, verify?: PilotToolVerifier): ConversationPilotRead {
-    return withConversationTransaction(this.db, () => {
-      const current = this.readPilot(id)
-      if (current.status !== 'legacy') return current
-      const manifest = this.readLegacyImport(id)
-      const source = this.readSnapshot({ conversationId: id, branchId: LEGACY_CHAT_BRANCH_ID })
-      const view = parsePilotArchive(id, archive)
-      const legacyArchive = manifest && this.readLegacyBackup(manifest.backup.archive)
-      const legacyOriginals = manifest?.backup.originals ? this.readLegacyBackup(manifest.backup.originals) : null
-      if (!manifest || !source || !view || source.projectId !== manifest.projectId || source.eventWatermark !== manifest.messageCount
-        || source.revision !== Number(manifest.messageCount > 0) || !legacyArchive?.equals(Buffer.from(archive, 'utf8'))
-        || (originals === null ? manifest.backup.originals !== null : !legacyOriginals?.equals(Buffer.from(originals, 'utf8')))) {
-        return { status: 'unavailable' }
+    return withConversationTransaction(this.db, () => this.activatePilotLocked(id, archive, originals, verify))
+  }
+
+  /** 产品启用一次提交导入清单、试点视图和候选。失败后旧档仍可编辑再启用。 */
+  activatePreparedPilot(prepared: PreparedLegacyArchive, archive: string, originals: string | null, verify?: PilotToolVerifier): ConversationPilotRead {
+    const { manifest, events } = prepared
+    const id = manifest.conversationId
+    const activationUnavailable = Symbol()
+    try {
+      return withConversationTransaction(this.db, () => {
+        const current = this.readPilot(id)
+        if (current.status !== 'legacy') return current
+        if (this.importLegacyConversationLocked(manifest, events) === 'conflict') return { status: 'unavailable' }
+        const activated = this.activatePilotLocked(id, archive, originals, verify)
+        // 归档在准备期间变化时也要回滚新导入的清单，避免占用旧会话 ID。
+        if (activated.status !== 'active') throw activationUnavailable
+        return activated
+      })
+    } catch (error) {
+      if (error === activationUnavailable) return { status: 'unavailable' }
+      throw error
+    }
+  }
+
+  private activatePilotLocked(id: string, archive: string, originals: string | null, verify?: PilotToolVerifier): ConversationPilotRead {
+    const current = this.readPilot(id)
+    if (current.status !== 'legacy') return current
+    const manifest = this.readLegacyImport(id)
+    const source = this.readSnapshot({ conversationId: id, branchId: LEGACY_CHAT_BRANCH_ID })
+    const view = parsePilotArchive(id, archive)
+    const legacyArchive = manifest && this.readLegacyBackup(manifest.backup.archive)
+    const legacyOriginals = manifest?.backup.originals ? this.readLegacyBackup(manifest.backup.originals) : null
+    if (!manifest || !source || !view || source.projectId !== manifest.projectId || source.eventWatermark !== manifest.messageCount
+      || source.revision !== Number(manifest.messageCount > 0) || !legacyArchive?.equals(Buffer.from(archive, 'utf8'))
+      || (originals === null ? manifest.backup.originals !== null : !legacyOriginals?.equals(Buffer.from(originals, 'utf8')))) {
+      return { status: 'unavailable' }
+    }
+    const { view: normalized, pendingFacts } = legacyPilotView(view, archive, originals, manifest)
+    const tools = this.preparePilotTools(id, [normalized.archive, normalized.originals], verify)
+    this.rewritePilotLegacyRefs(normalized, id, tools)
+    const archiveRef = this.storeBlob(Buffer.from(normalized.archive, 'utf8'))
+    const originalsRef = normalized.originals !== null ? this.storePilotOriginals(normalized.originals) : null
+    this.db.prepare('INSERT INTO conversation_pilots VALUES (?, ?, ?, ?, ?, ?, 0)')
+      .run(id, source.branchId, JSON.stringify(archiveRef), originalsRef, view.title, view.updatedAt)
+    this.savePilotToolRefs(id, tools.refs)
+    for (const candidate of pendingFacts) {
+      const bytes = this.readBlob(candidate.original)
+      // 清单引用校验完整 SHA-256，再与生成候选时记录的旧档指纹对照。
+      if (bytes && computePrefixFingerprint(bytes.toString('utf8')) === candidate.originalHash) {
+        this.enqueueExperience(source, candidate.checkpointId, candidate.facts)
       }
-      const { view: normalized, pendingFacts } = legacyPilotView(view, archive, originals, manifest)
-      const tools = this.preparePilotTools(id, [normalized.archive, normalized.originals], verify)
-      this.rewritePilotLegacyRefs(normalized, id, tools)
-      const archiveRef = this.storeBlob(Buffer.from(normalized.archive, 'utf8'))
-      const originalsRef = normalized.originals !== null ? this.storePilotOriginals(normalized.originals) : null
-      this.db.prepare('INSERT INTO conversation_pilots VALUES (?, ?, ?, ?, ?, ?, 0)')
-        .run(id, source.branchId, JSON.stringify(archiveRef), originalsRef, view.title, view.updatedAt)
-      this.savePilotToolRefs(id, tools.refs)
-      for (const candidate of pendingFacts) {
-        const bytes = this.readBlob(candidate.original)
-        // 清单引用校验完整 SHA-256，再与生成候选时记录的旧档指纹对照。
-        if (bytes && computePrefixFingerprint(bytes.toString('utf8')) === candidate.originalHash) {
-          this.enqueueExperience(source, candidate.checkpointId, candidate.facts)
-        }
-      }
-      return { status: 'active', source, ...normalized, activated: true }
-    })
+    }
+    return { status: 'active', source, ...normalized, activated: true }
   }
 
   /** 候选和对应的会话版本由同一事务提交，供后续经验处理消费。 */
@@ -523,6 +546,11 @@ export class ConversationRepository implements ConversationCheckpointPort {
 
   importLegacyConversation(manifest: LegacyArchiveManifest, events: readonly ConversationEventInput[]):
     'imported' | 'already-imported' | 'conflict' {
+    return withConversationTransaction(this.db, () => this.importLegacyConversationLocked(manifest, events))
+  }
+
+  private importLegacyConversationLocked(manifest: LegacyArchiveManifest, events: readonly ConversationEventInput[]):
+    'imported' | 'already-imported' | 'conflict' {
     const branch = { conversationId: manifest.conversationId, branchId: LEGACY_CHAT_BRANCH_ID, projectId: manifest.projectId }
     if (!validBranch(branch) || manifest.version !== 1 || manifest.messageCount !== events.length) return 'conflict'
     const payloads: string[] = []
@@ -545,21 +573,19 @@ export class ConversationRepository implements ConversationCheckpointPort {
     ]
     if (records.some(ref => !this.blobs.read(ref))) throw new Error('Legacy archive record is unavailable')
 
-    return withConversationTransaction(this.db, () => {
-      const previous = this.legacyImportRow(branch.conversationId)
-      if (previous) return previous.manifest_hash === digest && previous.manifest_json === json ? 'already-imported' : 'conflict'
-      if (this.db.prepare('SELECT 1 FROM conversations WHERE conversation_id = ?').get(branch.conversationId)) return 'conflict'
-      const source = this.createRootChat(branch)
-      if (events.length && this.appendEventsLocked(source, 'legacy-import-v1', events).status !== 'appended') {
-        throw new Error('Legacy archive events could not be appended')
-      }
-      // 根会话、消息与完成回执同批提交，崩溃后可以从最后成功的会话继续。
-      this.db.prepare(`
-        INSERT INTO legacy_conversation_imports (conversation_id, branch_id, manifest_json, manifest_hash)
-        VALUES (?, ?, ?, ?)
-      `).run(branch.conversationId, branch.branchId, json, digest)
-      return 'imported'
-    })
+    const previous = this.legacyImportRow(branch.conversationId)
+    if (previous) return previous.manifest_hash === digest && previous.manifest_json === json ? 'already-imported' : 'conflict'
+    if (this.db.prepare('SELECT 1 FROM conversations WHERE conversation_id = ?').get(branch.conversationId)) return 'conflict'
+    const source = this.createRootChat(branch)
+    if (events.length && this.appendEventsLocked(source, 'legacy-import-v1', events).status !== 'appended') {
+      throw new Error('Legacy archive events could not be appended')
+    }
+    // 根会话、消息与完成回执同批提交，崩溃后可以从最后成功的会话继续。
+    this.db.prepare(`
+      INSERT INTO legacy_conversation_imports (conversation_id, branch_id, manifest_json, manifest_hash)
+      VALUES (?, ?, ?, ?)
+    `).run(branch.conversationId, branch.branchId, json, digest)
+    return 'imported'
   }
 
   private legacyImportRow(conversationId: string): LegacyImportRow | undefined {

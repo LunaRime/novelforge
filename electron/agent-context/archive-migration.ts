@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { hasIdentity, isEventSequence, type ConversationEventInput } from '../../src/core'
 import type { ConversationRepository } from './conversation-repository'
-import { hashLegacyMessagePayloads, type LegacyArchiveBackup, type LegacyArchiveManifest, type LegacyCompressedBatch } from './legacy-archive-types'
+import { hashLegacyMessagePayloads, type LegacyArchiveBackup, type LegacyArchiveManifest, type LegacyCompressedBatch, type PreparedLegacyArchive } from './legacy-archive-types'
 
 const ARCHIVE_ID = /^[A-Za-z0-9_-]+$/
 type LegacyRecord = Record<string, unknown>
@@ -17,10 +17,13 @@ export interface LegacyArchiveSource {
   resolveProject?: ProjectResolver
 }
 
-export type LegacyArchiveImportResult =
-  | { status: 'imported' | 'already-imported'; manifest: LegacyArchiveManifest }
-  | { status: 'invalid-archive' | 'source-changed' | 'conflict'; backup: LegacyArchiveBackup }
+type LegacyArchivePreparationFailure =
+  | { status: 'invalid-archive' | 'source-changed'; backup: LegacyArchiveBackup }
   | { status: 'not-found' }
+
+export type LegacyArchiveImportResult = LegacyArchivePreparationFailure
+  | { status: 'imported' | 'already-imported'; manifest: LegacyArchiveManifest }
+  | { status: 'conflict'; backup: LegacyArchiveBackup }
 
 function asRecord(value: unknown): LegacyRecord | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as LegacyRecord : null
@@ -154,8 +157,9 @@ function prepareImport(repo: ConversationRepository, id: string, archive: Legacy
   return { manifest, events }
 }
 
-/** 影子导入一个稳定的旧归档快照，源文件保留供验收和回退。 */
-export function importLegacyArchive(repo: ConversationRepository, source: LegacyArchiveSource & { id: string }): LegacyArchiveImportResult {
+/** 备份并复验旧档；调用方决定是影子导入，还是和启用一起提交。 */
+export function prepareLegacyArchive(repo: ConversationRepository, source: LegacyArchiveSource & { id: string }):
+  ({ status: 'ready' } & PreparedLegacyArchive) | LegacyArchivePreparationFailure {
   if (!ARCHIVE_ID.test(source.id)) return { status: 'not-found' }
   const archivePath = join(source.directory, `${source.id}.json`)
   const originalsPath = join(source.directory, `${source.id}.originals.json`)
@@ -173,9 +177,16 @@ export function importLegacyArchive(repo: ConversationRepository, source: Legacy
   if (!readSourceFile(archivePath)?.equals(archiveBytes)
       || !isDeepStrictEqual(readSourceFile(originalsPath), originalsBytes)) return { status: 'source-changed', backup }
 
+  return { status: 'ready', ...prepared }
+}
+
+/** 影子导入一个稳定的旧归档快照，源文件保留供验收和回退。 */
+export function importLegacyArchive(repo: ConversationRepository, source: LegacyArchiveSource & { id: string }): LegacyArchiveImportResult {
+  const prepared = prepareLegacyArchive(repo, source)
+  if (prepared.status !== 'ready') return prepared
   const { manifest, events } = prepared
   const status = repo.importLegacyConversation(manifest, events)
-  return status === 'conflict' ? { status, backup } : { status, manifest }
+  return status === 'conflict' ? { status, backup: manifest.backup } : { status, manifest }
 }
 
 /** 分卷和临时文件不能作为会话入口。每个会话的已提交回执独立保留。 */

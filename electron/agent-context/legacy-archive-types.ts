@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { ConversationBlobRef } from '../../src/core'
+import type { ConversationBlobRef, ConversationEventInput } from '../../src/core'
 
 export const LEGACY_CHAT_BRANCH_ID = 'main'
 
@@ -32,6 +32,12 @@ export interface LegacyArchiveManifest {
   rewound: Array<{ id: string; messageId: string; record: ConversationBlobRef; messageCount: number }>
   subSessions: Array<{ id: string; record: ConversationBlobRef; messageCount: number }>
   unreferencedOriginalBatches: number[]
+}
+
+/** 已备份并复核来源文件的导入材料，尚未写入会话账本。 */
+export interface PreparedLegacyArchive {
+  manifest: LegacyArchiveManifest
+  events: readonly ConversationEventInput[]
 }
 
 export function hashLegacyMessagePayloads(payloads: readonly string[]): string {

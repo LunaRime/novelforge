@@ -8,7 +8,7 @@ import { isChatBranchSnapshot } from '../../src/core'
 import { FileNode, WorkflowOutputTailOptions } from '../../src/shared/ipc-channels'
 import { AGENT_RESULT_MAX_CHARS, AGENT_RESULT_URI_PREFIX, getAgentResultHash, isAgentResultConversationId, isAgentResultSourceHash, type AgentResultReference, type AgentResultWriteReceipt } from '../../src/shared/agent-result-reference'
 import type { ConversationPilotFork, ConversationPilotRead, ConversationPilotWrite, ConversationPilotWriteResult } from '../../src/shared/conversation-pilot'
-import { importLegacyArchive } from '../agent-context/archive-migration'
+import { prepareLegacyArchive } from '../agent-context/archive-migration'
 import { openConversationRepository } from '../agent-context/conversation-repository'
 import { PendingPilotWrites } from '../agent-context/pending-pilot-write'
 import { capturePilotProject, isCurrentPilotProject, PILOT_PROJECT_ID_FILE, pilotProjectIdentity } from '../agent-context/pilot-project'
@@ -702,14 +702,14 @@ export function registerFSController() {
         }
         const repo = conversationLedger(true)!
         const previous = repo.readLegacyImport(id)
-        const imported = importLegacyArchive(repo, {
+        const prepared = prepareLegacyArchive(repo, {
           directory: AGENT_ARCHIVE_DIR, id,
           // 已登记的未绑定影子数据沿用原归属，避免按当前作品猜测补绑。
           resolveProject: archivedPath => previous?.projectId === null ? null : pilotProjectIdentity(project, archivedPath),
         })
-        if (imported.status !== 'imported' && imported.status !== 'already-imported') return { status: 'unavailable' }
-        const toolScope = imported.manifest.projectId === null ? null : project.root
-        return repo.activatePilot(id, archive, originals, verifyLedgerToolResult(toolScope))
+        if (prepared.status !== 'ready') return { status: 'unavailable' }
+        const toolScope = prepared.manifest.projectId === null ? null : project.root
+        return repo.activatePreparedPilot(prepared, archive, originals, verifyLedgerToolResult(toolScope))
       })
     } catch {
       return { status: 'unavailable' }
