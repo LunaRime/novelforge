@@ -401,7 +401,8 @@ CI 的 Electron binary 默认不下载，所有触达 Electron 的测试须 mock
 
 - [x] Windows 本地。`pnpm run typecheck`、`pnpm run lint`、`pnpm run typecheck:core`、`pnpm run check:boundaries` 和 `pnpm run build:vite` 均退出 0。`pnpm run test --silent=passed-only --maxWorkers=4` 通过 392 个文件、4,198 项测试，跳过 1 项。`pnpm run test:contracts --silent=passed-only` 通过 11 个文件、80 项契约。Vite 输出了配置弃用、CSS 优化和分包体积告警，生产构建仍成功。
 - [x] Electron 随包 Node 的 SQLite。通过 `ELECTRON_RUN_AS_NODE=1` 用 `node_modules/electron/dist/electron.exe` 执行 `node_modules/vitest/vitest.mjs run src/contracts/conversation-pilot.contract.test.ts src/contracts/conversation-ledger-scale.contract.test.ts electron/controllers/fs-conversation-pilot.test.ts --silent=passed-only`，3 个文件、13 项通过。
-- [ ] 远端 CI。本批提交保留在本地分支 `codex/novel-ai-delivery`，暂无本批次的远端 SHA、ref 或触发事件。
+- [x] 2026-11-28 Windows 本地门禁，代码提交 `746314ace1336b4d2ec53011a48e0a74381983e4`。应用与 core 类型检查、Lint、架构边界及 Vite 生产构建均退出 0。全量测试独立以 2 个 worker 运行，392 个文件、4,213 项通过、1 项跳过。与其他门禁并跑时曾遇到文件编辑器集成测试超时。独立契约 11 个文件、82 项通过，Electron 随包 Node 的试点 SQLite 定向验收 3 个文件、16 项通过。Vite 仍报告配置弃用、CSS 优化和分包体积告警。
+- [ ] 远端 CI。本批提交保留在本地分支 `codex/novel-ai-delivery`。2026-11-28 按代码提交 `746314ace1336b4d2ec53011a48e0a74381983e4` 查询，GitHub Actions 没有对应运行记录。
 
 ## 8. 风险与停止条件
 
