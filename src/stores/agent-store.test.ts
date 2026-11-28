@@ -1983,7 +1983,7 @@ describe('压缩保留偏好（§7.1-C2）', () => {
     // P0-1：观测如实分列（实发 < 面板，两者都非零）
     const obs = useAgentStore.getState().sendObservations[conv.id]
     expect(obs).toBeTruthy()
-    expect(obs.panelHistoryTokens).toBeGreaterThan(obs.historySentTokens)
+    expect(obs.panelHistoryTokens).toBeGreaterThan(obs.historySentTokens ?? 0)
     expect(obs.historySentTokens).toBeGreaterThan(0)
   })
 

@@ -1748,7 +1748,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
             const cachedTokens = cached !== undefined && Number.isSafeInteger(cached) && cached > 0 && cached <= promptTokens
               ? cached : undefined
             set(state => ({ sendObservations: { ...state.sendObservations, [convId]: {
-              at: state.sendObservations[convId]?.at ?? Date.now(), ...state.sendObservations[convId],
+              ...state.sendObservations[convId], at: state.sendObservations[convId]?.at ?? Date.now(),
               providerInput: { modelId: mid, promptTokens, cachedTokens },
             } } }))
           }
