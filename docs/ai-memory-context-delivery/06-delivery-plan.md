@@ -156,7 +156,8 @@
 - Windows 本地 384 个测试文件通过，共 4,103 项通过、1 项跳过。独立契约 71 项通过。应用和 core 类型检查、Lint、架构边界检查及 Vite 生产构建通过。
 - 原生工具和附件计量、能力跨重启恢复与远端厂商实际用量仍待验收。CCR 作业的调用额度独立于普通聊天的续行判定。
 - [x] 文本请求用量校准。三个协议的流式与非流式响应把厂商回报的完整输入交给主进程预算服务。仅补足观察到的低估，按协议、端点、模型和凭据隔离，主进程保留最近 30 分钟的低估样本，继续使用保守安全余量。缓存输入仍占上下文。OpenAI 官方端点请求流式用量并读到结束标记或 EOF，兼容端点读取主动返回的用量。Anthropic 合并普通、缓存读写输入，Gemini 记录缓存输入与思考输出。Windows 定向测试 4 个文件、40 项通过，使用合成厂商响应。协议字段见 [OpenAI](https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events)、[Anthropic](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) 和 [Gemini](https://ai.google.dev/api/generate-content)。
-- [x] 目录端点限制接入主进程终检。目录分别解析总窗口、输入和输出，只接收有效的正整数。用户拉取实际端点目录后，当前主进程按协议、地址、凭据和模型复用该快照，和有效配置逐项取较小限制。显式输出不足时拒绝发送，默认输出可以收紧。生成沿用现有网络入口，内置目录保持本地查表。Windows 定向测试 6 个文件、104 项通过，覆盖目录字段、切换凭据、默认收紧及超限不发 HTTP。主进程重启或内存目录缓存淘汰后需重新拉取端点目录。
+- [x] 目录端点限制接入主进程终检。目录分别解析总窗口、输入和输出，只接收有效的正整数。用户拉取实际端点目录后，当前主进程按协议、地址、凭据和模型复用该快照，和有效配置逐项取较小限制。显式输出不足时拒绝发送，默认输出可以收紧。生成沿用现有网络入口，内置目录保持本地查表。Windows 定向测试 6 个文件、104 项通过，覆盖目录字段、切换凭据、默认收紧及超限不发 HTTP。主进程重启后需重新拉取端点目录。
+- [x] 目录刷新保留已知硬限制。拉取其他端点以及同端点返回部分字段时，当前进程继续执行既有输入、输出及窗口约束。三协议回归覆盖连续查询 17 个其他目录、当前目录缺字段与超限拒绝。
 - [x] 当前端点快照接入渲染端预算。模型列表 IPC 回传匹配实际凭据的临时能力，聊天预检、自动压缩和 CCR 摘要规划统一合并能力与配置。设置保存剔除临时快照，主进程发送前仍核对当前端点。Windows 定向测试 7 个文件、133 项通过，覆盖模型设置往返、切换端点、凭据隔离、无快照回退和旧配置读取。
 - [x] 模型列表的凭据解析入口。续跑类型检查发现上一批少传了草稿密钥参数，已统一改用现有的已保存模型解析入口。`pnpm run typecheck` 与模型控制器定向回归已通过。
 - [x] 子 Agent 与写稿工作流文本出站。渲染端按当前模型配置和协议封套预检，预算拒绝通过统一错误码返回。主进程复用同一输出预算，按实际请求体里的文本输入再次校验。`pnpm exec vitest run src/stores/llm-store.temperature.test.ts electron/llm/request-budget.test.ts src/services/workflows/file-import-inference.test.ts src/services/agent/subagent/runner.test.ts src/services/workflows/workflow-utils.test.ts --silent=passed-only` 通过 69 项。

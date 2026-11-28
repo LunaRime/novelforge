@@ -7,9 +7,8 @@ import type { LLMGenerateOptions, LLMUsage, ResolvedModelProfile } from './provi
 const MAX_CALIBRATION_ENDPOINTS = 128
 const CALIBRATION_TTL_MS = 30 * 60 * 1000
 const calibration = new Map<string, { extraTokens: number; expiresAt: number }>()
-const MAX_ENDPOINT_CATALOGS = 16
 type Endpoint = Pick<ResolvedModelProfile, 'protocol' | 'baseUrl' | 'apiKey'>
-const endpointCatalogs = new Map<string, ReadonlyMap<string, VerifiedModelRequestLimits>>()
+const endpointCatalogs = new Map<string, Map<string, VerifiedModelRequestLimits>>()
 
 function endpointKey(endpoint: Endpoint): string {
   return createHash('sha256').update(JSON.stringify([
@@ -20,11 +19,15 @@ function endpointKey(endpoint: Endpoint): string {
 /** 保存现有模型发现入口返回的限制。换地址或凭据时重新匹配，生成路径无需额外探测。 */
 export function rememberModelListing(endpoint: Endpoint, models: LLMModelCandidate[]): LLMModelCandidate[] {
   const key = endpointKey(endpoint)
-  const limits = new Map(models.map(({ id, contextWindow, maxInputTokens, maxTokens }) =>
-    [id, { contextWindow, maxInputTokens, maxOutputTokens: maxTokens }]))
-  endpointCatalogs.delete(key)
-  endpointCatalogs.set(key, limits)
-  if (endpointCatalogs.size > MAX_ENDPOINT_CATALOGS) endpointCatalogs.delete(endpointCatalogs.keys().next().value!)
+  const limits = endpointCatalogs.get(key) ?? new Map<string, VerifiedModelRequestLimits>()
+  // 保留本进程已知硬限制。查询别的目录或新响应省略某个字段时，不能放宽已有预算。
+  for (const { id, contextWindow, maxInputTokens, maxTokens } of models) {
+    if (contextWindow === undefined && maxInputTokens === undefined && maxTokens === undefined) continue
+    const previous = limits.get(id)
+    limits.set(id, { contextWindow: contextWindow ?? previous?.contextWindow,
+      maxInputTokens: maxInputTokens ?? previous?.maxInputTokens, maxOutputTokens: maxTokens ?? previous?.maxOutputTokens })
+  }
+  if (limits.size) endpointCatalogs.set(key, limits)
   return models
 }
 
