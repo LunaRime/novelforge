@@ -12,6 +12,7 @@ import { describe, it, expect, beforeEach, beforeAll, vi } from 'vitest'
 import { createRoot, type Root } from 'react-dom/client'
 import { act } from 'react'
 import AgentConversation from './AgentConversation'
+import CompressedBatchCard from './CompressedBatchCard'
 import WorkflowProgressEntry from './WorkflowProgressEntry'
 import BottomPanel from '../BottomPanel'
 import { useWorkflowStore, type WorkflowRun } from '../../../stores/workflow-store'
@@ -41,6 +42,23 @@ function render(ui: React.ReactElement): { container: HTMLElement; root: Root } 
   act(() => { root.render(ui) })
   return { container, root }
 }
+
+it.each([
+  { originalCount: 4, original: [], expected: t('ccr.compressedNotice').replace('{n}', '4') },
+  { original: [{ id: 'old', role: 'user' as const, content: '旧消息', createdAt: 1 }], expected: t('ccr.compressedNotice').replace('{n}', '1') },
+  { original: [], expected: '已折叠历史' },
+])('按已知消息条数展示折叠历史并兼容旧归档', ({ original, originalCount, expected }) => {
+  const { container, root } = render(<CompressedBatchCard batch={{
+    batch: 1, summary: '测试摘要', original, originalCount, originalTokens: 1064, compressedAt: 1,
+  }} />)
+  try {
+    expect(container.textContent).toContain(expected)
+    expect(container.textContent).not.toContain(t('ccr.compressedNotice').replace('{n}', '1064'))
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+  }
+})
 
 it('restores the recalled conversation draft and reading position only within the same project session', () => {
   useProjectStore.setState({ currentProject: null, projectSession: 10 })

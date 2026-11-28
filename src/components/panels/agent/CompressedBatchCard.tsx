@@ -8,18 +8,10 @@ import { Button } from '../../ui/Button'
 import { SemanticLabel } from '../../ui/SemanticLabel'
 
 /**
- * 回执段的起始标记（B5：回执头插在摘要里，展示时拆出来独立成段）。
- * ⚠️ 必须与写入端同源（都取 `t('ccr.receiptsHeader')`），且匹配要按**全语变体**：
- * 摘要用**写入时** locale 生成，只按当前 locale 匹配会让「压缩后切语言」的回执拆段静默失效
- * （不崩、不报错，回执被当成摘要正文一起渲染）。
- */
-
-/**
  * CCR 压缩事件卡片（B 档第二轮 T7）
  *
- * 三处与本轮之前不同：
  * - **历史占用变化**：使用压缩前后同口径的历史 token 读数。模型实发用量单独记录。
- * - **原文按需读分卷**：原文已移出会话 JSON，展开时才从 `.originals.json` 取
+ * - **原文按需读取**：展开时从会话账本或旧归档分卷读取，早期内联原文可直接展开。
  * - **回执独立成段**：副作用回执与摘要正文分开渲染，便于核对"这批做过什么"
  *
  * P1-3：摘要失效（`batch.invalidated` 或会话级 `summaryStale`——移除某批/rewind 后
@@ -72,6 +64,8 @@ export default function CompressedBatchCard({ batch, summaryStale = false }: {
   // 旧档案（升级前产出）的原文是 inline 数组、且无 recoverable 字段 —— 必须仍可展开（评审 I3）
   const inlineOriginals = batch.original ?? []
   const hasInline = inlineOriginals.length > 0
+  // 旧批次可能没有记录消息条数，只有读到原文时才能补足。
+  const messageCount = batch.originalCount ?? (inlineOriginals.length || originals?.length || undefined)
   const recoverable = batch.recoverable !== false || hasInline
   const checkpointId = batch.manualCheckpoint?.id
 
@@ -120,7 +114,8 @@ export default function CompressedBatchCard({ batch, summaryStale = false }: {
           className="flex-1 min-w-0 text-left cursor-pointer"
           style={{ color: 'var(--color-text-secondary)' }}
         >
-          {t('ccr.compressedNotice').replace('{n}', String(batch.originalTokens))}
+          {messageCount === undefined ? t('ccr.compressedNoticeUnknown')
+            : t('ccr.compressedNotice').replace('{n}', String(messageCount))}
           {savedTokens > 0 && ` · ${t('ccr.savedTokens').replace('{n}', String(savedTokens))}`}
           {hasRecordedDelta && ` (${before} → ${after})`}
           {batch.invalidated && ` · ${t('ccr.batchInvalidated')}`}
