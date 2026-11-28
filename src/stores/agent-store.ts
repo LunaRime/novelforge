@@ -25,7 +25,7 @@ import { estimateTokens, truncateToTokenBudget, initTokenEngine } from '../servi
 import { retrieveContextForQuery, DEFAULT_RAG_CONFIG, getRAGSummary } from '../services/agent/rag-context-provider'
 import { calculateCost } from '../services/llm/prompt-cache'
 import { serializeArchive, parseArchive, selectCompressionBatch, prependCompactionReceipts, computeConversationDependencyHash, captureCompactionSource, legacyCompactionExperience, type CompressedBatch } from '../services/agent/archive-codec'
-import { writeBatchOriginal, readBatchOriginal, deleteBatchOriginal, deleteBatchOriginals, deleteAllOriginals, copyAllOriginals, updateLedgerOriginals } from '../services/agent/compaction-originals'
+import { writeBatchOriginal, readBatchOriginal, readBatchOriginalForSummary, deleteBatchOriginal, deleteBatchOriginals, deleteAllOriginals, copyAllOriginals, updateLedgerOriginals } from '../services/agent/compaction-originals'
 import { computePrefixFingerprint } from '../services/agent/prefix-accounting'
 import {
   resetPrefixBaseline, peekPrefixChange, updatePrefixBaseline, getLastCachedTokens,
@@ -1493,13 +1493,14 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
           if (!isSourceCurrent()) throw new Error('compaction-source-changed')
 
           const checkpoint = usesLedger ? createCompactionAnchor(batch, rest, source.messages.indexOf(batch[0]), true) : undefined
+          const originalData = JSON.stringify(batch)
           const newBatch: CompressedBatch = {
             batch: batchNum,
             original: [],                                   // 不再内联（旧字段保留仅为兼容读取）
             summary: summaryWithReceipts,
             compressedAt: Date.now(),
             originalTokens: batchTokens,
-            originalBytes: new TextEncoder().encode(JSON.stringify(batch)).byteLength,
+            originalBytes: new TextEncoder().encode(originalData).byteLength,
             // 卡片文案说"已折叠 N 条历史"——原文不再内联，故在此记下条数（评审 I8）
             originalCount: batch.length,
             recoverable: true,
@@ -1508,7 +1509,8 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
             changeTokens,
             dependencyHash,
             manualCheckpoint: checkpoint,
-            pendingExperience: usesLedger ? undefined : legacyCompactionExperience(convId, batch, facts),
+            pendingExperience: !usesLedger && facts.length
+              ? legacyCompactionExperience(convId, computePrefixFingerprint(originalData), facts) : undefined,
             // P1-2：保真检查结果（批次卡标注「可能丢细节」+ 自学习信号源）
             fidelity: { extracted: fidelity.extracted, retained: fidelity.retained, ratio: fidelity.ratio },
           }
@@ -2594,8 +2596,9 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
 
     // 分卷缺失 / 标记不可恢复 → 可读错误（不静默）
     const usesLedger = get().ledgerSessions.has(conv.id)
-    const originals = target.recoverable === false ? null
-      : usesLedger && target.original.length ? target.original : await readBatchOriginal(conv.id, batch)
+    const archived = target.recoverable === false || (usesLedger && target.original.length)
+      ? null : await readBatchOriginalForSummary(conv.id, batch)
+    const originals = target.recoverable === false ? null : archived?.messages ?? (usesLedger ? target.original : null)
     if (!isSourceCurrent()) return reportSourceChanged()
     if (!originals || originals.length === 0) {
       renderLog('error', 'Agent', t('ccr.regenerateNoOriginal'))
@@ -2649,7 +2652,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     const saved = await saveLegacyCompactionProjection(conv, {
       compressed: (conv.compressed ?? []).map(item => item.batch === batch
         ? { ...item, summary: summaryWithReceipts, invalidated: false,
-            pendingExperience: legacyCompactionExperience(conv.id, originals, facts) }
+            pendingExperience: archived ? legacyCompactionExperience(conv.id, archived.originalHash, facts) : undefined }
         : item),
       // 重建摘要成为新的 M1，历史未变，沿用已有的发送观测。
       rollingSummary: summaryWithReceipts,

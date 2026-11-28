@@ -88,12 +88,13 @@ describe('会话账本试点', () => {
     const dbDir = join(root, 'ledger')
     const projectPath = join(root, 'project-a')
     mkdirSync(oldDir)
-    const candidate = { conversationId, originalHash: computePrefixFingerprint(JSON.stringify([messages[0]])), facts: ['候选线索', '候选线索'] }
+    const original = { ...messages[1], artifacts: [{ path: '/project/note.md', id: '/project/note.md', type: 'document.changed' }] }
+    const candidate = { conversationId, originalHash: computePrefixFingerprint(JSON.stringify([original])), facts: ['候选线索', '候选线索'] }
     const archive = JSON.stringify({ id: conversationId, title: '旧会话', projectPath, messages: [messages[1]], compressed: [
-      { batch: 1, original: [messages[0]], summary: '有原文', pendingExperience: candidate },
+      { batch: 1, original: [original], summary: '有原文', pendingExperience: candidate },
       { batch: 2, original: [], summary: '缺原文', pendingExperience: candidate },
-      { batch: 3, original: [messages[0]], summary: '来自分叉', pendingExperience: { ...candidate, conversationId: 'other' } },
-      { batch: 4, original: [{ ...messages[0], content: '原文已被改动' }], summary: '过期候选', pendingExperience: candidate },
+      { batch: 3, original: [original], summary: '来自分叉', pendingExperience: { ...candidate, conversationId: 'other' } },
+      { batch: 4, original: [{ ...original, content: '原文已被改动' }], summary: '过期候选', pendingExperience: candidate },
     ] })
     const sourceFile = join(oldDir, `${conversationId}.json`)
     writeFileSync(sourceFile, archive)

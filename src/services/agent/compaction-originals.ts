@@ -12,6 +12,7 @@ import { decodeArchivedMessageEvents } from './archive-events'
  */
 import { ipc } from '../ipc-client'
 import type { AgentMessage } from '../../shared/agent-conversation'
+import { computePrefixFingerprint } from '../../shared/agent-record-fingerprint'
 import { t } from '../../shared/locale'
 
 interface OriginalsFile {
@@ -94,14 +95,32 @@ export async function copyAllOriginals(fromConvId: string, toConvId: string): Pr
   })
 }
 
-/** 读取某批次原文（不存在/为空 → null） */
-export async function readBatchOriginal(convId: string, batch: number): Promise<AgentMessage[] | null> {
+async function readStoredBatch(convId: string, batch: number): Promise<AgentMessage[] | null> {
   const file = await readAll(convId)
   const entry = file?.batches[String(batch)]
-  if (!Array.isArray(entry)) return null
-  const messages = entry.filter(message => !!message && typeof message === 'object' && typeof message.content === 'string')
+  return Array.isArray(entry) ? entry : null
+}
+
+function decodeBatchMessages(entry: AgentMessage[]): AgentMessage[] {
+  return entry.filter(message => !!message && typeof message === 'object' && typeof message.content === 'string')
     .map(decodeArchivedMessageEvents)
+}
+
+/** 读取某批次供展示和重放的消息（不存在或为空时返回 null）。 */
+export async function readBatchOriginal(convId: string, batch: number): Promise<AgentMessage[] | null> {
+  const entry = await readStoredBatch(convId, batch)
+  if (!entry) return null
+  const messages = decodeBatchMessages(entry)
   return messages.length ? messages : null
+}
+
+/** 重生成对原始分卷取指纹，模型输入仍使用兼容解码后的消息。 */
+export async function readBatchOriginalForSummary(convId: string, batch: number) {
+  const entry = await readStoredBatch(convId, batch)
+  if (!entry) return null
+  const originalHash = computePrefixFingerprint(JSON.stringify(entry))
+  const messages = decodeBatchMessages(entry)
+  return messages.length ? { messages, originalHash } : null
 }
 
 /** 批量读取恢复所需的原文，在显示层解码前按存盘的消息内容校验。 */

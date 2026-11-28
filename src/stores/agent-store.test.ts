@@ -13,6 +13,7 @@ import { runAgentLoop, type AgentEngineCallbacks, type ToolCallInfo } from '../s
 import { registerBuiltinTools } from '../services/agent/tools'
 import { skillRegistry } from '../services/agent/skill-registry'
 import { serializeArchive, parseArchive } from '../services/agent/archive-codec'
+import { computePrefixFingerprint } from '../shared/agent-record-fingerprint'
 import {
   getLastPrefixText, updatePrefixBaseline, peekPrefixChange, resetPrefixBaseline,
 } from '../services/agent/prefix-baseline'
@@ -2347,13 +2348,18 @@ describe('P1-3：regenerateBatchSummary', () => {
 
   it('旧会话重生成将事实候选随批次归档，保留项目记忆文件原样', async () => {
     const conv = await seedBatches()
+    const raw = [{ id: 'o1', role: 'assistant' as const, content: '带产物卡的第1批原文', createdAt: 1,
+      artifacts: [{ path: '/project/note.md', id: '/project/note.md', type: 'document.changed' as const }] }]
+    expect(await writeBatchOriginal(conv.id, 1, raw)).toBe(true)
     useLLMStore.setState({ generate: vi.fn(async () => ({
       success: true, content: '重生成摘要\n\n[可复用事实]\n- 作品候选\n- 作品候选',
     })) as never })
     expect(await useAgentStore.getState().regenerateBatchSummary(1)).toBeNull()
     await vi.waitFor(() => {
       const stored = parseArchive(archiveFiles.get(conv.id)!)
-      expect(stored?.compressed?.[0]).toMatchObject({ pendingExperience: { conversationId: conv.id, facts: ['作品候选'] } })
+      expect(stored?.compressed?.[0]).toMatchObject({ pendingExperience: {
+        conversationId: conv.id, originalHash: computePrefixFingerprint(JSON.stringify(raw)), facts: ['作品候选'],
+      } })
     })
     expect(mockInvoke).not.toHaveBeenCalledWith('memory:read', 'shared.md')
     expect(mockInvoke).not.toHaveBeenCalledWith('memory:write', 'shared.md', expect.anything())

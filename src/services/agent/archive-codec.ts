@@ -38,10 +38,10 @@ export interface CompressedBatch {
 }
 
 /** 候选与产生它的会话和原文绑定，分叉复制或原文改动后无法沿用。 */
-export function legacyCompactionExperience(conversationId: string, originals: AgentMessage[], facts: readonly string[]): LegacyCompactionExperience | undefined {
+export function legacyCompactionExperience(conversationId: string, originalHash: string, facts: readonly string[]): LegacyCompactionExperience | undefined {
   if (!facts.length) return undefined
   const normalized = normalizeLegacyCompactionFacts(facts)
-  return normalized.length ? { conversationId, originalHash: computePrefixFingerprint(JSON.stringify(originals)), facts: normalized } : undefined
+  return normalized.length ? { conversationId, originalHash, facts: normalized } : undefined
 }
 
 /**
