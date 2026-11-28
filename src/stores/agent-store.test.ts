@@ -607,6 +607,7 @@ describe('自动压缩的首轮请求预算', () => {
     expect(generate).not.toHaveBeenCalled()
 
     const convId = seed(history, Math.ceil(fullInput / 0.9))
+    generate.mockResolvedValueOnce({ success: true, content: '这轮生成的新压缩摘要\n\n[可复用事实]\n- 兼容归档候选' })
     const afterFirstCompaction = vi.fn()
     vi.mocked(runAgentLoop).mockImplementationOnce(async (...[, , , , , callbacks, , , deps]) => {
       afterFirstCompaction(await deps?.compactHistory?.({
@@ -624,6 +625,10 @@ describe('自动压缩的首轮请求预算', () => {
     expect(actual[0]).toContain('这轮生成的新压缩摘要')
     expect(actual[1].map(message => message.content)).toEqual(history.slice(-4).map(message => message.content))
     expect(actual[2]).toBe(user)
+    expect(await useAgentStore.getState().persistCurrent(convId)).toBe(true)
+    expect(parseArchive(archiveFiles.get(convId)!)?.compressed?.[0].pendingExperience)
+      .toMatchObject({ conversationId: convId, facts: ['兼容归档候选'] })
+    expect(mockInvoke).not.toHaveBeenCalledWith('memory:write', 'shared.md', expect.anything())
   })
 
   it('工具闭合后的预测压力生成归档摘要并返回被替换的发送历史', async () => {
@@ -2315,6 +2320,33 @@ describe('P1-3：regenerateBatchSummary', () => {
     // 断言用错误正文（语言无关）而非按中文标点切前缀
     expect(err).toContain('LLM 挂了')
     expect(renderLogMock).toHaveBeenCalledWith('error', 'Agent', expect.stringContaining('LLM 挂了'))
+  })
+
+  it('旧会话重生成将事实候选随批次归档，保留项目记忆文件原样', async () => {
+    const conv = await seedBatches()
+    useLLMStore.setState({ generate: vi.fn(async () => ({
+      success: true, content: '重生成摘要\n\n[可复用事实]\n- 作品候选\n- 作品候选',
+    })) as never })
+    expect(await useAgentStore.getState().regenerateBatchSummary(1)).toBeNull()
+    await vi.waitFor(() => {
+      const stored = parseArchive(archiveFiles.get(conv.id)!)
+      expect(stored?.compressed?.[0]).toMatchObject({ pendingExperience: { conversationId: conv.id, facts: ['作品候选'] } })
+    })
+    expect(mockInvoke).not.toHaveBeenCalledWith('memory:read', 'shared.md')
+    expect(mockInvoke).not.toHaveBeenCalledWith('memory:write', 'shared.md', expect.anything())
+  })
+
+  it('旧会话归档写入失败时保留原摘要和候选状态', async () => {
+    const conv = await seedBatches()
+    expect(await useAgentStore.getState().persistCurrent(conv.id)).toBe(true)
+    const previous = archiveFiles.get(conv.id)
+    rejectArchiveWrite = snapshot => snapshot.includes('失败候选')
+    useLLMStore.setState({ generate: vi.fn(async () => ({
+      success: true, content: '重生成摘要\n\n[可复用事实]\n- 失败候选',
+    })) as never })
+    expect(await useAgentStore.getState().regenerateBatchSummary(1)).toBe(t('ccr.commandArchiveFailed'))
+    expect(archiveFiles.get(conv.id)).toBe(previous)
+    expect(useAgentStore.getState().getActiveConversation()?.compressed?.[0]).toMatchObject({ summary: '旧摘要1' })
   })
 
   it.each(['删除来源批次', '切换项目会话', '更换默认模型', '修改相同 ID 的正文'] as const)(

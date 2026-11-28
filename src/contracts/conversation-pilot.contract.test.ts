@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { importLegacyArchive } from '../../electron/agent-context/archive-migration'
 import { openConversationRepository } from '../../electron/agent-context/conversation-repository'
 import { AGENT_RESULT_URI_PREFIX } from '../shared/agent-result-reference'
+import { computePrefixFingerprint } from '../shared/agent-record-fingerprint'
 
 const conversationId = 'pilot-chat'
 const messages = [
@@ -80,6 +81,42 @@ describe('会话账本试点', () => {
       expect(second.writePilot({ ...write, operationId: 'edit-2' })).toEqual({ status: 'conflict' })
       expect(repo.readPilot(conversationId)).toMatchObject({ status: 'active', archive: write.archive })
     } finally { second.close(); repo.close() }
+  }))
+
+  it('启用旧档时和账本入口一并接收有原文的事实候选，排除分叉复制和缺失原文', () => withFixture(root => {
+    const oldDir = join(root, 'legacy')
+    const dbDir = join(root, 'ledger')
+    const projectPath = join(root, 'project-a')
+    mkdirSync(oldDir)
+    const candidate = { conversationId, originalHash: computePrefixFingerprint(JSON.stringify([messages[0]])), facts: ['候选线索', '候选线索'] }
+    const archive = JSON.stringify({ id: conversationId, title: '旧会话', projectPath, messages: [messages[1]], compressed: [
+      { batch: 1, original: [messages[0]], summary: '有原文', pendingExperience: candidate },
+      { batch: 2, original: [], summary: '缺原文', pendingExperience: candidate },
+      { batch: 3, original: [messages[0]], summary: '来自分叉', pendingExperience: { ...candidate, conversationId: 'other' } },
+      { batch: 4, original: [{ ...messages[0], content: '原文已被改动' }], summary: '过期候选', pendingExperience: candidate },
+    ] })
+    const sourceFile = join(oldDir, `${conversationId}.json`)
+    writeFileSync(sourceFile, archive)
+    const repo = openConversationRepository(dbDir)
+    const probe = new DatabaseSync(join(dbDir, 'sessions.db'))
+    try {
+      expect(importLegacyArchive(repo, { directory: oldDir, id: conversationId,
+        resolveProject: source => source === projectPath ? 'project-a' : null })).toMatchObject({ status: 'imported' })
+      probe.exec(`CREATE TRIGGER fail_legacy_outbox BEFORE INSERT ON conversation_experience_outbox
+        BEGIN SELECT RAISE(ABORT, '候选提交中断'); END;`)
+      expect(() => repo.activatePilot(conversationId, archive, null)).toThrow('候选提交中断')
+      expect(repo.readPilot(conversationId)).toEqual({ status: 'legacy' })
+      probe.exec('DROP TRIGGER fail_legacy_outbox')
+      const active = repo.activatePilot(conversationId, archive, null)
+      expect(active).toMatchObject({ status: 'active', source: { projectId: 'project-a' } })
+      if (active.status !== 'active') throw new Error('试点未启用')
+      expect(JSON.parse(active.archive).compressed.every((batch: object) => !('pendingExperience' in batch))).toBe(true)
+      expect(repo.activatePilot(conversationId, archive, null).status).toBe('active')
+      expect(probe.prepare('SELECT checkpoint_id, project_id, facts_json FROM conversation_experience_outbox').all()).toEqual([
+        { checkpoint_id: 'legacy:1', project_id: 'project-a', facts_json: '["候选线索"]' },
+      ])
+      expect(readFileSync(sourceFile, 'utf8')).toBe(archive)
+    } finally { probe.close(); repo.close() }
   }))
 
   it('检查点、原文、摘要、统计和经验候选同时提交；失败可重试并支持逐级恢复', () => withFixture(root => {

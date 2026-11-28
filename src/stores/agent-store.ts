@@ -24,7 +24,7 @@ import type { ModelProfile } from '../shared/ipc-channels'
 import { estimateTokens, truncateToTokenBudget, initTokenEngine } from '../services/agent/token-budget'
 import { retrieveContextForQuery, DEFAULT_RAG_CONFIG, getRAGSummary } from '../services/agent/rag-context-provider'
 import { calculateCost } from '../services/llm/prompt-cache'
-import { serializeArchive, parseArchive, selectCompressionBatch, prependCompactionReceipts, computeConversationDependencyHash, captureCompactionSource, type CompressedBatch } from '../services/agent/archive-codec'
+import { serializeArchive, parseArchive, selectCompressionBatch, prependCompactionReceipts, computeConversationDependencyHash, captureCompactionSource, legacyCompactionExperience, type CompressedBatch } from '../services/agent/archive-codec'
 import { writeBatchOriginal, readBatchOriginal, deleteBatchOriginal, deleteBatchOriginals, deleteAllOriginals, copyAllOriginals, updateLedgerOriginals } from '../services/agent/compaction-originals'
 import { computePrefixFingerprint } from '../services/agent/prefix-accounting'
 import {
@@ -668,6 +668,38 @@ function saveLedgerProjection(
   }, () => isCurrent() && matches(find()))
 }
 
+/** 旧档的手动压缩与重生成共用回执。写入成功且来源仍有效后，再更新界面。 */
+function saveLegacyCompactionProjection(
+  source: AgentConversation, patch: Partial<AgentConversation>, isCurrent: () => boolean, clearObservation = false,
+): Promise<boolean> {
+  const { id } = source
+  const matches = captureCompactionSource(source)
+  const find = () => useAgentStore.getState().conversations.find(conversation => conversation.id === id)
+  return mutateArchive(id, async () => {
+    const live = find()
+    if (!live || !isCurrent()) return { success: false }
+    const updatedAt = Date.now()
+    const result = await ipc.invoke('fs:agent-archive-write', id, serializeArchive({ ...live, ...patch, updatedAt }))
+    if (!result?.success) return { success: false }
+    const latest = find()
+    // 回执期间编辑或切换来源时，写回最新会话。删除操作已经在同一队列排队。
+    if (!isCurrent() || !matches(latest)) {
+      if (latest) await ipc.invoke('fs:agent-archive-write', id, serializeArchive(latest))
+      return { success: false }
+    }
+    useAgentStore.setState(state => {
+      const sendObservations = clearObservation ? { ...state.sendObservations } : state.sendObservations
+      if (clearObservation) delete sendObservations[id]
+      return {
+        sendObservations,
+        conversations: state.conversations.map(conversation => conversation.id === id
+          ? { ...conversation, ...patch, updatedAt } : conversation),
+      }
+    })
+    return { success: true }
+  })
+}
+
 // ===== 子 agent 派发（C 档第二轮）=====
 /** 运行中的子 agent（sessionId → controller）：单个取消与父取消传播用 */
 const activeSubAgents = new Map<string, AbortController>()
@@ -727,31 +759,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
           },
         })
       }
-      const matches = captureCompactionSource(source)
-      const find = () => get().conversations.find(conversation => conversation.id === source.id)
-      return mutateArchive(source.id, async () => {
-        const live = find()
-        if (!live || !isCurrent()) return { success: false }
-        const updatedAt = Date.now()
-        const result = await ipc.invoke('fs:agent-archive-write', source.id, serializeArchive({ ...live, ...patch, updatedAt }))
-        if (!result?.success) return { success: false }
-        const latest = find()
-        // 保存回执期间若有编辑，则保留最新会话并重写其快照。删除操作已在同一队列排队。
-        if (!matches(latest)) {
-          if (latest) await ipc.invoke('fs:agent-archive-write', source.id, serializeArchive(latest))
-          return { success: false }
-        }
-        set(state => {
-          const sendObservations = { ...state.sendObservations }
-          delete sendObservations[source.id]
-          return {
-            sendObservations,
-            conversations: state.conversations.map(conversation => conversation.id === source.id
-              ? { ...conversation, ...patch, updatedAt } : conversation),
-          }
-        })
-        return { success: true }
-      })
+      return saveLegacyCompactionProjection(source, patch, isCurrent, true)
     },
   }),
 
@@ -1423,7 +1431,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
             // W1 批 2：生成长度指令与注入上限同源（强档 400 / 弱档 200），避免"死额度"
             maxTokens: contextPolicy.m1BudgetTokens,
             isSourceCurrent,
-            collectFacts: usesLedger ? value => { facts = value } : undefined,
+            collectFacts: value => { facts = value },
           })
           const batchTokens = batch.reduce((sum, m) => sum + messageTokens(m), 0)
 
@@ -1500,6 +1508,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
             changeTokens,
             dependencyHash,
             manualCheckpoint: checkpoint,
+            pendingExperience: usesLedger ? undefined : legacyCompactionExperience(convId, batch, facts),
             // P1-2：保真检查结果（批次卡标注「可能丢细节」+ 自学习信号源）
             fidelity: { extracted: fidelity.extracted, retained: fidelity.retained, ratio: fidelity.ratio },
           }
@@ -2602,7 +2611,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       const regenPolicy = resolveContextPolicyFor(modelId)
       summary = await generateConversationSummary({
         oldSummary: '', batch: originals, modelId, hints, maxTokens: regenPolicy.m1BudgetTokens, isSourceCurrent,
-        collectFacts: usesLedger ? value => { facts = value } : undefined,
+        collectFacts: value => { facts = value },
       })
     } catch (e) {
       if (!isSourceCurrent()) return reportSourceChanged()
@@ -2625,22 +2634,21 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       return saved ? null : isSourceCurrent() ? t('ccr.commandArchiveFailed') : reportSourceChanged()
     }
 
-    set(state => ({
-      conversations: state.conversations.map(c => {
-        if (c.id !== conv.id) return c
-        return {
-          ...c,
-          compressed: (c.compressed ?? []).map(b => (b.batch === batch
-            ? { ...b, summary: summaryWithReceipts, invalidated: false }
-            : b)),
-          // 重建摘要成为新的 M1；失效标记清除 → 恢复注入（历史未变，观测保持有效）
-          rollingSummary: summaryWithReceipts,
-          rollingSummaryInvalidated: false,
-          updatedAt: Date.now(),
-        }
-      }),
-    }))
-    get().persistCurrent(conv.id)
+    const saved = await saveLegacyCompactionProjection(conv, {
+      compressed: (conv.compressed ?? []).map(item => item.batch === batch
+        ? { ...item, summary: summaryWithReceipts, invalidated: false,
+            pendingExperience: legacyCompactionExperience(conv.id, originals, facts) }
+        : item),
+      // 重建摘要成为新的 M1，历史未变，沿用已有的发送观测。
+      rollingSummary: summaryWithReceipts,
+      rollingSummaryInvalidated: false,
+    }, isSourceCurrent)
+    if (!saved) {
+      if (!isSourceCurrent()) return reportSourceChanged()
+      const message = t('ccr.commandArchiveFailed')
+      renderLog('error', 'Save:AgentCompaction', message)
+      return message
+    }
     // 自学习压缩 v1：重生成 = 弱负反馈（v1 只统计）
     void recordLearningFeedback('regeneration')
     return null   // 成功：卡片据此清除内联错误

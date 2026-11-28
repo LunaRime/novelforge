@@ -8,7 +8,7 @@ import { snapshotModelRequestLimits } from '../../shared/llm-request-budget'
 import { providerTextInput } from '../../shared/llm-text-input'
 import { ipc } from '../ipc-client'
 import { calculateCost } from '../llm/prompt-cache'
-import { parseSharedFacts, upsertSharedFacts } from '../memory/shared-memory'
+import { parseSharedFacts } from '../memory/shared-memory'
 
 /** 组装 CCR 摘要 prompt：第 N 次压缩输入 = 旧 rollingSummary + 新压缩批原文（迭代规则见设计 §4.2）
  *  @param maxTokens 摘要**生成长度指令**（W1 批 2：与注入上限同源，由 `context-policy.m1BudgetTokens` 给；
@@ -92,7 +92,7 @@ export async function generateConversationSummary(opts: {
   maxTokens?: number
   /** 项目、会话或摘要路由变化时，停止后续分块和事实交付。 */
   isSourceCurrent?: () => boolean
-  /** 提供时只收集内存候选，账本调用方在检查点事务中决定是否发布。 */
+  /** 返回尚未持久化的事实候选，由调用方随归档或账本检查点提交。 */
   collectFacts?: (facts: readonly string[]) => void
   /** 手动候选记录费用和焦点；是否提取事务候选由 collectFacts 决定。 */
   manual?: { focus?: string; onUsage: (cost: number | null) => void }
@@ -118,7 +118,6 @@ export async function generateConversationSummary(opts: {
   }
   const facts = new Set<string>()
   const manualPrompt = opts.manual && { focus: opts.manual.focus, includeSharedFacts: Boolean(opts.collectFacts) }
-  const extractFacts = !opts.manual || Boolean(opts.collectFacts)
   let offset = 0
   let rolling = opts.oldSummary
   let calls = 0
@@ -138,7 +137,7 @@ export async function generateConversationSummary(opts: {
     rolling = response.content
     opts.manual?.onUsage(response.cost)
     if (!rolling.trim()) throw new Error(t('ccr.emptySummary'))
-    if (extractFacts) {
+    if (opts.collectFacts) {
       for (const fact of parseSharedFacts(rolling)) facts.add(fact)
     }
     offset = end
@@ -147,12 +146,7 @@ export async function generateConversationSummary(opts: {
 
   if (opts.isSourceCurrent?.() === false) throw new RuntimeScopeChanged()
   // 所有分块成功且来源仍有效后才交付，失败或取消时不会留下部分事实。
-  if (opts.collectFacts) {
-    opts.collectFacts([...facts])
-  } else if (!opts.manual) {
-    await upsertSharedFacts([...facts], opts.isSourceCurrent)
-    if (opts.isSourceCurrent?.() === false) throw new RuntimeScopeChanged()
-  }
+  opts.collectFacts?.([...facts])
   return rolling
 }
 

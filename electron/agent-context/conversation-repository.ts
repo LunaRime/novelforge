@@ -15,6 +15,7 @@ import { legacyPilotView, parsePilotArchive, pilotArchiveEvents, pilotForkView, 
 import { collectPilotLegacyToolReferences, collectPilotToolReferences, rewritePilotToolReferences, type PilotLegacyToolResultReference } from './pilot-tool-references'
 import type { ConversationPilotFork, ConversationPilotRead, ConversationPilotWrite, ConversationPilotWriteResult } from '../../src/shared/conversation-pilot'
 import { getAgentResultHash, isAgentResultConversationId, isAgentResultSourceHash, type AgentResultReference } from '../../src/shared/agent-result-reference'
+import { computePrefixFingerprint } from '../../src/shared/agent-record-fingerprint'
 
 type HeadRow = { project_id: string | null; revision: number; event_watermark: number }
 type AppendRow = { request_hash: string; result_revision: number; result_watermark: number }
@@ -260,7 +261,7 @@ export class ConversationRepository implements ConversationCheckpointPort {
         || (originals === null ? manifest.backup.originals !== null : !legacyOriginals?.equals(Buffer.from(originals, 'utf8')))) {
         return { status: 'unavailable' }
       }
-      const normalized = legacyPilotView(view, archive, originals, manifest)
+      const { view: normalized, pendingFacts } = legacyPilotView(view, archive, originals, manifest)
       const tools = this.preparePilotTools(id, [normalized.archive, normalized.originals], verify)
       this.rewritePilotLegacyRefs(normalized, id, tools)
       const archiveRef = this.storeBlob(Buffer.from(normalized.archive, 'utf8'))
@@ -268,8 +269,21 @@ export class ConversationRepository implements ConversationCheckpointPort {
       this.db.prepare('INSERT INTO conversation_pilots VALUES (?, ?, ?, ?, ?, ?, 0)')
         .run(id, source.branchId, JSON.stringify(archiveRef), originalsRef, view.title, view.updatedAt)
       this.savePilotToolRefs(id, tools.refs)
+      for (const candidate of pendingFacts) {
+        const bytes = this.readBlob(candidate.original)
+        // 清单引用校验完整 SHA-256，再与生成候选时记录的旧档指纹对照。
+        if (bytes && computePrefixFingerprint(bytes.toString('utf8')) === candidate.originalHash) {
+          this.enqueueExperience(source, candidate.checkpointId, candidate.facts)
+        }
+      }
       return { status: 'active', source, ...normalized, activated: true }
     })
+  }
+
+  /** 候选和对应的会话版本由同一事务提交，供后续经验处理消费。 */
+  private enqueueExperience(source: ChatBranchSnapshot, checkpointId: string, facts: readonly string[]): void {
+    if (facts.length > 0) this.db.prepare('INSERT INTO conversation_experience_outbox VALUES (?, ?, ?, ?, ?)')
+      .run(source.conversationId, checkpointId, source.projectId, source.revision, JSON.stringify([...new Set(facts)]))
   }
 
   /** 快照、事件、操作回执与可选压缩候选由同一个事务发布。 */
@@ -331,8 +345,7 @@ export class ConversationRepository implements ConversationCheckpointPort {
         this.db.prepare('INSERT INTO conversation_pilot_checkpoints VALUES (?, ?, ?, ?)')
           .run(conversationId, branchId, checkpoint.id, checkpoint.batch)
         this.setActiveCheckpoint(source, checkpoint.id)
-        if (checkpoint.facts.length > 0) this.db.prepare('INSERT INTO conversation_experience_outbox VALUES (?, ?, ?, ?, ?)')
-          .run(conversationId, checkpoint.id, source.projectId, source.revision, JSON.stringify([...new Set(checkpoint.facts)]))
+        this.enqueueExperience(source, checkpoint.id, checkpoint.facts)
       }
       if (!checkpoint && (current.recovered || !after || after.data.rollingSummaryInvalidated
         || before.data.rollingSummary !== after.data.rollingSummary)) {

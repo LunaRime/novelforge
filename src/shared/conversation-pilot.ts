@@ -27,3 +27,20 @@ export interface ConversationPilotFork {
 export type ConversationPilotWriteResult =
   | { status: 'saved'; source: ChatBranchSnapshot }
   | { status: 'conflict' | 'unavailable' | 'invalid' }
+
+/** 旧归档随已提交批次保存的待处理候选，启用账本时按来源会话核验。 */
+export interface LegacyCompactionExperience {
+  conversationId: string
+  /** 与旧归档压缩锚点同口径，记录生成该候选时读取的原文字节。 */
+  originalHash: string
+  facts: readonly string[]
+}
+
+export function normalizeLegacyCompactionFacts(values: readonly unknown[]): string[] {
+  const facts = new Set<string>()
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) facts.add(value.trim())
+  }
+  // 沿用旧共享记忆的条数上限，最早的候选优先让位给后续事实。
+  return [...facts].slice(-50)
+}

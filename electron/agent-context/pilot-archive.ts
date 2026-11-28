@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
-import type { ConversationEventInput } from '../../src/core'
+import type { ConversationBlobRef, ConversationEventInput } from '../../src/core'
 import { computePrefixFingerprint } from '../../src/shared/agent-record-fingerprint'
-import type { ConversationPilotFork } from '../../src/shared/conversation-pilot'
+import { normalizeLegacyCompactionFacts, type ConversationPilotFork } from '../../src/shared/conversation-pilot'
 import type { LegacyArchiveManifest } from './legacy-archive-types'
 
 type ArchiveMessage = Record<string, unknown> & { id: string; role: 'user' | 'assistant' | 'system'; content: string }
@@ -32,14 +32,32 @@ function parseOriginals(raw: string | null): Record<string, unknown> | null {
   } catch { return null }
 }
 
-/** 旧档逐字节备份；仅在运行视图标记失去原文的批次。 */
+/** 旧档逐字节保留，运行投影标记缺失原文，并将归属可确认的候选交给启用事务。 */
 export function legacyPilotView(view: ArchiveView, archive: string, originals: string | null, manifest: LegacyArchiveManifest) {
-  const unavailable = new Set(manifest.batches.filter(batch => !batch.original).map(batch => batch.batch))
-  if (unavailable.size && Array.isArray(view.data.compressed)) {
-    archive = JSON.stringify({ ...view.data, compressed: view.data.compressed.map((batch: unknown) =>
-      record(batch) && typeof batch.batch === 'number' && unavailable.has(batch.batch) ? { ...batch, original: [], recoverable: false } : batch) })
+  const pendingFacts: Array<{ checkpointId: string; original: ConversationBlobRef; originalHash: string; facts: string[] }> = []
+  const sources = new Map(manifest.batches.map(batch => [batch.batch, batch]))
+  let changed = false
+  if (Array.isArray(view.data.compressed)) {
+    const compressed = view.data.compressed.map((batch: unknown) => {
+      if (!record(batch) || typeof batch.batch !== 'number') return batch
+      const source = sources.get(batch.batch)
+      if (!source || (source.original && !('pendingExperience' in batch))) return batch
+      const { pendingExperience, ...projection } = batch
+      changed = true
+      if (!source.original) return { ...projection, original: [], recoverable: false }
+      const knownScope = manifest.projectId !== null || !view.data.projectPath
+      if (knownScope && !batch.invalidated && batch.recoverable !== false && record(pendingExperience)
+          && pendingExperience.conversationId === manifest.conversationId && typeof pendingExperience.originalHash === 'string'
+          && Array.isArray(pendingExperience.facts)) {
+        const facts = normalizeLegacyCompactionFacts(pendingExperience.facts)
+        if (facts.length) pendingFacts.push({ checkpointId: source.checkpointId, original: source.original,
+          originalHash: pendingExperience.originalHash, facts })
+      }
+      return projection
+    })
+    if (changed) archive = JSON.stringify({ ...view.data, compressed })
   }
-  return { archive, originals: manifest.originalsStatus === 'invalid' ? null : originals }
+  return { view: { archive, originals: manifest.originalsStatus === 'invalid' ? null : originals }, pendingFacts }
 }
 
 function originalBatch(view: ArchiveView, originals: Record<string, unknown>, number: number): unknown[] | null {

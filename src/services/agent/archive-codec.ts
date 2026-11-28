@@ -1,5 +1,6 @@
 import { decodeArchivedMessageEvents, decodeArchivedEvents } from './archive-events'
 import type { AgentMessage, AgentConversation, RewoundBranch } from '../../shared/agent-conversation'
+import { normalizeLegacyCompactionFacts, type LegacyCompactionExperience } from '../../shared/conversation-pilot'
 import { toolRegistry } from './tool-registry'
 import { estimateTokens } from './token-budget'
 import { sanitizeMessageList } from './conversation-recovery'
@@ -28,10 +29,19 @@ export interface CompressedBatch {
   /** 生成摘要所用批次的消息指纹。旧归档可能保存压缩后剩余消息的 ID 指纹，仅供诊断。 */
   dependencyHash?: string
   invalidated?: boolean
+  /** 旧会话尚待移交账本的事实候选，随批次和摘要一起落盘。 */
+  pendingExperience?: LegacyCompactionExperience
   /** 显式压缩的稳定标识和原文恢复锚点，不依赖可能复用的旧批号。 */
   manualCheckpoint?: { id: string; nextMessageId: string; nextMessageOccurrence?: number; originalHash: string }
   /** P1-2：保真检查结果（实体保留率；旧档案无此字段） */
   fidelity?: { extracted: number; retained: number; ratio: number }
+}
+
+/** 候选与产生它的会话和原文绑定，分叉复制或原文改动后无法沿用。 */
+export function legacyCompactionExperience(conversationId: string, originals: AgentMessage[], facts: readonly string[]): LegacyCompactionExperience | undefined {
+  if (!facts.length) return undefined
+  const normalized = normalizeLegacyCompactionFacts(facts)
+  return normalized.length ? { conversationId, originalHash: computePrefixFingerprint(JSON.stringify(originals)), facts: normalized } : undefined
 }
 
 /**

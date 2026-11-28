@@ -113,8 +113,9 @@ describe('generateConversationSummary', () => {
     const content = ('边🙂\\"\n\t\u0000尾').repeat(220)
     mockLlmState.generate.mockResolvedValueOnce({ success: true, content: '分块摘要一\n\n[可复用事实]\n- 首块事实' })
       .mockResolvedValue({ success: true, content: '合并摘要\n\n[可复用事实]\n- 尾块事实' })
+    const collectFacts = vi.fn()
     const summary = await generateConversationSummary({
-      oldSummary: '原有摘要', batch: [{ ...batchMsg[0], content }], modelId: 'agent-model', maxTokens: 400,
+      oldSummary: '原有摘要', batch: [{ ...batchMsg[0], content }], modelId: 'agent-model', maxTokens: 400, collectFacts,
     })
     expect(summary).toContain('合并摘要')
     const calls = mockLlmState.generate.mock.calls
@@ -134,10 +135,8 @@ describe('generateConversationSummary', () => {
     expect(calls[0][0][0].content).toContain('原有摘要')
     expect(calls[1][0][0].content).toContain('分块摘要一')
     expect(fragments.join('')).toBe(`${t('ccr.roleUser')}: ${content}`)
-    const writes = mockIpcInvoke.mock.calls.filter(c => c[0] === 'memory:write')
-    expect(writes).toHaveLength(1)
-    expect(writes[0][2]).toContain('- 首块事实')
-    expect(writes[0][2]).toContain('- 尾块事实')
+    expect(collectFacts).toHaveBeenCalledExactlyOnceWith(['首块事实', '尾块事实'])
+    expect(mockIpcInvoke.mock.calls.some(([channel]) => channel === 'memory:read' || channel === 'memory:write')).toBe(false)
   })
 
   it('固定输入放不下时不给模型发请求', async () => {
@@ -206,7 +205,6 @@ describe('SharedContext：压缩摘要附带提取可复用事实（P3）', () =
     vi.clearAllMocks()
     mockLlmState.models.length = 0
     mockLlmState.getModelForPurpose.mockReturnValue(null)
-    // memory:read shared.md 默认不存在（返回 null）
     mockIpcInvoke.mockResolvedValue(null)
   })
 
@@ -217,7 +215,7 @@ describe('SharedContext：压缩摘要附带提取可复用事实（P3）', () =
     expect(p.indexOf('[可复用事实]')).toBeGreaterThan(p.indexOf('新批内容'))
   })
 
-  it('生成成功 → 解析 [可复用事实] → 合并写 shared.md（写失败降级不阻断）', async () => {
+  it('未提供事实候选接收者时，只返回摘要，不改动项目记忆', async () => {
     mockLlmState.generate.mockResolvedValue({
       success: true,
       content: '汇总摘要 v1\n\n[可复用事实]\n- 用户偏好爽文节奏\n- 主角名苏晚晴',
@@ -225,14 +223,7 @@ describe('SharedContext：压缩摘要附带提取可复用事实（P3）', () =
     })
     const summary = await generateConversationSummary({ oldSummary: '', batch: batchMsg, modelId: 'agent-model' })
     expect(summary).toBe('汇总摘要 v1\n\n[可复用事实]\n- 用户偏好爽文节奏\n- 主角名苏晚晴') // 摘要内容不变
-    const read = mockIpcInvoke.mock.calls.find(c => c[0] === 'memory:read')
-    expect(read).toBeDefined()
-    expect(read![1]).toBe('shared.md')
-    const write = mockIpcInvoke.mock.calls.find(c => c[0] === 'memory:write')
-    expect(write).toBeDefined()
-    expect(write![1]).toBe('shared.md')
-    expect(write![2]).toContain('- 用户偏好爽文节奏')
-    expect(write![2]).toContain('- 主角名苏晚晴')
+    expect(mockIpcInvoke.mock.calls.some(([channel]) => channel === 'memory:read' || channel === 'memory:write')).toBe(false)
   })
 
   it('摘要无 [可复用事实] 段 → 不写 shared.md（幂等）', async () => {
@@ -314,18 +305,18 @@ describe('SharedContext：压缩摘要附带提取可复用事实（P3）', () =
     expect(mockIpcInvoke.mock.calls.some(c => c[0] === 'memory:read' || c[0] === 'memory:write')).toBe(false)
   })
 
-  it('读取 shared.md 时来源失效，阻止写回并丢弃摘要结果', async () => {
+  it('模型返回摘要时来源失效，阻止交付迟到的事实候选', async () => {
     let current = true
-    mockLlmState.generate.mockResolvedValue({ success: true, content: '摘要\n\n[可复用事实]\n- 迟到事实' })
-    mockIpcInvoke.mockImplementation(async (channel: string) => {
-      if (channel === 'memory:read') current = false
-      return null
+    const collectFacts = vi.fn()
+    mockLlmState.generate.mockImplementation(async () => {
+      current = false
+      return { success: true, content: '摘要\n\n[可复用事实]\n- 迟到事实' }
     })
     await expect(generateConversationSummary({
-      oldSummary: '', batch: batchMsg, modelId: 'agent-model', isSourceCurrent: () => current,
+      oldSummary: '', batch: batchMsg, modelId: 'agent-model', isSourceCurrent: () => current, collectFacts,
     })).rejects.toThrow()
-    expect(mockIpcInvoke).toHaveBeenCalledWith('memory:read', 'shared.md')
-    expect(mockIpcInvoke.mock.calls.some(c => c[0] === 'memory:write')).toBe(false)
+    expect(collectFacts).not.toHaveBeenCalled()
+    expect(mockIpcInvoke.mock.calls.some(([channel]) => channel === 'memory:read' || channel === 'memory:write')).toBe(false)
   })
 })
 

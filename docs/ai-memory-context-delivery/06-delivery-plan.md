@@ -108,7 +108,7 @@
 - [ ] 完成统一请求预算与能力快照。已覆盖 8K/32K/128K/1M、独立输入和输出上限、未知 tokenizer 回退、CCR 小模型分块、文本发送前校验、目录端点限制和用量回报校准。端点能力的跨重启保留、远端厂商实发用量及非文本计量待验收。
 - [ ] 接入 `/compact` 预览/提交/恢复和自动阈值。手动命令、聊天首轮及工具续行自动阈值已接入旧归档和试点 SQLite。试点空闲时准备本地闭合范围，远端厂商和桌面联合实测待完成。
 - [ ] 将 engine 每个工具循环与工作流模型调用接入发送前最终校验。主聊天、子 Agent 和写稿工作流的文本出站已接入渲染端预检和主进程厂商封套终检，图像与原生工具请求仍待接入。
-- [ ] 关闭旧副作用式 shared.md 写入，先把候选事件交 outbox。试点压缩和重生成已切换，未启用账本的旧会话仍沿用兼容路径。
+- [x] 关闭压缩对 `shared.md` 的直接写入。试点压缩随检查点提交到 outbox，旧会话随已保存的批次登记候选，启用账本时同事务核验与入队。
 - [ ] 覆盖双窗口、取消、项目/模型切换、满盘/锁库/迟到响应，逐项通过后再将 v2 按会话启用。
 
 交付：两种确定性压缩入口与可恢复原文，第三种学习入口暂不晋级策略。验收使用 [02 的矩阵](02-agent-compaction-design.md#11-验收矩阵)。
@@ -137,6 +137,7 @@
 - [x] 主进程入口与冻结备份。安装按会话启用、读写、分叉和兼容导出 IPC，启用后旧入口仅回读账本视图。作品经已打开的 SQLite 核验后登记可随目录移动的身份。同路径重开也拒绝排队的旧请求。`pnpm exec vitest run electron/controllers/fs-conversation-pilot.test.ts electron/controllers/fs-file-project.test.ts src/shared/ipc-channel-parity.test.ts --silent=passed-only` 通过 13 项，覆盖锁库、解锁重试、过期版本、作品移动和单独导出目录。
 - [x] 聊天入口与重试。`/ledger --enable`、`/ledger --retry`、`/ledger --export` 分别启用、重试和导出。消息、编辑、删除、分叉、回退走版本化写入，重复旧消息 ID 按实际位置区分。锁库后普通待写意图可跨主进程重开再对账，过期压缩候选从当前来源重新生成。
 - [x] 压缩事务与 outbox。试点手动、自动和重生成先确认来源及完整分卷，再提交摘要、统计、活动指针和事实候选。试点关闭该链路的 `shared.md` 写入。预览与恢复不会调用写入工具。`pnpm exec vitest run src/stores/agent-store.test.ts src/services/agent/ccr-summary.test.ts src/services/agent/compact-command.test.ts src/services/agent/compaction-originals.test.ts src/components/panels/agent/AgentMessage.test.tsx electron/controllers/fs-conversation-pilot.test.ts src/shared/i18n-key-guard.test.ts --silent=passed-only` 通过 213 项，覆盖重启后的待写重试、原文恢复、预览无落盘、取消后迟到回复和自动压缩。
+- [x] 旧会话事实候选移交。自动压缩和重生成只随归档批次保存事实候选，已有 `shared.md` 仍经记忆读取入口兼容读取。启用账本时，核对来源会话、作品、原文 SHA-256 和候选记录的原文指纹后入队。缺失、已失效、篡改原文或分叉带出的候选保留在冻结备份中。重生成写归档失败时保留此前摘要。Windows 定向测试 6 个文件、185 项通过，含 outbox 注入失败时启用回滚、重试无重复、自动压缩与重生成归档。
 - [x] 工具对账和容量验证。`pnpm exec vitest run src/contracts/conversation-ledger-scale.contract.test.ts src/contracts/conversation-pilot.contract.test.ts electron/agent-context/tool-result-reconciliation.test.ts electron/agent-context/pilot-tool-references.test.ts --silent=passed-only` 通过 18 项。10 万条旧消息经试点导入、压缩、重生成、分叉及重开后按 SHA-256 核对原文和工具结果。另用 200 个会话验证隔离，用真实 SQLite 页数限制和竞争连接复现 `SQLITE_FULL`、`SQLITE_BUSY`。
 - [x] 重启恢复与回执核验。读取活动检查点时复核有序来源事件清单。重放已经提交的旧操作只确认回执，保留已经恢复的较新水位。`pnpm exec vitest run src/contracts/conversation-pilot.contract.test.ts electron/controllers/fs-conversation-pilot.test.ts --silent=passed-only` 通过 8 项，`pnpm exec vitest run src/stores/agent-store.test.ts --silent=passed-only` 通过 130 项。
 - [x] 活动原文分卷故障。新写入的标准分卷保存独立批次引用。合并文件损坏后，重启可从批次重组，并复核完整 SHA-256 与字节数。缺失批次时返回不可用并保留损坏文件。旧格式继续按原始字节读取，既有仅有合并文件的分卷需要完整原件。Windows 定向运行试点、容量和主进程入口契约，3 个文件、14 项通过。
@@ -148,7 +149,7 @@
 
 - `src/core/runtime/request-budget.ts` 分别计算总窗口、独立输入和输出上限。对已核验的硬限制取更小值。缺少窗口时按 8,192 回退；旧配置和新目录的回退值保留显示用途，预算根据来源标记识别。旧配置里已存为明确数值且无来源标记的窗口仍按现有配置处理。
 - CCR 先解析摘要模型，再计入固定指令、旧摘要、学习提示和文本消息封套。按 JSON 的 UTF-8 字节量保守估算，沿 Unicode 边界分块，逐块将上一块结果与下一段原文合并。应用按该模型上限设置请求的实际输出额度。
-- 单次压缩最多提交 32 次摘要请求。原文确定放不下时在首个请求前停止；后续失败、空摘要或来源失效时保留当前历史。所有分块成功后才合并其可复用事实，旧写入在读取后再次检查来源，事务化仍依赖 P1 outbox。
+- 单次压缩最多提交 32 次摘要请求。原文确定放不下时在首个请求前停止；后续失败、空摘要或来源失效时保留当前历史。所有分块成功且来源仍有效后才归并候选，由归档或版本化检查点提交。
 - OpenAI 兼容、Anthropic 和 Gemini 的流式与非流式请求在协议转换后检查完整文本输入。计入合并后的系统提示、消息封套及消息内的文本工具协议。预算和 HTTP 请求共用已序列化的输入，网络重试复用已生成的请求体。隐式输出按剩余窗口收紧，显式预留放不下时返回预算错误。
 - CCR 规划分块时共用厂商文本封套。普通 Agent 工具轮超限时，若还有可移除的历史，使用必需消息重试一次。保留用户原任务及有副作用的工具调用与结果，验证预算重试没有重复执行测试工具。工作流流式请求使用所选路由，预算拒绝后通用重试封装停止重发同一份输入。
 - Windows 本地 384 个测试文件通过，共 4,103 项通过、1 项跳过。独立契约 71 项通过。应用和 core 类型检查、Lint、架构边界检查及 Vite 生产构建通过。
