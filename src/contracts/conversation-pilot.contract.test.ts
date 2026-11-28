@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -147,6 +147,11 @@ describe('会话账本试点', () => {
       expect(repo.writePilot(first)).toEqual(saved)
       expect(probe.prepare('SELECT facts_json FROM conversation_experience_outbox').get()).toMatchObject({ facts_json: '["作品线索"]' })
       expect(repo.readPilot(conversationId)).toMatchObject({ archive: first.archive, originals: first.originals })
+      const independentFirst = JSON.stringify([messages[0]])
+      const firstHash = createHash('sha256').update(independentFirst).digest('hex')
+      const damaged = join(dbDir, 'blobs', `${firstHash}.bin`)
+      writeFileSync(damaged, '损坏的独立批次')
+      expect(repo.readPilot(conversationId)).toMatchObject({ originals: first.originals })
       const next = repo.writePilot({
         source: saved.source, operationId: 'compact-2',
         archive: JSON.stringify({ ...view, messages: [tail], compressed: [firstBatch, secondBatch], rollingSummary: secondBatch.summary }),
@@ -154,6 +159,9 @@ describe('会话账本试点', () => {
         checkpoint: { id: 'second', batch: 2, summary: secondBatch.summary, facts: [] },
       })
       expect(next.status).toBe('saved')
+      expect(readFileSync(damaged, 'utf8')).toBe(independentFirst)
+      const savedDamage = readdirSync(join(dbDir, 'blobs')).find(name => name.startsWith(`.corrupt-${firstHash}-`))
+      expect(savedDamage && readFileSync(join(dbDir, 'blobs', savedDamage), 'utf8')).toBe('损坏的独立批次')
       repo.close()
       const restarted = openConversationRepository(dbDir)
       try {

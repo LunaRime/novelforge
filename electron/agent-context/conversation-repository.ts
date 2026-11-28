@@ -160,7 +160,7 @@ export class ConversationRepository implements ConversationCheckpointPort {
       const entries = Object.entries(batches)
       if (entries.every(([batch, messages]) => /^[1-9]\d*$/.test(batch) && Array.isArray(messages))) {
         ref.batches = Object.fromEntries(entries.map(([batch, messages]) =>
-          [batch, this.storeBlob(Buffer.from(JSON.stringify(messages), 'utf8'))]))
+          [batch, this.blobs.store(Buffer.from(JSON.stringify(messages), 'utf8'), { repairCorruptCopy: true })]))
       }
     }
     return JSON.stringify(ref)
