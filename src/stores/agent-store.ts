@@ -1669,7 +1669,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
         }
       }
 
-      // ===== P0-1：记录本轮实发口径（面板明细「历史：面板 X · 实发 Y」的数据源） =====
+      // 记录裁剪前后的本地历史估算。厂商回报在请求结束后单独记录。
       // 前缀比较在此**只读**——真实更新在 generateFn 首调时（避免未真正发出请求也改写基线）；
       // 无上轮基线（首轮）时不带 prefix，面板不渲染该行。仅内存态，历史变更/切会话时清空。
       set({
@@ -1738,6 +1738,18 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
           // 记录 LLM 调用日志（流式 usage 真实统计 + 缓存命中费用真实化）
           const model = llmStore.models.find(m => m.id === mid)
           const duration = Date.now() - startTime
+          const promptTokens = usage?.promptTokens
+          if (promptTokens !== undefined && Number.isSafeInteger(promptTokens) && promptTokens > 0
+              && mySeq === generationSeq && get().activeConversationId === convId && projectSource.isCurrent()) {
+            // 工具续行可能已清空旧历史估算，此时仍可显示该次请求的完整厂商输入。
+            const cached = usage?.cachedTokens
+            const cachedTokens = cached !== undefined && Number.isSafeInteger(cached) && cached > 0 && cached <= promptTokens
+              ? cached : undefined
+            set(state => ({ sendObservations: { ...state.sendObservations, [convId]: {
+              at: state.sendObservations[convId]?.at ?? Date.now(), ...state.sendObservations[convId],
+              providerInput: { modelId: mid, promptTokens, cachedTokens },
+            } } }))
+          }
 
           // 前缀记账（B 档第二轮 B4）：只对 system 段取指纹 —— 含 history/user 会每轮必变
           const prefixFingerprint = computePrefixFingerprint(systemPrompt)

@@ -34,16 +34,18 @@ export interface RewoundBranch {
 }
 
 /**
- * 本轮**实发口径**观测（P0-1 面板闭环）：预算条明细里「面板 X · 实发 Y」的数据源。
+ * 保存发送前的历史估算和本轮最近一次模型回报，供上下文明细显示。
  * 仅内存态（不随 archive 落盘——体积与恢复语义都不值得），切换会话 / 历史变更时清空。
  */
 export interface SendObservation {
-  /** 实发历史 token（发送前按预算裁剪后的真实值） */
-  historySentTokens: number
-  /** 同一时刻面板口径的历史 token（裁剪前全量；与实发不等时 UI 分列展示） */
-  panelHistoryTokens: number
+  /** 发送前裁剪后的历史 token 估算。 */
+  historySentTokens?: number
+  /** 同一时刻裁剪前全量历史的估算，供比较发送范围。 */
+  panelHistoryTokens?: number
   /** 前缀记账（与上轮比较；无上轮基线时缺省——首轮不渲染该行） */
   prefix?: { changed: boolean; sharedChars: number }
+  /** 厂商回报的整份输入，缓存命中属于输入的一部分。 */
+  providerInput?: { modelId: string; promptTokens: number; cachedTokens?: number }
   at: number
 }
 

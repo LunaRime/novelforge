@@ -1,5 +1,6 @@
 import { estimateTokens } from './token-budget'
-import type { LLMMessage } from './agent-engine' // LLMMessage 定义于 agent-engine.ts:71
+import type { LLMMessage } from './agent-engine'
+import type { SendObservation } from '../../shared/agent-conversation'
 
 export interface ContextUsage {
   base: number
@@ -12,8 +13,9 @@ export interface ContextUsage {
   segments?: ContextSegment[]
   /** 面板展示用的历史估算值（= 当前 messages 全量） */
   historyPanelTokens?: number
-  /** **实发**的历史 token（发送前裁剪后的真实值；与面板值不同时两者都给出） */
+  /** 发送历史的 token 估算，与全量历史使用相同口径。 */
   historySentTokens?: number
+  providerInput?: SendObservation['providerInput']
   /** B 档第二轮 B4：前缀记账（system 段是否变化 + 与上轮的共享字符数） */
   prefix?: { changed: boolean; sharedChars: number }
 }
@@ -43,12 +45,10 @@ export function computeContextUsage(opts: {
   modelMax: number
   /** B6：逐段明细（由 buildAgentSystemSegments 产出） */
   segments?: ContextSegment[]
-  /** B6：实发历史 token（发送前裁剪后的真实值）；不传则面板值与实发值视为一致 */
+  /** 发送前裁剪后的历史 token 估算。 */
   historySentTokens?: number
-  /**
-   * P0-1：面板口径历史 token 的**覆盖值**（最近一次发送时的快照）。
-   * 不传时用当前 messages 全量估算（旧行为）——两者同口径才能让「面板 X · 实发 Y」可比。
-   */
+  providerInput?: SendObservation['providerInput']
+  /** 最近一次发送时的全量历史估算；缺省时估算当前历史。 */
   historyPanelTokens?: number
   /** B4：前缀记账 */
   prefix?: { changed: boolean; sharedChars: number }
@@ -65,10 +65,10 @@ export function computeContextUsage(opts: {
     modelMax: opts.modelMax,
     total: base + memory + history + current,
     segments: opts.segments,
-    // 面板值 = 当前 messages 全量；实发值由调用方在发送处回填；
-    // P0-1：发送后两者同用「发送时刻」快照（opts.historyPanelTokens），对照才有意义
+    // 发送后的历史比较使用同一时点的两份本地估算。
     historyPanelTokens: opts.historyPanelTokens ?? history,
     historySentTokens: opts.historySentTokens,
+    providerInput: opts.providerInput,
     prefix: opts.prefix,
   }
 }

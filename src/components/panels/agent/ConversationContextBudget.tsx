@@ -4,6 +4,7 @@ import { useLLMStore } from '../../../stores/llm-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { useThinkingStore } from '../../../stores/thinking-store'
 import { thinkingLevelSpec } from '../../../shared/thinking-level'
+import { snapshotModelRequestLimits } from '../../../shared/llm-request-budget'
 import { buildAgentSystemSegments, buildAgentSystemSegmentsAsync, type AgentSystemSegmentsAsync } from '../../../services/agent/context-builder'
 import { resolveContextPolicyFor } from '../../../services/agent/context-policy'
 import { computeContextUsage } from '../../../services/agent/context-usage'
@@ -61,10 +62,11 @@ function BudgetBar({ open }: { open: boolean }) {
       : syncSegments?.memory ?? '',
     historyMessages: (conversation?.messages ?? []).filter(m => m.role !== 'system' && !m.error),
     currentContent: draft,
-    modelMax: model.contextWindow,
+    modelMax: snapshotModelRequestLimits(model).contextWindow,
     segments: asyncSegments?.segments ?? syncSegments?.segments,
     historySentTokens: sendObservation?.historySentTokens,
     historyPanelTokens: sendObservation?.panelHistoryTokens,
+    providerInput: sendObservation?.providerInput?.modelId === model.id ? sendObservation.providerInput : undefined,
     prefix: sendObservation?.prefix,
   })
 

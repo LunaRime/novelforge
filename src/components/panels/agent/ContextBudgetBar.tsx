@@ -212,7 +212,7 @@ export default function ContextBudgetBar({ usage, tokenEngineDegraded = false, o
 
           {/* ===== 以下为 NF 保留的口径行（DSH 无对应物）===== */}
 
-          {/* B6 口径诚实：面板值（当前历史全量）与**实发**值（发送前裁剪后）不同时必须分列 */}
+          {/* 全量和裁剪后的历史使用相同本地估算口径。 */}
           {usage.historySentTokens !== undefined
             && usage.historyPanelTokens !== undefined
             && usage.historySentTokens !== usage.historyPanelTokens && (
@@ -220,6 +220,15 @@ export default function ContextBudgetBar({ usage, tokenEngineDegraded = false, o
               {t('ccr.historyPanelVsSent')
                 .replace('{panel}', fmtK(usage.historyPanelTokens))
                 .replace('{sent}', fmtK(usage.historySentTokens))}
+            </div>
+          )}
+
+          {usage.providerInput && (
+            <div className="mt-1 text-micro tabular-nums" style={{ color: 'var(--color-text-secondary)' }}>
+              <div>{t('ccr.providerInput').replace('{tokens}', fmtK(usage.providerInput.promptTokens))}</div>
+              {usage.providerInput.cachedTokens !== undefined && (
+                <div>{t('ccr.providerCachedInput').replace('{tokens}', fmtK(usage.providerInput.cachedTokens))}</div>
+              )}
             </div>
           )}
 

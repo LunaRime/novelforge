@@ -572,6 +572,29 @@ describe('自动压缩的首轮请求预算', () => {
     expect(vi.mocked(runAgentLoop).mock.lastCall?.slice(1, 3)).toEqual([[], user])
   })
 
+  it('上下文明细保留本轮最近一次模型回报的输入，缓存命中包含在输入总数内', async () => {
+    const id = seed([])
+    const stream = vi.spyOn(useLLMStore.getState(), 'generateStream')
+      .mockImplementationOnce(async (_messages, callbacks) => {
+        callbacks.onDone?.('第一段', { promptTokens: 160, completionTokens: 8, totalTokens: 168 })
+        return 'usage-first'
+      }).mockImplementationOnce(async (_messages, callbacks) => {
+        callbacks.onDone?.('第二段', { promptTokens: 200, completionTokens: 10, totalTokens: 210, cachedTokens: 40 })
+        return 'usage-second'
+      })
+    try {
+      vi.mocked(runAgentLoop).mockImplementationOnce(async (system, _history, input, mid, generate, callbacks) => {
+        const request = [{ role: 'system' as const, content: system }, { role: 'user' as const, content: input }]
+        await generate(request, mid)
+        await generate(request, mid)
+        callbacks.onDone('本轮完成', [], [])
+      })
+      await useAgentStore.getState().sendMessage(user)
+      expect(useAgentStore.getState().sendObservations[id]?.providerInput)
+        .toEqual({ modelId: model.id, promptTokens: 200, cachedTokens: 40 })
+    } finally { stream.mockRestore() }
+  })
+
   it('恢复后仅将来源会话的有效结果引用放回模型上下文', async () => {
     const id = seed([])
     const original = useAgentStore.getState().getActiveConversation()!

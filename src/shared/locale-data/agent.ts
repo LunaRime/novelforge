@@ -71,7 +71,9 @@ export const agentTexts = {
   'subagent.confirmDeny': { 'zh-CN': '拒绝', 'en-US': 'Deny', 'ru-RU': 'Отклонить' },
   'subagent.anotherRunning': { 'zh-CN': '已有子 agent 正在执行（同时只跑一个）——等它完成后再派发。', 'en-US': 'A sub-agent is already running (only one at a time) — wait for it to finish, then dispatch again.', 'ru-RU': 'Субагент уже выполняется (только один одновременно) — дождитесь завершения.' },
   'subagent.interrupted': { 'zh-CN': '上次运行被中断（应用退出或崩溃）——可重新派发同一子任务。', 'en-US': 'The previous run was interrupted (app quit or crashed) — you can dispatch the same sub-task again.', 'ru-RU': 'Прошлый запуск прерван (выход или сбой приложения) — можно запустить ту же подзадачу снова.' },
-  'ccr.historyPanelVsSent': { 'zh-CN': '历史：面板 {panel} · 实发 {sent}', 'en-US': 'History: panel {panel} · sent {sent}', 'ru-RU': 'История: панель {panel} · отправлено {sent}' },
+  'ccr.historyPanelVsSent': { 'zh-CN': '历史估算：全部 {panel}，发送 {sent}', 'en-US': 'History estimate: {panel} total, {sent} sent', 'ru-RU': 'Оценка истории: всего {panel}, отправлено {sent}' },
+  'ccr.providerInput': { 'zh-CN': '厂商回报输入 {tokens} token', 'en-US': 'Provider reported {tokens} input tokens', 'ru-RU': 'По данным провайдера: {tokens} входных токенов' },
+  'ccr.providerCachedInput': { 'zh-CN': '其中缓存命中 {tokens} token', 'en-US': '{tokens} of those tokens were cached', 'ru-RU': 'Из них {tokens} токенов из кэша' },
   'ccr.prefixChanged': { 'zh-CN': '前缀：已变化（与上轮共享 {n} 字符）', 'en-US': 'Prefix: changed (shares {n} chars with last turn)', 'ru-RU': 'Префикс: изменён (общих символов: {n})' },
   'ccr.prefixStable': { 'zh-CN': '前缀：稳定', 'en-US': 'Prefix: stable', 'ru-RU': 'Префикс: стабилен' },
   // S1：token 引擎降级徽标（明细弹层；悬停看解释）
