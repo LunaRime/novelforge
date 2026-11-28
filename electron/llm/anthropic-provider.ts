@@ -90,7 +90,12 @@ function prepareAnthropicRequest(
   return { url, headers, ...request }
 }
 
-type AnthropicUsage = { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number }
+type AnthropicUsage = {
+  input_tokens?: number | null
+  output_tokens?: number | null
+  cache_creation_input_tokens?: number | null
+  cache_read_input_tokens?: number | null
+}
 
 export type AnthropicStreamEvent =
   | { type: 'text'; text: string }
@@ -138,10 +143,17 @@ export function createAnthropicStreamParser(emit: (e: AnthropicStreamEvent) => v
           emit({ type: 'text', text: payload.delta.text })
         }
         return
-      case 'message_delta':
-        // 更新帧携带累计值。未返回的字段沿用起始帧，避免把缓存输入计两次。
-        usage = { ...usage, ...payload.usage }
+      case 'message_delta': {
+        // 累计字段为 null 或缺省时沿用前值，显式 0 仍是有效更新。
+        const next = payload.usage
+        if (next) usage = {
+          input_tokens: next.input_tokens ?? usage.input_tokens,
+          output_tokens: next.output_tokens ?? usage.output_tokens,
+          cache_creation_input_tokens: next.cache_creation_input_tokens ?? usage.cache_creation_input_tokens,
+          cache_read_input_tokens: next.cache_read_input_tokens ?? usage.cache_read_input_tokens,
+        }
         return
+      }
       case 'message_stop': {
         const measured = toUsage(usage)
         emit({ type: 'usage', inputTokens: measured.promptTokens, outputTokens: measured.completionTokens,
