@@ -470,6 +470,29 @@ describe('/compact 命令会话', () => {
     expect(originals.has(conv.id)).toBe(false)
   })
 
+  it('等待压缩摘要时更换聊天模型会丢弃旧候选并显示本地化错误', async () => {
+    const { conv } = await seed()
+    const store = useAgentStore.getState()
+    await store.sendMessage('/ledger --enable')
+    const frozen = archiveFiles.get(conv.id)
+    let finish!: (response: { success: boolean; content: string }) => void
+    const generate = vi.fn(() => new Promise<{ success: boolean; content: string }>(resolve => { finish = resolve }))
+    useLLMStore.setState({ generate })
+
+    const preview = store.sendMessage('/compact --preview')
+    await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce())
+    store.setModelId('alternate-model')
+    finish({ success: true, content: shortSummary })
+    await preview
+
+    expect(useAgentStore.getState().manualCompaction).toMatchObject({ stage: 'error', message: t('ccr.regenerateSourceChanged') })
+    expect(store.getActiveConversation()?.compressed ?? []).toEqual([])
+    expect(store.getActiveConversation()?.messages).toEqual(conv.messages)
+    expect(mockInvoke.mock.calls.some(([channel, request]) => channel === 'fs:agent-ledger-write'
+      && Boolean((request as ConversationPilotWrite).checkpoint))).toBe(false)
+    expect(archiveFiles.get(conv.id)).toBe(frozen)
+  })
+
   it('候选缺少必需分节时可以预览，应用保持原历史', async () => {
     const { conv } = await seed()
     const generate = vi.fn(async () => ({ success: true, content: '缺少分节的模型摘要' }))

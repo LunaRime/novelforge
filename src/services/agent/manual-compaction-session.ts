@@ -1,3 +1,4 @@
+import { RuntimeScopeChanged } from '../../core'
 import type { AgentConversation } from '../../shared/agent-conversation'
 import { t } from '../../shared/locale'
 import { captureCompactionSource } from './archive-codec'
@@ -39,7 +40,9 @@ export function createManualCompactionSession({ get, setView, modelFor, characte
 
   function fail(entry: Job, error: unknown) {
     if (!ownsView(entry)) return
-    const message = isActive(entry) && error instanceof Error ? error.message : t('ccr.regenerateSourceChanged')
+    // 模型切换也会抛出来源失效错误，用户看到的是与会话、项目切换一致的提示。
+    const message = isActive(entry) && error instanceof Error && !(error instanceof RuntimeScopeChanged)
+      ? error.message : t('ccr.regenerateSourceChanged')
     setView({ ...entry.key, stage: 'error', message })
     report('error', message)
     job = undefined
