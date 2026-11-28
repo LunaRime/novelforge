@@ -556,7 +556,10 @@ describe('动态预算与恢复阶梯（D7-1）', () => {
     expect(callbacks.onError).toHaveBeenCalledWith(expect.stringContaining('模型容量已变更'))
   })
 
-  it.each([true, false])('预算拒绝后保留写入结果（成功 %s）和后续读取回执，只重试模型', async success => {
+  it.each([
+    { source: '本地预算', success: true }, { source: '本地预算', success: false },
+    { source: '厂商超窗', success: true }, { source: '厂商超窗', success: false },
+  ])('$source 拒绝后保留写入结果（成功 $success）和后续读取回执，只重试模型', async ({ source, success }) => {
     const execute = vi.fn(async () => ({ success, content: '写入回执 receipt-1' }))
     const tool = buildAgentTool({
       name: 'budget_test_write', description: '测试写入回执', source: 'builtin',
@@ -574,12 +577,16 @@ describe('动态预算与恢复阶梯（D7-1）', () => {
       requests.push([...messages])
       if (requests.length === 1) return toolCall
       if (requests.length === 2) return readCall
-      if (requests.length === 3) throw new LLMRequestBudgetError('完整请求超出预算')
+      if (requests.length === 3) {
+        if (source === '厂商超窗') throw new Error('context_length_exceeded')
+        throw new LLMRequestBudgetError('完整请求超出预算')
+      }
       return '写入已确认'
     })
     const callbacks = createCallbacks()
     await runAgentLoop('system', [{ role: 'user', content: '旧问题' }, { role: 'assistant', content: '旧答复' }],
-      '当前写入任务', 'test-model', generate, callbacks, undefined, undefined, {
+      '当前写入任务', 'test-model', generate, callbacks, undefined,
+      source === '厂商超窗' ? { textInputBudget: { protocol: 'openai', limit: 8192 } } : undefined, {
         tools: { get: name => [tool, read].find(tool => tool.name === name), listAll: () => [tool, read] },
       })
     expect(generate).toHaveBeenCalledTimes(4)
@@ -646,6 +653,45 @@ describe('动态预算与恢复阶梯（D7-1）', () => {
     expect(isRecoverableError('Invalid API key provided')).toBe(false)
     expect(isRecoverableError('Connection refused')).toBe(false)
     expect(isRecoverableError('429 Too Many Requests')).toBe(false)
+    expect(isRecoverableError('Error: API 调用失败 (401): context length exceeded')).toBe(false)
+    expect(isRecoverableError('API call failed (429): token limit per minute exceeded')).toBe(false)
+  })
+
+  it('厂商超窗后按上一份实发输入收紧，每次重试都减少封套输入', async () => {
+    const requests: LLMMessage[][] = []
+    const generate = vi.fn(async (messages: LLMMessage[]) => {
+      requests.push([...messages])
+      throw new Error('context_length_exceeded')
+    })
+    const callbacks = createCallbacks()
+    const history = Array.from({ length: 12 }, (_, turn) => [
+      { role: 'user' as const, content: `旧任务 ${turn} ${'任务'.repeat(80)}` },
+      { role: 'assistant' as const, content: `旧答复 ${turn} ${'答复'.repeat(80)}` },
+    ]).flat()
+    await runAgentLoop('系统保留指令', history, '本轮原始任务', 'test-model', generate, callbacks, undefined, {
+      initialRequestBudgeted: true, textInputBudget: { protocol: 'openai', limit: 100_000 }, modelContextWindow: 128_000,
+    })
+
+    expect(generate).toHaveBeenCalledTimes(3)
+    const sizes = requests.map(messages => new TextEncoder().encode(JSON.stringify({ messages })).byteLength)
+    expect(sizes[1]).toBeLessThan(sizes[0])
+    expect(sizes[2]).toBeLessThan(sizes[1])
+    for (const messages of requests) {
+      expect(messages[0]?.content).toBe('系统保留指令')
+      expect(messages.filter(message => message.content === '本轮原始任务')).toHaveLength(1)
+    }
+    expect(callbacks.onError).toHaveBeenCalledOnce()
+  })
+
+  it('厂商已拒绝只含必要内容的请求时停止重试', async () => {
+    const generate = vi.fn(async () => { throw new Error('context_length_exceeded') })
+    const callbacks = createCallbacks()
+    await runAgentLoop('必要系统指令', [], '本轮原始任务', 'test-model', generate, callbacks, undefined, {
+      initialRequestBudgeted: true, textInputBudget: { protocol: 'openai', limit: 100_000 },
+    })
+
+    expect(generate).toHaveBeenCalledOnce()
+    expect(callbacks.onError).toHaveBeenCalledOnce()
   })
 
   it('失败 1 次（上下文错误）→ 降档压缩重试成功，共调用 2 次', async () => {

@@ -261,7 +261,7 @@ export async function runAgentLoop(
   let fullAssistantText = ''
 
   // 恢复阶梯状态（withhold-then-recover，P0-2）：可恢复错误先恢复后放行；
-  // 单次调用生命周期（跨调用持久化 deferred）；重试消耗 steps 计数（最多 3 次恢复，MAX_STEPS=8 仍剩 5 步工具循环）
+  // 连续三次尝试达到熔断上限，初次请求后至多重试两次。重试仍占用步骤额度。
   type RecoveryStage = 'none' | 'compacting' | 'meta-injected'
   let recoveryStage: RecoveryStage = 'none'
   let consecutiveRecoveryFailures = 0
@@ -276,6 +276,7 @@ export async function runAgentLoop(
     options?.modelContextWindow, options?.budgetPercent, options?.maxMessageBudgetTokens,
   )
   let currentBudget = initialBudget
+  let wireRecovery: { rejectedInput: number; limit: number; errorText: string } | undefined
   let retryWithRequiredOnly = false
 
   while (steps < MAX_STEPS) {
@@ -288,7 +289,7 @@ export async function runAgentLoop(
     // 发送前按当前预算压缩消息副本（完整 messages 仍保留给后处理使用）
     const required = requiredRequestMessages(messages, protectedIndices)
     const initialRequestBudgeted = steps === 1 && options?.initialRequestBudgeted
-    const wireLimit = textBudget ? Math.min(textBudget.limit, Math.floor(textBudget.limit * currentBudget / initialBudget)) : undefined
+    const wireLimit = wireRecovery?.limit ?? textBudget?.limit
     const selectBudgetedMessages = () => retryWithRequiredOnly
       ? messages.filter((_, index) => required.has(index))
       : initialRequestBudgeted ? messages
@@ -315,6 +316,13 @@ export async function runAgentLoop(
         budgetedMessages = selectBudgetedMessages()
       }
     }
+    const measuredInput = wireCost && budgetedMessages.reduce((size, message) => size + wireCost(message), 0)
+    // 回执与当前工具结果可能使必要输入仍然过大，不能向厂商重发等量或更多内容。
+    if (wireRecovery && measuredInput !== undefined && measuredInput >= wireRecovery.rejectedInput) {
+      const { errorText } = wireRecovery
+      callbacks.onError(t('agent.llmCallFailed').replace('{error}', () => errorText))
+      return
+    }
     let llmResponse: string
     let streamed = false
     // DSML 流式守卫（2026-10-17）：DeepSeek V4.1 会把原生工具调用标记（<｜｜DSML｜｜ ...>）
@@ -337,9 +345,8 @@ export async function runAgentLoop(
       consecutiveRecoveryFailures = 0
       recoveryStage = 'none'
       retryWithRequiredOnly = false
-      currentBudget = computeMessageBudget(
-        options?.modelContextWindow, options?.budgetPercent, options?.maxMessageBudgetTokens,
-      )
+      wireRecovery = undefined
+      currentBudget = initialBudget
     } catch (error) {
       // 取消导致的生成中断走"已停止"而不是错误提示
       if (stopped()) return finishStopped()
@@ -365,6 +372,17 @@ export async function runAgentLoop(
       // compacting / meta-injected，第 3 次失败 = 熔断，不再发起调用——与测试契约一致）
       consecutiveRecoveryFailures++
       if (isRecoverableError(errText) && consecutiveRecoveryFailures < MAX_CONSECUTIVE_RECOVERY_FAILURES) {
+        if (wireCost && measuredInput !== undefined) {
+          const requiredInput = [...required].reduce((size, index) => size + wireCost(messages[index]), 0)
+          if (measuredInput <= requiredInput) {
+            callbacks.onError(t('agent.llmCallFailed').replace('{error}', () => errText))
+            return
+          }
+          // 实际请求可能远小于配置窗口。只折半仍可裁剪的部分，保护任务原文和已执行回执。
+          wireRecovery = { rejectedInput: measuredInput, limit: requiredInput + Math.floor((measuredInput - requiredInput) / 2), errorText: errText }
+        } else {
+          currentBudget = Math.max(MIN_RECOVERY_BUDGET_TOKENS, Math.floor(currentBudget / 2))
+        }
         if (recoveryStage === 'none') {
           recoveryStage = 'compacting'
           console.warn(`[AgentEngine] 恢复重试 compacting（失败 ${consecutiveRecoveryFailures}/${MAX_CONSECUTIVE_RECOVERY_FAILURES}）：${errText}`)
@@ -373,8 +391,6 @@ export async function runAgentLoop(
           messages.push({ role: 'user', content: t('engine.resumeDirectly') })
           console.warn(`[AgentEngine] 恢复重试 meta-injected（失败 ${consecutiveRecoveryFailures}/${MAX_CONSECUTIVE_RECOVERY_FAILURES}）：${errText}`)
         }
-        // 降档压缩重试（决策冻结：压缩只从尾部加深截断，前缀稳定）
-        currentBudget = Math.max(MIN_RECOVERY_BUDGET_TOKENS, Math.floor(currentBudget / 2))
         continue
       }
       callbacks.onError(t('agent.llmCallFailed').replace('{error}', errText))
@@ -1069,6 +1085,10 @@ const RECOVERABLE_ERROR_PATTERNS: RegExp[] = [
 ]
 
 export function isRecoverableError(message: string): boolean {
+  // HTTP 鉴权、限流或服务故障可能在错误正文里提到 token 限制，仍由各自的网络重试策略处理。
+  const status = /^(?:Error:\s*)?(?:(?:HTTP(?: status)?\s+)?([45]\d{2})\b|[^:\r\n]*\(([45]\d{2})\):)/i.exec(message)
+  const code = Number(status?.[1] ?? status?.[2])
+  if (code === 401 || code === 403 || code === 429 || code >= 500) return false
   return RECOVERABLE_ERROR_PATTERNS.some(p => p.test(message))
 }
 
