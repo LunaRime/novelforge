@@ -8,7 +8,7 @@ import { syncAccountModels, isModelOfAccount, type ModelOverrides } from '../../
 import { apiKeyFailure, deriveCredentialRef } from '../../src/shared/credential-rules'
 import { readCredentialFile, setStoredValue } from '../credentials/store'
 import { gcOrphanRefs } from '../credentials/gc'
-import { resolveRequestKey, stripApiKey } from '../credentials/resolve'
+import { resolveModelKey, resolveRequestKey, stripApiKey } from '../credentials/resolve'
 import { hasLegacyKey, legacyKeyOf, runCredentialMigration } from '../credentials/migrate'
 import type { LegacyAccount, LegacyModel } from '../credentials/migrate'
 import type { ResolvedModelProfile } from '../llm/provider.interface'
@@ -373,7 +373,7 @@ export function registerLLMController() {
       const visible = stripApiKey({ ...model })
       delete visible.verifiedRequestLimits
       // 能力只在当前端点与实际凭据匹配时附加，凭据本身留在主进程。
-      const limits = modelListingLimits(model, () => resolveRequestKey(model.apiKeyRef))
+      const limits = modelListingLimits(model, () => resolveModelKey(model))
       if (limits) visible.verifiedRequestLimits = limits
       return visible
     })
