@@ -92,7 +92,11 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
         this.chapterInfo.chapterNumber,
         { title: this.chapterInfo.title, keyEvents: this.chapterInfo.keyEvents, characters: this.chapterInfo.characters },
       )
-      const chapterTimeline = pruned.text
+      assertProject()
+      const evidence = await ipc.invoke('memory-v2:context', this.chapterInfo.chapterNumber - 1).catch(() => null)
+      assertProject()
+      // 正式记忆只读取前序章节中仍能复验原文的证据，旧工程继续使用蓝图剪枝。
+      const chapterTimeline = [pruned.text, evidence].filter(Boolean).join('\n\n')
       callbacks.log(t('log.generateDraft.pruned')
         .replace('{tokens}', String(pruned.tokensUsed))
         .replace('{saved}', String(pruned.tokensSaved)))

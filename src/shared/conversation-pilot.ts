@@ -3,7 +3,18 @@ import type { ChatBranchSnapshot } from '../core'
 export type ConversationPilotRead =
   | { status: 'legacy' | 'unavailable' | 'deleted' }
   | { status: 'active'; source: ChatBranchSnapshot; archive: string; originals: string | null; recovered?: true;
-      activated?: true; pendingWrite?: ConversationPilotWrite }
+      activated?: true; pendingWrite?: ConversationPilotWrite; workset?: ConversationWorksetView }
+
+/** 已核验的临时工作集投影，回执内容仍经会话授权通道单独读取。 */
+export interface ConversationWorksetView {
+  taskId: string
+  status: 'active' | 'archived'
+  revision: number
+  goal: string
+  toolReceiptCount: number
+  nextSteps: string[]
+  unresolved: string[]
+}
 
 export interface ConversationPilotWrite {
   source: ChatBranchSnapshot

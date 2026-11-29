@@ -8,6 +8,7 @@ import { getCurrentProjectPath, getProjectDb } from '../database'
 import { t } from '../../src/shared/locale'
 import { ContentRepository } from './content-repository'
 import { createHash } from 'node:crypto'
+import { mirrorCurrentSqliteMemoryChapter } from '../services/memory-source-sqlite'
 
 /** 草稿元数据（不含正文，适合列表查询） */
 export interface DraftMeta {
@@ -267,17 +268,20 @@ export class DraftRepository {
         const db = getProjectDb()
         if (!db) return
 
-        if (wordCount !== undefined) {
-            db.prepare(`
+        db.transaction(() => {
+            const before = DraftRepository.getMeta(id)
+            if (wordCount !== undefined) db.prepare(`
         UPDATE drafts SET status = ?, word_count = ?, updated_at = unixepoch() * 1000
         WHERE id = ?
       `).run(status, wordCount, id)
-        } else {
-            db.prepare(`
+            else db.prepare(`
         UPDATE drafts SET status = ?, updated_at = unixepoch() * 1000
         WHERE id = ?
       `).run(status, id)
-        }
+            if (before?.branchId === null && (before.status === 'finalized' || status === 'finalized')) {
+                mirrorCurrentSqliteMemoryChapter(before.chapterNumber)
+            }
+        })()
     }
 
     /** Adapter primitive: application writes must go through commitDatabaseDraft. */
@@ -333,6 +337,7 @@ export class DraftRepository {
 
             // 清理孤立的 content 记录
             if (meta) {
+                if (meta.branchId === null && meta.status === 'finalized') mirrorCurrentSqliteMemoryChapter(meta.chapterNumber)
                 // 【DB 迁移备注】：如果 contents.id 仍被 revision 或 review 引用，
                 // SQLite外键约束会阻止删除（抛出异常）。捕获并吞掉异常是预期的，
                 // 这会导致少量不再被草稿引用的内容记录残留，但长期风险极低。

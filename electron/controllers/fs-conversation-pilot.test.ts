@@ -6,6 +6,7 @@ import { afterAll, describe, expect, test, vi } from 'vitest'
 import type { ConversationPilotRead } from '../../src/shared/conversation-pilot'
 import type { AgentResultWriteReceipt } from '../../src/shared/agent-result-reference'
 import { computePrefixFingerprint } from '../../src/shared/agent-record-fingerprint'
+import { openProjectStoryMemory } from '../story-memory/project'
 import { grantDirectory, registerFSController, revokeGrantedPath } from './fs-controller'
 
 const { handlers, project, temp, connections } = await vi.hoisted(async () => {
@@ -116,6 +117,52 @@ describe('会话账本主进程入口', () => {
     expect(await call('fs:agent-archive-list')).toEqual([])
     expect(await call('fs:agent-archive-read', id)).toBeNull()
     expect(await readFile(archivePath(id), 'utf8')).toBe(original)
+  })
+
+  test('只为启用记忆的绑定作品恢复已提交的工作集，记忆故障不丢失聊天回执', async () => {
+    const first = createProject()
+    const second = createProject()
+    openProject(first)
+    const id = 'project-workset'
+    const original = archive(id, { projectPath: first })
+    expect(await call('fs:agent-archive-write', id, original)).toEqual({ success: true })
+    const activated = await activate(id)
+    const projectId = activated.source.projectId!
+    expect(projectId).toBeTruthy()
+    expect(await call('fs:agent-ledger-read', id)).not.toHaveProperty('workset')
+    expect(existsSync(join(dataDir(first), 'memory-v2'))).toBe(false)
+    const memory = openProjectStoryMemory(first, projectId, true)!
+    memory.enable()
+    memory.close()
+    const active = await call('fs:agent-ledger-read', id) as ConversationPilotRead
+    expect(active).toMatchObject({ workset: { goal: '中文原文', status: 'active' } })
+    openProject(second)
+    expect(await call('fs:agent-ledger-read', id)).not.toHaveProperty('workset')
+    openProject(first)
+
+    const memoryDb = new DatabaseSync(join(dataDir(first), 'memory-v2', 'memory.db'))
+    try {
+      memoryDb.exec(`CREATE TRIGGER block_workset BEFORE UPDATE ON memory_worksets
+        BEGIN SELECT RAISE(ABORT, 'test workset unavailable'); END`)
+      const current = archive(id, { projectPath: first, messages: [{ id: 'm', role: 'user', content: '完成的任务' },
+        { id: 'reply', role: 'assistant', content: '完成' }] })
+      const saved = await call('fs:agent-ledger-write', { source: activated.source, operationId: 'finish-workset', archive: current })
+      expect(saved).toMatchObject({ status: 'saved' })
+      expect(await call('fs:agent-ledger-read', id)).toMatchObject({ status: 'active', archive: current })
+      memoryDb.exec('DROP TRIGGER block_workset')
+      expect(await call('fs:agent-ledger-read', id)).toMatchObject({ workset: { goal: '完成的任务', status: 'archived' } })
+    } finally {
+      memoryDb.close()
+      project.path = null
+      project.db = null
+      const head = await call('fs:agent-ledger-read', id) as ConversationPilotRead
+      if (head.status === 'active') {
+        openProject(first)
+        await call('fs:agent-ledger-write', { source: head.source, operationId: 'delete-workset', archive: null })
+        project.path = null
+        project.db = null
+      }
+    }
   })
 
   test('启用中的候选入队失败后，旧档可编辑并以新版本重新启用', async () => {

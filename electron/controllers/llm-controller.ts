@@ -192,6 +192,20 @@ function getModelConfig(modelId: string): ResolvedModelProfile | null {
   return model ? withResolvedKey(model) : null
 }
 
+/** 小说记忆任务沿用已保存模型、代理和并发控制，密钥留在服务商适配器边界内。 */
+export async function generateStoryMemoryText(modelId: string, messages: LLMRequest['messages']): Promise<string | null> {
+  return llmConcurrencyController.execute(async () => {
+    applyProxyConfig()
+    const model = getModelConfig(modelId)
+    if (!model || model.purposes.every(purpose => purpose === 'embedding')) return null
+    const result = await LLMFactory.getProvider(model).generate(model, messages, {
+      temperature: 0.2, maxTokens: Math.min(2048, resolveMaxTokens(undefined, model)),
+      allowOutputReduction: true, responseFormat: { type: 'json_object' },
+    })
+    return result.success ? result.content : null
+  }, { priority: 8, timeoutMs: 0 })
+}
+
 /**
  * 对普通生成 IPC 应用全局输出参数范围，请求没提供有效值时回退模型配置。
  * 摘要预算在构造请求时再结合实际模型的独立输出上限收紧额度。

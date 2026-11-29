@@ -5,10 +5,15 @@ import { freezeLegacyFileDrafts } from './freeze-legacy-file-drafts'
 import { fileImportEntries } from './file-import-source'
 import { readFileContinuationContext } from './file-continuation-context'
 import { openFileDraftRevisions } from './file-draft-revisions'
+import { recordFileMemoryChapter } from './memory-source-file'
+import { withMemorySourceOutbox } from './memory-source-journal'
+import { projectEditorDraftWorkset } from '../story-memory/draft-worksets'
+import { storyMemoryExists } from '../story-memory/project'
+import { logger } from '../utils/logger'
 
 /** The retained database owns revision associations and receipts. Its legacy chapter rows are frozen. */
 export function createFileDraftLifecycle(db: ChapterIndexDatabase, repo: FileChapterStore,
-  projectId: string, identities: MigratedDraftIdentityMap['entries'], assertCurrent?: () => void) {
+  projectId: string, identities: MigratedDraftIdentityMap['entries'], assertCurrent?: () => void, enabledProjectPath?: string) {
   freezeLegacyFileDrafts(db)
   const journal = new SQLiteFileCommitJournal(db, projectId)
   db.exec(`CREATE TABLE IF NOT EXISTS file_draft_states (
@@ -43,11 +48,25 @@ export function createFileDraftLifecycle(db: ChapterIndexDatabase, repo: FileCha
     db.prepare(`INSERT INTO file_draft_states (project_id, chapter_id, status, revision) VALUES (?, ?, ?, ?)
       ON CONFLICT(project_id, chapter_id) DO UPDATE SET status = excluded.status, revision = excluded.revision`)
       .run(projectId, intent.chapter.id, intent.chapter.status, receipt.revision)
+    if ((intent.kind === 'finalize' || intent.kind === 'archive') && enabledProjectPath && storyMemoryExists(enabledProjectPath)) {
+      withMemorySourceOutbox(db, () => recordFileMemoryChapter(db, intent.chapter, receipt.revision))
+    }
   }
 
-  const run = (intent: FileChapterCommit, beforePrepare?: Parameters<typeof commitFileChapter>[5],
-    commitJournal: Parameters<typeof commitFileChapter>[2] = journal) =>
-    commitFileChapter(intent, repo, commitJournal, receipt => apply(intent, receipt), assertCurrent, beforePrepare)
+  function run(intent: FileChapterCommit, beforePrepare?: Parameters<typeof commitFileChapter>[5],
+    commitJournal: Parameters<typeof commitFileChapter>[2] = journal) {
+    return commitFileChapter(intent, repo, {
+      prepare: (entry, allowNew) => commitJournal.prepare(entry, allowNew),
+      finish(entry, receipt, applyMetadata) {
+        const saved = commitJournal.finish(entry, receipt, applyMetadata)
+        // 仅在文件与保留库的正式回执都已提交后更新派生工作集，仍持有文件提交锁。
+        if (enabledProjectPath) projectEditorDraftWorkset(enabledProjectPath, projectId, { kind: 'file', id: entry.chapter.id,
+          branch: 'main', revision: saved.revision, content: entry.chapter.content, title: entry.chapter.title, receiptId: entry.operationId,
+          closed: entry.kind === 'finalize' || entry.kind === 'archive' })
+        return saved
+      },
+    }, receipt => apply(intent, receipt), assertCurrent, beforePrepare)
+  }
 
   function guardedJournal(check: () => void): Parameters<typeof commitFileChapter>[2] {
     return {
@@ -126,7 +145,19 @@ export function createFileDraftLifecycle(db: ChapterIndexDatabase, repo: FileCha
             current.revision !== revision || current.chapter.metadata?.legacyDraftId !== undefined ||
             ['finalized', 'archived'].includes(current.chapter.status)) throw new ChapterError('conflict', 'File draft is unavailable for staging')
         assertOfferCurrent()
-        return fileRevisions.stage(chapterId, revision, offerId, edit(current.chapter.content))
+        const id = fileRevisions.stage(chapterId, revision, offerId, edit(current.chapter.content))
+        if (enabledProjectPath) {
+          // 已登记提案仅进入自己的工作集。基础稿更新时由同一来源身份使其失效。
+          try {
+            const content = fileRevisions.body(chapterId, revision, id)
+            projectEditorDraftWorkset(enabledProjectPath, projectId, { kind: 'file', id: `${chapterId}:staged:${id}`, branch: 'main',
+              revision: fileRevision(content), title: current.chapter.title, content, receiptId: `file-stage:${id}`,
+              base: { id: chapterId, revision, content: current.chapter.content } })
+          } catch {
+            logger.warn('StoryMemory', '修稿提案临时工作集暂未更新')
+          }
+        }
+        return id
       })
 
     },
@@ -155,6 +186,24 @@ export function createFileDraftLifecycle(db: ChapterIndexDatabase, repo: FileCha
     async actions(chapterId: string, expectedRevision: string) {
       const chapter = await repo.byId(chapterId)
       const draftId = currentDrafts.get(chapterId)
+      if (enabledProjectPath && chapter?.revision === expectedRevision && chapter.chapter.metadata?.legacyDraftId === draftId
+        && (draftId !== undefined || hasPublishedFileDraft(chapterId))) {
+        try {
+          await repo.withCommitLock(async locked => {
+            const saved = await locked.byId(chapterId)
+            assertCurrent?.()
+            if (saved?.revision !== expectedRevision || journal.pending()?.chapter.id === chapterId) return
+            // 将重开时校验过的正文版本与原提交回执配对，修复前一次派生写入失败。
+            const [receipt] = db.prepare('SELECT operation_id FROM file_chapter_commits WHERE project_id=? AND revision=? LIMIT 1')
+              .all(projectId, expectedRevision) as Array<{ operation_id: string }>
+            projectEditorDraftWorkset(enabledProjectPath, projectId, { kind: 'file', id: chapterId, branch: 'main', revision: expectedRevision,
+              content: saved.chapter.content, title: saved.chapter.title, receiptId: receipt?.operation_id ?? `file-save:${expectedRevision}`,
+              closed: ['finalized', 'archived'].includes(saved.chapter.status) })
+          })
+        } catch {
+          logger.warn('StoryMemory', '重开文件稿时临时工作集暂未恢复')
+        }
+      }
       if (!chapter || chapter.revision !== expectedRevision ||
           chapter.chapter.metadata?.legacyDraftId !== draftId || chapter.chapter.status === 'archived') return
       if (draftId === undefined && !hasPublishedFileDraft(chapterId)) return

@@ -9,6 +9,7 @@ import { CharacterRepository, CharacterData, CharacterStateData } from '../repos
 import { DraftRepository } from '../repositories/draft-repository'
 import { DraftSnapshotRepository } from '../repositories/draft-snapshot-repository'
 import { commitDatabaseDraft, commitDatabaseDraftFinalization, commitDatabaseFinalizedUnderline } from '../services/draft-write-service'
+import { updateSqliteDraftWorkset } from '../services/sqlite-draft-worksets'
 import { mergeDatabaseRevision } from '../services/revision-merge-service'
 import { captureBlueprintWriteScope, insertDatabaseMissingBlueprints } from '../services/blueprint-gap-service'
 import { commitDirectoryBlueprints, readDirectoryBlueprintSnapshot } from '../services/directory-blueprint-write-service'
@@ -233,6 +234,7 @@ export function registerDatabaseController() {
   }) => {
     try {
       const id = DraftRepository.create(params)
+      updateSqliteDraftWorkset(id)
       return { success: true, id }
     } catch (err) {
       return { success: false, error: String(err) }
@@ -287,7 +289,9 @@ export function registerDatabaseController() {
   })
 
   guardedHandle('db:draft-get-full', async (_event, id: number) => {
-    return DraftRepository.getFull(id)
+    const draft = DraftRepository.getFull(id)
+    if (draft) updateSqliteDraftWorkset(draft.id)
+    return draft
   })
 
   guardedHandle('db:draft-get-latest', async (_event, chapterNumber: number) => {
@@ -313,6 +317,7 @@ export function registerDatabaseController() {
   guardedHandle('db:draft-update-status', async (_event, id: number, status: string, wordCount?: number) => {
     try {
       DraftRepository.updateStatus(id, status, wordCount)
+      updateSqliteDraftWorkset(id)
       return { success: true }
     } catch (err) {
       return { success: false, error: String(err) }
@@ -322,6 +327,7 @@ export function registerDatabaseController() {
   guardedHandle('db:draft-archive', async (_event, input: { projectPath: string; draftId: number; chapterNumber: number }) => {
     try {
       const archived = DraftRepository.archive(input.projectPath, input.draftId, input.chapterNumber)
+      if (archived) updateSqliteDraftWorkset(input.draftId)
       return archived ? { success: true, ...archived } : { success: false, error: t('draftbox.archiveRejected') }
     } catch (err) {
       return { success: false, error: String(err) }
@@ -398,7 +404,9 @@ export function registerDatabaseController() {
 
   guardedHandle('db:draft-branch-create', async (_event, chapterNumber: number, name: string, baseDraftId?: number) => {
     try {
-      return { success: true, ...createDraftBranch(chapterNumber, name, baseDraftId) }
+      const created = createDraftBranch(chapterNumber, name, baseDraftId)
+      updateSqliteDraftWorkset(created.draftId)
+      return { success: true, ...created }
     } catch (err) {
       return { success: false, error: String(err) }
     }
@@ -406,7 +414,10 @@ export function registerDatabaseController() {
 
   guardedHandle('db:draft-branch-merge', async (_event, branchId: number) => {
     try {
-      return { success: true, ...mergeDraftBranch(branchId) }
+      const merged = mergeDraftBranch(branchId)
+      if (merged.branch.headDraftId) updateSqliteDraftWorkset(merged.branch.headDraftId)
+      updateSqliteDraftWorkset(merged.draftId)
+      return { success: true, ...merged }
     } catch (err) {
       return { success: false, error: String(err) }
     }
@@ -415,6 +426,8 @@ export function registerDatabaseController() {
   guardedHandle('db:draft-branch-archive', async (_event, branchId: number) => {
     try {
       DraftBranchRepository.archive(branchId)
+      const branch = DraftBranchRepository.get(branchId)
+      if (branch?.status === 'archived' && branch.headDraftId) updateSqliteDraftWorkset(branch.headDraftId)
       return { success: true }
     } catch (err) {
       return { success: false, error: String(err) }

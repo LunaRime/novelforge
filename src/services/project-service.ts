@@ -123,8 +123,11 @@ export function initProjectService(): void {
  * 由 project-store.openProject 成功后调用
  */
 export async function onProjectOpened(): Promise<void> {
-  const project = useProjectStore.getState().currentProject
+  const { currentProject: project, projectSession } = useProjectStore.getState()
   if (!project) return
+
+  // 启动对账只更新来源回执和任务，不调用模型，也不等它完成才打开作品。
+  void ipc.invoke('memory-v2:sync').catch(() => undefined)
 
   // 并行加载角色卡和草稿列表
   await Promise.all([
@@ -132,7 +135,8 @@ export async function onProjectOpened(): Promise<void> {
     useDraftStore.getState().loadAllDrafts(),
   ])
 
-  // 广播项目已就绪事件
+  if (useProjectStore.getState().projectSession !== projectSession) return
+  // 广播当前作品已就绪事件。
   globalEventBus.emit('PROJECT_CHANGED', { projectPath: project.path })
 
   console.log('[ProjectService] 项目数据加载完成:', project.path)

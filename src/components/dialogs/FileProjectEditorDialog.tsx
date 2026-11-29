@@ -6,6 +6,7 @@ import { renderLog } from '../../services/render-logger'
 import { inferFileImport, inferFileImportBlueprints, type FileImportBlueprintInference, type FileImportInference } from '../../services/workflows/file-import-inference'
 import type { FileAgentEditProposal, FileDraftCommand, FileImportChapter, FileImportSettingField, ProjectChannels } from '../../shared/ipc-channels'
 import { globalEventBus } from '../../shared/event-bus'
+import { useLLMStore } from '../../stores/llm-store'
 import { Button } from '../ui/Button'
 import MarkdownContent from '../ui/MarkdownContent'
 import MarkdownField from '../ui/MarkdownField'
@@ -14,6 +15,7 @@ import { toast } from '../ui/Toast'
 import { VersionActions, type VersionAction } from '../editor/VersionActions'
 import { FileChapterContinuation, type ContinuationCommand } from './FileChapterContinuation'
 import { FileProjectAgent } from './FileProjectAgent'
+import StoryMemoryLedgerPanel from '../panels/sidebar/StoryMemoryLedgerPanel'
 
 type Opened = ProjectChannels['project:file-editor-open']['return']
 type Workspace = Opened & { path: string; active: string }
@@ -438,6 +440,14 @@ export function FileProjectEditorDialog({ showTrigger = true }: { showTrigger?: 
       if (command.kind === 'create' && !result.tabs.some(tab => tab.locator === locator)) throw new Error('Created chapter could not be reopened')
       display(workspace.path, result, locator, requested)
       toast.success(t('save.success'))
+      if (command.kind === 'finalize' && result.activation && active?.number !== undefined) {
+        // 旧文件会话已失效，用重新打开后的令牌调度。记忆失败保留队列回执，不阻塞已保存正文。
+        const modelId = useLLMStore.getState().getModelForPurpose('summarize') ?? undefined
+        void ipc.invoke('memory-v2:run', result.token, modelId, active.number).then(update => {
+          if (update?.status === 'committed') renderLog('info', 'Save:StoryMemory', t('storyMemory.updated'))
+          else if (update?.status !== 'disabled') renderLog('warn', 'Save:StoryMemory', t('storyMemory.queued'))
+        }).catch(() => renderLog('warn', 'Save:StoryMemory', t('storyMemory.queued')))
+      }
     } catch (error) {
       // Show the captured text and preview while the normal open path verifies the receipt.
       setRecovery({ locator, committed })
@@ -505,6 +515,7 @@ export function FileProjectEditorDialog({ showTrigger = true }: { showTrigger?: 
             <>
               <p className="truncate text-sm" title={workspace.path}>{workspace.path}</p>
               {workspace.activation && <p className="text-sm">{t('project.fileEditorActivated')}</p>}
+              {workspace.activation && <StoryMemoryLedgerPanel scopeKey={workspace.token} fileToken={workspace.token} disabled={busy || dirty} />}
               {indexPending && <p role="status" className="text-sm">{t('project.fileEditorIndexPending')}</p>}
               {workspace.canActivate && <Button variant="outline" disabled={busy || dirty}
                 onClick={() => requestConfirmation('activate')}>{t('project.fileEditorActivate')}</Button>}
