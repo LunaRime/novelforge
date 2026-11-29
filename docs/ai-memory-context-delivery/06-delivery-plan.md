@@ -105,13 +105,15 @@
 
 - [x] 在独立临时库测试 fresh/upgrade、事件追加、revision CAS、blob 引用与事务回滚，并实现会话仓储。
 - [x] 实现旧 archive、originals、rewound 与 subSessions 的影子导入；核对消息/内容 hash，测试损坏原文和未知项目归属。
-- [ ] 完成统一请求预算与能力快照。已覆盖 8K/32K/128K/1M、独立输入和输出上限、未知 tokenizer 回退、CCR 小模型分块、文本发送前校验、目录端点限制和用量回报校准。已加入跨重启快照、图像计量与原生工具封套，兼容网关实发验证已通过文本和图像。同一网关也已通过 Anthropic 兼容协议实发，Gemini 原生协议仍缺可授权使用的真实端点。
+- [x] 完成统一请求预算与能力快照。已覆盖 8K/32K/128K/1M、独立输入和输出上限、未知 tokenizer 回退、CCR 小模型分块、文本发送前校验、目录端点限制和用量回报校准。已加入跨重启快照、图像计量与原生工具封套，兼容网关实发验证已通过文本和图像。同一网关也已通过 Anthropic 兼容协议实发，Gemini 原生协议已通过本机 HTTP 验收，远端实发按用户确认延期。
 - [x] 接入 `/compact` 预览/提交/恢复和自动阈值。手动命令、聊天首轮及工具续行均接入旧归档和试点 SQLite。生产桌面端通过预览、提交、恢复以及自动软硬阈值和实际工具续行验证。
 - [x] 将 engine 每个工具循环与工作流模型调用接入发送前最终校验。主聊天、子 Agent、写稿工作流经同一主进程厂商封套校验，文字工具协议和类型化图片及原生工具请求在各自输入形态下校验。
 - [x] 关闭压缩对 `shared.md` 的直接写入。试点压缩随检查点提交到 outbox，旧会话随已保存的批次登记候选，启用账本时同事务核验与入队。
 - [x] 覆盖双窗口、取消、项目/模型切换、满盘/锁库/迟到响应。正式桌面与原生 SQLite 均通过对应场景，v2 经 `/ledger --enable` 显式按会话启用。
 
 交付：两种确定性压缩入口与可恢复原文，第三种学习入口暂不晋级策略。验收使用 [02 的矩阵](02-agent-compaction-design.md#11-验收矩阵)。
+
+2026-11-29 P1 结项。按会话显式启用账本，完成本地门禁、跨平台 CI 及 OpenAI、Anthropic 兼容协议远端验收。Gemini 远端实发按用户确认标记延期。
 
 #### P1 会话账本实施记录
 
@@ -176,7 +178,7 @@
 - [x] 真实兼容网关回报（`d7464de` 验收脚本）。2026-11-29 用指定 Qwen 网关和 `qwen3.8-flash` 经生产 OpenAI 兼容适配器实发，每个场景一条 SSE 请求。合成文本回报输入 64、输出 45、缓存 0。128×128 合成蓝色 PNG 回报输入 139、输出 39、缓存 0，回复正确识别颜色。另测 `deepseek-v3.2` 返回 404 模型不可用，`kimi-k2.5` 返回 HTTP 403，用户已确认该模型额度耗尽；此前 `qwen3.6-flash` 返回 400 额度或余额错误。
 - [x] 网关错误按机器错误码分类。诊断先读取有界 JSON 错误体，再按已知错误码或消息识别额度、模型不可用和鉴权。只有泛化的 HTTP 403 时标为拒绝访问，测试覆盖同为 HTTP 403 的不同分类，包含千问文档的 `AllocationQuota.FreeTierOnly` 以及泛化的 `AccessDenied` 搭配具体额度说明。[千问错误码](https://platform.qianwenai.com/docs/api-reference/preparation/error-messages) [Model Studio 错误码](https://www.alibabacloud.com/help/en/model-studio/error-code)
 - [x] Anthropic 兼容协议远端验收。2026-11-29 经千问网关公开的 Anthropic Messages 入口，以生产 Anthropic 适配器发送一次 `qwen3.8-flash` 合成文本，HTTP 200 SSE，输入 64、输出 34、合计 98、缓存 0。模型及服务商为 Qwen。[网关协议文档](https://platform.qianwenai.com/docs/api-reference/chat/anthropic)
-- [ ] Gemini 原生协议远端验收。已通过本机 HTTP 的实际发送、流式用量回报、校准拒绝、图片封套和工具配对验证。已提供的网关有 OpenAI 和 Anthropic 兼容入口，尚未取得可验证的 Gemini 原生端点和凭据。
+- **× 已延期 · Gemini 原生协议远端验收。** 2026-11-29 用户确认目前没有 Gemini 兼容网关，取得可用端点及凭据后补验。已通过本机 HTTP 的实际发送、流式用量回报、校准拒绝、图片封套和工具配对验证。
 - [x] 子 Agent 与写稿工作流文本出站。渲染端按当前模型配置和协议封套预检，预算拒绝通过统一错误码返回。主进程复用同一输出预算，按实际请求体里的文本输入再次校验。`pnpm exec vitest run src/stores/llm-store.temperature.test.ts electron/llm/request-budget.test.ts src/services/workflows/file-import-inference.test.ts src/services/agent/subagent/runner.test.ts src/services/workflows/workflow-utils.test.ts --silent=passed-only` 通过 69 项。
 
 #### P1 手动压缩实施记录
@@ -415,7 +417,7 @@ CI 的 Electron binary 默认不下载，所有触达 Electron 的测试须 mock
 - [x] 2026-11-29 Windows 本地门禁。类型检查、core 类型检查、Lint、边界检查、Vite 生产构建均退出 0。全量 394 个文件，4,235 项通过、1 项跳过。独立契约 82 项，Electron 随包 Node 定向 50 项通过。脚本的错误码回归及三协议本机 HTTP 通过。Vite 保留配置和分包告警。
 - [x] 三协议真实本机 HTTP 图像与原生工具续行。Electron 随包 Node 对每种协议发送图片及类型化工具定义，读取真实 HTTP 响应中的调用 ID，再发回对应结果。Gemini 续行保留思考签名。每协议两次网络请求，超限时零出站。
 - [x] Windows 分片容量用例等待上限。两次远端运行的 200 会话用例分别耗时 17.1 秒和 16.8 秒，超过原 15 秒。单项上限调为 45 秒，保留真实落盘、重读、数量和逐会话隔离断言。本地容量契约 5 项通过。[首次分片报告](https://github.com/LunaRime/novelforge/actions/runs/46217145189) [复现报告](https://github.com/LunaRime/novelforge/actions/runs/46217345947)
-- [ ] 远端 CI。P1 分支已推送，按修复后的实际 SHA 核验最新 push 事件。
+- [x] 2026-11-29 远端 CI。分支 `codex/novel-ai-delivery` 的 push 事件，实际代码 SHA `325dfc0b84354e9644c4122e607bcf6a8779006a`。Ubuntu 全量、Windows 三片、macOS 两片、静态检查、存储契约和构建冒烟共 9 项作业全部通过。[GitHub Actions](https://github.com/LunaRime/novelforge/actions/runs/46217734630)
 
 ## 8. 风险与停止条件
 
