@@ -9,8 +9,10 @@ import {
   Workflow,
   Sparkles,
   Zap,
+  ImagePlus,
+  X,
 } from 'lucide-react'
-import { useAgentStore } from '../../../stores/agent-store'
+import { resolveChatModelId, useAgentStore } from '../../../stores/agent-store'
 import { useLLMStore } from '../../../stores/llm-store'
 import { useThinkingStore } from '../../../stores/thinking-store'
 import { thinkingLevelSpec } from '../../../shared/thinking-level'
@@ -31,6 +33,8 @@ import { PopoverSurface } from '../../ui/PopoverSurface'
 import ThinkingLevelSlider, { ThinkingLevelIcon } from '../../ui/ThinkingLevelSlider'
 import { useAgentComposerDraft, useAgentPanelScope } from './agent-panel-session'
 import { isCompactCommand } from '../../../services/agent/compact-command'
+import { isLlmImage } from '../../../shared/llm-native-input'
+import type { LLMImageInput } from '../../../shared/ipc-channels'
 import '../runtime-panels.css'
 import './agent-popovers.css'
 import {
@@ -52,7 +56,11 @@ export default function AgentInputBox() {
 function AgentComposer() {
   const [inputText, setInputText] = useAgentComposerDraft()
   const [previewFormat, setPreviewFormat] = useState(false)
+  const [pickedImage, setPickedImage] = useState<{ name: string; image: LLMImageInput } | null>(null)
+  const [readingImage, setReadingImage] = useState(false)
+  const [imageReadFailed, setImageReadFailed] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const imageField = useRef<HTMLInputElement>(null)
   const { t } = useTranslation()
   // 原子 selector：action/原始值引用稳定，流式期间不随整 store 每 50ms 重渲染
   const generating = useAgentStore(s => s.generating)
@@ -63,6 +71,7 @@ function AgentComposer() {
   const setModelId = useAgentStore(s => s.setModelId)
   const models = useLLMStore(s => s.models)
   const defaultModelId = useLLMStore(s => s.defaultModelId)
+  const modelRoutes = useLLMStore(s => s.modelRoutes)
   // 思考等级是全局配置（所有对话与 AI 调用共用），不随会话切换
   const level = useThinkingStore(s => s.level)
   const setLevel = useThinkingStore(s => s.setLevel)
@@ -76,6 +85,30 @@ function AgentComposer() {
 
   // 找到当前模型信息
   const currentModel = models.find(m => m.id === currentModelId)
+  const attachmentModelId = modelRoutes.strategy === 'dynamic'
+    ? resolveChatModelId({ modelId: activeModelId ?? null }) : currentModelId
+  const acceptsImage = models.find(model => model.id === attachmentModelId)?.inputTypes?.includes('image') === true
+
+  const readImage = (file?: File) => {
+    if (!file) return
+    setImageReadFailed(false)
+    if (file.size > 5 * 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      setImageReadFailed(true)
+      return
+    }
+    // 仅在当前会话的输入框中读取用户选中的文件，发送前仍可移除。
+    const reader = new FileReader()
+    setReadingImage(true)
+    reader.onload = () => {
+      const base64 = typeof reader.result === 'string' ? reader.result.split(',', 2)[1] : ''
+      const image = { mimeType: file.type as LLMImageInput['mimeType'], base64 }
+      if (isLlmImage(image)) setPickedImage({ name: file.name, image })
+      else setImageReadFailed(true)
+    }
+    reader.onerror = () => setImageReadFailed(true)
+    reader.onloadend = () => setReadingImage(false)
+    reader.readAsDataURL(file)
+  }
 
   // 当前档位规格（触发器徽章与滑块同源）
   const levelSpec = thinkingLevelSpec(level)
@@ -196,17 +229,24 @@ function AgentComposer() {
   const viewingContext = isContextCommand(inputText)
   const stopping = generating && !isCompactCommand(inputText) && !viewingContext
   const savingBlocksSend = savingCompaction && !viewingContext
+  // 本地命令只消费输入文字，已选图片保留给下一条普通消息。
+  const messageImage = inputText.trimStart().startsWith('/') ? null : pickedImage?.image
+  const canSend = !savingBlocksSend && !readingImage && (!messageImage || acceptsImage)
+    && (inputText.trim().length > 0 || Boolean(messageImage))
   const handleSendOrStop = useCallback(async () => {
     if (stopping) {
       await cancelGeneration()
       return
     }
-    if (!inputText.trim() || savingBlocksSend) return
+    if (!canSend) return
     const text = inputText
     setPreviewFormat(false)
     setInputText('')
-    await sendMessage(text)
-  }, [stopping, savingBlocksSend, inputText, sendMessage, cancelGeneration, setInputText])
+    if (messageImage) {
+      setPickedImage(null)
+      await sendMessage(text, [messageImage])
+    } else await sendMessage(text)
+  }, [stopping, canSend, inputText, messageImage, sendMessage, cancelGeneration, setInputText])
 
   /** 键盘事件：Enter 发送，Shift+Enter 换行 */
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -228,13 +268,19 @@ function AgentComposer() {
     }
   }
 
-  const canSend = !savingBlocksSend && inputText.trim().length > 0
-
   return (
     <div
       // 输入框或菜单触发器获得焦点时，共用输入容器的边框反馈。
       className="nf-agent-composer relative flex flex-col gap-0 p-2"
     >
+      {pickedImage && <div className="flex min-w-0 items-center gap-1 px-2 text-xs text-[var(--color-text-secondary)]">
+        <span className="truncate" title={pickedImage.name}>{pickedImage.name}</span>
+        <Button type="button" variant="ghost" size="icon" aria-label={t('agent.removeImage')} title={t('agent.removeImage')}
+          onClick={() => { setPickedImage(null); setImageReadFailed(false); textareaRef.current?.focus() }}><X size={14} aria-hidden="true" /></Button>
+      </div>}
+      {(imageReadFailed || (pickedImage && !acceptsImage)) && <p role="alert" className="px-2 text-xs text-[var(--color-error)]">
+        {t(imageReadFailed ? 'agent.imageReadFailed' : 'agent.imageUnsupported')}
+      </p>}
       {/* 输入区域 — 同时是 @提及 / 斜杠命令 / 文件选择三个辅助菜单的定位锚点
           （三个菜单渲染在本容器内部，各自用 useFloatingPosition 算 fixed 坐标） */}
       <div className="relative w-full" ref={inputAreaRef}>
@@ -284,6 +330,15 @@ function AgentComposer() {
 
         {/* 左侧工具按钮组 */}
         <div className="flex items-center gap-0.5 min-w-0 flex-1">
+
+          <input hidden type="file" ref={imageField} accept="image/png,image/jpeg,image/webp" onChange={event => {
+            readImage(event.currentTarget.files?.[0])
+            event.currentTarget.value = ''
+          }} />
+          {acceptsImage && <Button type="button" variant="ghost" size="icon" disabled={readingImage || generating || savingCompaction}
+            aria-label={t('agent.addImage')} title={t('agent.addImage')} onClick={() => imageField.current?.click()}>
+            <ImagePlus size={14} aria-hidden="true" />
+          </Button>}
 
           <MarkdownFormatMenu compact disabled={previewFormat && !!inputText.trim()} onFormat={format => {
             if (textareaRef.current) formatTextarea(textareaRef.current, format)

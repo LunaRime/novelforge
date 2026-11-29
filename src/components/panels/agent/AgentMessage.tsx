@@ -9,6 +9,7 @@
 import { memo } from 'react'
 import type { AgentMessage as AgentMessageType } from '../../../stores/agent-store'
 import type { ToolCallInfo } from '../../../services/agent/agent-engine'
+import { isLlmImage } from '../../../shared/llm-native-input'
 import MarkdownContent, { StreamingCursor } from '../../ui/MarkdownContent'
 import ToolCallBlock from './ToolCallBlock'
 import ThinkingCollapse from './ThinkingCollapse'
@@ -262,6 +263,10 @@ export default memo(function AgentMessage({ message, onFork, onRewind, rewindDis
           }}
         >
           {renderUserContent(content)}
+          {message.images?.filter(isLlmImage).map((image, index) => (
+            <img key={index} src={`data:${image.mimeType};base64,${image.base64}`} alt={t('agent.attachedImage')}
+              loading="lazy" className="mt-2 max-h-48 max-w-full rounded object-contain" />
+          ))}
         </div>
       </div>
     )
