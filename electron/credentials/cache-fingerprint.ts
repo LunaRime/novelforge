@@ -1,16 +1,25 @@
-import { createHmac, randomBytes, scrypt } from 'node:crypto'
+import { createSecretKey, randomBytes, scrypt, type KeyObject } from 'node:crypto'
 
 const MAX_CACHED_FINGERPRINTS = 128
+const CACHE_TTL_MS = 5 * 60 * 1000
+type CachedFingerprint = { key: KeyObject; fingerprint: Promise<string>; timer: NodeJS.Timeout }
 
 /** 同一缓存域中复用派生结果，避免每次生成或列举同账户模型时重复执行密钥派生。 */
 export function createCredentialCacheFingerprint(salt: Uint8Array = randomBytes(32)) {
-  const lookupSecret = randomBytes(32)
-  const fingerprints = new Map<string, Promise<string>>()
+  const fingerprints: CachedFingerprint[] = []
+  const discard = (entry: CachedFingerprint) => {
+    clearTimeout(entry.timer)
+    const index = fingerprints.indexOf(entry)
+    if (index >= 0) fingerprints.splice(index, 1)
+  }
+
   return (credential: string): Promise<string> => {
-    // 进程随机密钥保护内存索引。HMAC 及其密钥均不落盘，缓存不持有原始凭据。
-    const lookup = createHmac('sha256', lookupSecret).update(credential).digest('hex')
-    const cached = fingerprints.get(lookup)
-    if (cached) return cached
+    // 短期缓存用原生密钥句柄比较，避免明文字符串驻留在 JS 索引中，也不生成额外的快速散列。
+    const bytes = Buffer.from(credential)
+    const key = createSecretKey(bytes)
+    bytes.fill(0)
+    const cached = fingerprints.find(entry => entry.key.equals(key))
+    if (cached) return cached.fingerprint
 
     // 用线程池派生稳定指纹，主进程可继续服务其他窗口。
     const fingerprint = new Promise<string>((resolve, reject) => {
@@ -19,12 +28,11 @@ export function createCredentialCacheFingerprint(salt: Uint8Array = randomBytes(
         else resolve(result.toString('hex'))
       })
     })
-    if (fingerprints.size >= MAX_CACHED_FINGERPRINTS) {
-      const oldest = fingerprints.keys().next().value
-      if (oldest !== undefined) fingerprints.delete(oldest)
-    }
-    fingerprints.set(lookup, fingerprint)
-    void fingerprint.catch(() => { if (fingerprints.get(lookup) === fingerprint) fingerprints.delete(lookup) })
+    if (fingerprints.length >= MAX_CACHED_FINGERPRINTS) discard(fingerprints[0])
+    const timer = setTimeout(() => discard(entry), CACHE_TTL_MS).unref()
+    const entry: CachedFingerprint = { key, fingerprint, timer }
+    fingerprints.push(entry)
+    void fingerprint.catch(() => discard(entry))
     return fingerprint
   }
 }
