@@ -31,6 +31,8 @@ import { globalEventBus } from '../../../shared/event-bus'
 import { OptionCards } from '../../ui/ChoiceControls'
 import type { MemoryFileMeta } from '../../../services/memory/memory-codec'
 import type { MemoryLoadMode } from '../../../shared/memory-types'
+import { useProjectStore } from '../../../stores/project-store'
+import StoryMemoryLedgerPanel from './StoryMemoryLedgerPanel'
 
 interface Props {
   /** 项目路径（项目切换时重载） */
@@ -47,6 +49,8 @@ export default function MemoryGroup({ projectPath }: Props) {
   const refresh = useMemoryStore(s => s.refresh)
   const { handleRebuild } = useMemoryRebuild()
   const [open, setOpen] = useState(true)
+  const projectSession = useProjectStore(s => s.projectSession)
+  const switchingProject = useProjectStore(s => s.loading)
 
   // 挂载 + 项目切换时加载记忆文件列表
   useEffect(() => {
@@ -84,6 +88,8 @@ export default function MemoryGroup({ projectPath }: Props) {
           </button>
         }
       />
+
+      {open && projectPath && !switchingProject && <StoryMemoryLedgerPanel scopeKey={JSON.stringify([projectPath, projectSession])} />}
 
       {!open ? null : loadFailed ? (
         /* 错误态与空态必须分开：失败渲染成「暂无记忆」会让用户以为本来就没有 */

@@ -550,6 +550,14 @@ export function buildFinalizePostProcessSteps(
     dependsOn: ['kb_import'],
     executor: async (callbacks: StepCallbacks) => {
       try {
+        assertCharacterSource()
+        const models = useLLMStore.getState()
+        const update = await ipc.invoke('memory-v2:run', undefined, models.getModelForPurpose('summarize') ?? models.defaultModelId ?? undefined, chapterNumber)
+        if (update.status !== 'disabled') {
+          callbacks.log(t(update.status === 'committed' ? 'storyMemory.updated' : 'storyMemory.queued'))
+          return
+        }
+        assertCharacterSource()
         const { generateChapterSummary, computeMemoryFileRange, upsertChapterMemory, ensureVolumeSummary } = await import('../../memory/chapter-memory')
         const volumes = (await ipc.invoke('db:volume-get-all')) as { volumeNumber: number; title: string; chapterStart: number; chapterEnd: number }[]
         const { file } = computeMemoryFileRange(chapterNumber, volumes)

@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, test, vi } from 'vitest'
 import { FileProjectEditorDialog } from './FileProjectEditorDialog'
 import { globalEventBus } from '../../shared/event-bus'
+import { useLLMStore } from '../../stores/llm-store'
 import { toast } from '../ui/Toast'
 
 const invoke = vi.hoisted(() => vi.fn())
@@ -278,11 +279,13 @@ test('keeps unsaved file text when another project is routed to the editor', asy
 test('previews a proposal, commits its reviewed body, and refreshes after finalization', async () => {
   const locator = 'doc://chapter/ch_12345678'
   let finalized = false
+  const model = vi.spyOn(useLLMStore.getState(), 'getModelForPurpose').mockReturnValue('summary-model')
   invoke.mockImplementation(async (channel, ...args) => {
     if (channel === 'dialog:select-folder') return '/candidate'
-    if (channel === 'project:file-editor-open') return { token: 'session', missing: [],
+    if (channel === 'project:file-editor-open') return { token: finalized ? 'finalized-session' : 'session', missing: [],
+      activation: { generation: 'generation', activatedAt: '2026-11-18T00:00:00Z' },
       documents: [{ locator, name: 'Current' }],
-      tabs: (args[1] as string[]).map(() => ({ locator, content: finalized ? 'proposal' : 'old',
+      tabs: (args[1] as string[]).map(() => ({ locator, number: 1, content: finalized ? 'proposal' : 'old',
         revision: finalized ? 'new' : 'revision', readOnly: finalized,
         lifecycle: { canFinalize: !finalized, canArchive: true, pending: finalized ? [] : [{ id: 4 }] } })),
     }
@@ -302,15 +305,19 @@ test('previews a proposal, commits its reviewed body, and refreshes after finali
   expect(invoke).toHaveBeenCalledWith('project:file-editor-commit', 'session', {
     kind: 'merge', chapterId: 'ch_12345678', expectedRevision: 'revision', revisionId: 4, proposalHash: 'proposal-hash',
   })
+  expect(invoke.mock.calls.some(([channel]) => channel === 'memory-v2:run')).toBe(false)
   await click('project.fileEditorFinalize')
   await click('dialog.confirm')
   expect(document.querySelector('textarea')?.readOnly).toBe(true)
+  expect(invoke).toHaveBeenCalledWith('memory-v2:run', 'finalized-session', 'summary-model', 1)
+  expect(model).toHaveBeenCalledWith('summarize')
+  model.mockRestore()
   await click('project.fileEditorArchive')
   await click('action.cancel')
   expect(invoke.mock.calls.filter(([channel]) => channel === 'project:file-editor-commit')).toHaveLength(2)
   await click('project.fileEditorArchive')
   await click('dialog.confirm')
-  expect(invoke).toHaveBeenCalledWith('project:file-editor-commit', 'session', {
+  expect(invoke).toHaveBeenCalledWith('project:file-editor-commit', 'finalized-session', {
     kind: 'archive', chapterId: 'ch_12345678', expectedRevision: 'new',
   })
 })
