@@ -133,3 +133,21 @@ it('角色改名保留稳定引用，别名冲突和其他分支不可误认', (
   expect(repo.upsertEntity('main', 'char-2', 'character', '周辞', ['阿昭'])).toBe(true)
   expect(repo.resolveCharacter('main', '阿昭')).toBeNull()
 })
+
+it('人工采纳冲突候选后撤回旧事实及其依赖，保留证据和裁决历史', () => {
+  const { repo } = fixture()
+  repo.recordSource(source(1))
+  expect(repo.publish(repo.claim('main', 20)!, text, [fact()], 21)).toBe('committed')
+  const first = repo.readFacts(scope(1))[0]
+  repo.recordSource(source(2, { sourceId: 'c2', storySeq: 2 }))
+  expect(repo.publish(repo.claim('main', 30)!, text, [fact({ key: 'clue.followup', dependencies: [first.versionId] }),
+    fact({ value: '林昭' })], 31)).toBe('committed')
+  const [{ candidate }] = repo.listConflicts('main', 20)
+  expect(repo.resolveConflict('alternate', candidate.versionId, 'accept-candidate', 40)).toBe(false)
+  expect(repo.resolveConflict('main', candidate.versionId, 'accept-candidate', 40)).toBe(true)
+  expect(repo.readFacts(scope(2))).toMatchObject([{ value: '林昭', authority: 'confirmed', evidence: { quote } }])
+  expect(repo.exportLedger('main').versions).toEqual(expect.arrayContaining([
+    expect.objectContaining({ versionId: first.versionId, status: 'superseded' }),
+    expect.objectContaining({ key: 'clue.followup', status: 'stale' }),
+  ]))
+})

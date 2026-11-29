@@ -370,11 +370,15 @@ export class StoryMemoryRepository {
     const versions = this.db.prepare(`${SELECT_FACT} WHERE v.branch_id=? ORDER BY s.source_seq,v.version_id LIMIT 20001`)
       .all(branch) as unknown as FactRow[]
     const legacy = this.listLegacy(100)
+    const conflicts = this.db.prepare(`SELECT c.* FROM memory_conflicts c JOIN memory_versions v ON v.version_id=c.candidate_id
+      WHERE v.branch_id=? ORDER BY c.candidate_id,c.current_id LIMIT 20001`).all(branch)
+    const worksets = this.db.prepare(`SELECT conversation_id,conversation_branch_id,task_id,revision,status,snapshot_json,updated_at_ms,archived_at_ms
+      FROM memory_worksets WHERE project_id=? AND story_branch_id=? ORDER BY id LIMIT 20001`).all(this.projectId, branch)
     return {
       versions: versions.slice(0, 20000).map(row => this.factView(row)), legacy,
-      conflicts: this.db.prepare(`SELECT c.* FROM memory_conflicts c JOIN memory_versions v ON v.version_id=c.candidate_id
-        WHERE v.branch_id=? ORDER BY c.candidate_id,c.current_id LIMIT 20001`).all(branch),
-      truncated: versions.length > 20000 || legacy.length === 100,
+      conflicts: conflicts.slice(0, 20000),
+      worksets: worksets.slice(0, 20000).map(({ snapshot_json, ...row }) => ({ ...row, snapshot: JSON.parse(String(snapshot_json)) })),
+      truncated: [versions, conflicts, worksets].some(records => records.length > 20000) || legacy.length === 100,
     }
   }
 

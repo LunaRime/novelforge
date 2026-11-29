@@ -6,6 +6,9 @@ import { parseMemoryFile, markStaleFrontmatter, extractMemoryBrief, normalizeLoa
 import { getProjectDataDir } from '../utils/config-utils'
 import type { MemoryFileMeta } from '../utils/memory-codec'
 import { guardedHandle } from '../security/ipc-guard'
+import { existsSync } from 'node:fs'
+import { captureSqliteMemorySource } from '../services/memory-source-sqlite'
+import { withEnabledStoryMemory } from '../story-memory/project'
 
 const memoryDir = (): string => {
   const p = getCurrentProjectPath()
@@ -42,6 +45,16 @@ export function classifyMemoryFileKind(name: string, content?: string | null): M
 
 const safeFile = (file: string): string => {
   return path.join(memoryDir(), assertSafeMemoryFileName(file))
+}
+
+/** v2 启用后，旧 Markdown 只保留兼容读取，避免两套记忆同时写入。 */
+function freezeLegacyWrites(): boolean {
+  const root = getCurrentProjectPath()
+  if (!root || !existsSync(path.join(getProjectDataDir(root), 'memory-v2', 'memory.db'))) return false
+  try {
+    const source = captureSqliteMemorySource()
+    return !source || withEnabledStoryMemory(source.projectPath, source.scope().projectId, () => true) === true
+  } catch { return true }
 }
 
 /**
@@ -84,6 +97,7 @@ export function registerMemoryController() {
   })
 
   guardedHandle('memory:write', async (_e, file: string, content: string): Promise<{ success: boolean }> => {
+    if (freezeLegacyWrites()) return { success: false }
     let temp: string | null = null
     try {
       const dir = memoryDir()
@@ -102,6 +116,7 @@ export function registerMemoryController() {
   })
 
   guardedHandle('memory:mark-stale', async (_e, file: string): Promise<{ success: boolean }> => {
+    if (freezeLegacyWrites()) return { success: false }
     let temp: string | null = null
     try {
       const target = safeFile(file)
@@ -121,6 +136,7 @@ export function registerMemoryController() {
   })
 
   guardedHandle('memory:delete', async (_e, file: string): Promise<{ success: boolean }> => {
+    if (freezeLegacyWrites()) return { success: false }
     try { await fsPromises.unlink(safeFile(file)); return { success: true } }
     catch (err) { return (err as NodeJS.ErrnoException).code === 'ENOENT' ? { success: true } : { success: false } }
   })

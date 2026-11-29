@@ -12,7 +12,14 @@ Return a JSON object with a facts array, at most 24 entries. Each entry has kind
 export function parseExtractedFacts(raw: string, text: string, storySeq: number, resolveCharacter: (name: string) => string | null): StoryMemoryFact[] | null {
   if (raw.length > 80_000 || !isEventSequence(storySeq)) return null
   try {
-    const decoded = JSON.parse(raw.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu, '$1')) as { facts?: unknown }
+    let json = raw.trim()
+    if (json.startsWith('```') && json.endsWith('```')) {
+      // 单次扫描剥离 Markdown 围栏，避免对模型输出做可反复回溯的匹配。
+      const newline = json.indexOf('\n')
+      if (newline < 0 || !['', 'json'].includes(json.slice(3, newline).trim().toLowerCase())) return null
+      json = json.slice(newline + 1, -3)
+    }
+    const decoded = JSON.parse(json) as { facts?: unknown }
     if (!Array.isArray(decoded?.facts) || decoded.facts.length > 24) return null
     const result: StoryMemoryFact[] = []
     for (const row of decoded.facts) {

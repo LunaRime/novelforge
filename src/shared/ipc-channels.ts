@@ -1679,6 +1679,17 @@ export interface LogChannels {
 }
 
 // ===== 作品记忆频道（三级摘要文件：章节/分卷/全书 + 跨会话共享事实，.novelforge/memory/*.md） =====
+export interface StoryMemoryChannels {
+  'memory-v2:status': { args: [fileToken?: string]; return: import('./story-memory-ipc').StoryMemoryStatusView | null }
+  'memory-v2:enable': { args: [fileToken?: string]; return: boolean }
+  'memory-v2:run': { args: [fileToken?: string, modelId?: string, chapter?: number]; return: import('./story-memory-ipc').StoryMemoryRunResult }
+  'memory-v2:sync': { args: [fileToken?: string]; return: boolean }
+  'memory-v2:retry': { args: [jobId: string, fileToken?: string]; return: boolean }
+  'memory-v2:resolve': { args: [candidateId: string, choice: import('./story-memory-ipc').StoryMemoryConflictChoice, fileToken?: string]; return: boolean }
+  'memory-v2:export': { args: [fileToken?: string]; return: string | null }
+  'memory-v2:context': { args: [precedingChapter: number, fileToken?: string]; return: string | null }
+}
+
 export interface MemoryChannels {
   'memory:list': {
     args: []
@@ -1824,7 +1835,7 @@ export interface MenuEvents {
 }
 
 // ===== 合并所有频道 =====
-export type AllInvokeChannels = ConfigChannels & ProjectChannels & FileChannels & LLMChannels & DatabaseChannels & KnowledgeBaseChannels & EmbeddingChannels & ImportChannels & MCPChannels & UpdateChannels & ExportChannels & LogChannels & DevChannels & BrowserChannels & ReportChannels & TemplateChannels & MemoryChannels & StyleChannels & HealthChannels & CredentialChannels
+export type AllInvokeChannels = ConfigChannels & ProjectChannels & FileChannels & LLMChannels & DatabaseChannels & KnowledgeBaseChannels & EmbeddingChannels & ImportChannels & MCPChannels & UpdateChannels & ExportChannels & LogChannels & DevChannels & BrowserChannels & ReportChannels & TemplateChannels & MemoryChannels & StoryMemoryChannels & StyleChannels & HealthChannels & CredentialChannels
 export type AllEventChannels = LLMStreamEvents & UpdateEvents & ImportEvents & MenuEvents & EmbeddingEvents
 
 /** 提取 invoke 频道名 */
