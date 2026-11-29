@@ -1,14 +1,49 @@
 import { createHash } from 'node:crypto'
+import { join } from 'node:path'
 import { LLMRequestBudgetError, planTextRequestOutput, type VerifiedModelRequestLimits } from '../../src/shared/llm-request-budget'
 import type { LLMModelCandidate } from '../../src/shared/ipc-channels'
 import { t } from '../../src/shared/locale'
+import { readJsonFile, writeJsonFile } from '../utils/config-utils'
+import { logger } from '../utils/logger'
 import type { LLMGenerateOptions, LLMUsage, ResolvedModelProfile } from './provider.interface'
 
 const MAX_CALIBRATION_ENDPOINTS = 128
 const CALIBRATION_TTL_MS = 30 * 60 * 1000
 const calibration = new Map<string, { extraTokens: number; expiresAt: number }>()
 type Endpoint = Pick<ResolvedModelProfile, 'protocol' | 'baseUrl' | 'apiKey'>
-const endpointCatalogs = new Map<string, Map<string, VerifiedModelRequestLimits>>()
+const knownLimits = new Map<string, VerifiedModelRequestLimits>()
+const capacityFields = ['contextWindow', 'maxInputTokens', 'maxOutputTokens'] as const
+let catalogDirectory: string | undefined
+
+/** 启动时绑定配置目录。按实际协议、端点、凭据和模型懒读取已核验限值。 */
+export function configureModelListingLimits(directory: string): void {
+  catalogDirectory = directory
+}
+
+function limitPath(key: string, field: typeof capacityFields[number]): string | undefined {
+  return catalogDirectory && join(catalogDirectory, `${key}.${field}.json`)
+}
+
+function readLimit(path: string): number | undefined {
+  const stored = readJsonFile<unknown>(path, undefined)
+  if (typeof stored === 'number' && Number.isSafeInteger(stored) && stored > 0) return stored
+}
+
+function catalogKey(endpoint: string, model: string): string {
+  return createHash('sha256').update(JSON.stringify([endpoint, model])).digest('hex')
+}
+
+function catalogLimits(key: string): VerifiedModelRequestLimits | undefined {
+  const existing = knownLimits.get(key)
+  if (!catalogDirectory) return existing
+  const restored: VerifiedModelRequestLimits = {}
+  for (const field of capacityFields) {
+    const value = readLimit(join(catalogDirectory, `${key}.${field}.json`))
+    if (value !== undefined) restored[field] = value
+  }
+  const limits = { ...restored, ...existing }
+  return Object.keys(limits).length ? limits : undefined
+}
 
 function endpointKey(endpoint: Endpoint): string {
   return createHash('sha256').update(JSON.stringify([
@@ -18,22 +53,37 @@ function endpointKey(endpoint: Endpoint): string {
 
 /** 保存现有模型发现入口返回的限制。换地址或凭据时重新匹配，生成路径无需额外探测。 */
 export function rememberModelListing(endpoint: Endpoint, models: LLMModelCandidate[]): LLMModelCandidate[] {
-  const key = endpointKey(endpoint)
-  const limits = endpointCatalogs.get(key) ?? new Map<string, VerifiedModelRequestLimits>()
-  // 保留本进程已知硬限制。查询别的目录或新响应省略某个字段时，不能放宽已有预算。
+  const endpointHash = endpointKey(endpoint)
+  // 查询别的目录或新响应省略某个字段时，继续执行已核验的限值。
   for (const { id, contextWindow, maxInputTokens, maxTokens } of models) {
     if (contextWindow === undefined && maxInputTokens === undefined && maxTokens === undefined) continue
-    const previous = limits.get(id)
-    limits.set(id, { contextWindow: contextWindow ?? previous?.contextWindow,
-      maxInputTokens: maxInputTokens ?? previous?.maxInputTokens, maxOutputTokens: maxTokens ?? previous?.maxOutputTokens })
+    const key = catalogKey(endpointHash, id)
+    const pending = knownLimits.get(key) ?? {}
+    const discovered = { contextWindow, maxInputTokens, maxOutputTokens: maxTokens }
+    for (const field of capacityFields) {
+      const value = discovered[field]
+      if (value === undefined) continue
+      pending[field] = value
+      const path = limitPath(key, field)
+      // 每个模型的各个限值独立原子写入，多个主进程同时刷新时不会覆盖未返回的字段。
+      if (path) {
+        try {
+          if (readLimit(path) !== value) writeJsonFile(path, value)
+          delete pending[field]
+        }
+        catch { logger.warn('LLM', '模型目录限值暂未能落盘') }
+      }
+    }
+    if (Object.keys(pending).length) knownLimits.set(key, pending)
+    else knownLimits.delete(key)
   }
-  if (limits.size) endpointCatalogs.set(key, limits)
   return models
 }
 
 export function modelListingLimits(model: Pick<ResolvedModelProfile, 'protocol' | 'baseUrl' | 'modelName'>, resolveKey: () => string) {
-  if (endpointCatalogs.size === 0) return undefined
-  return endpointCatalogs.get(endpointKey({ ...model, apiKey: resolveKey() }))?.get(model.modelName)
+  if (!knownLimits.size && !catalogDirectory) return undefined
+  const limits = catalogLimits(catalogKey(endpointKey({ ...model, apiKey: resolveKey() }), model.modelName))
+  return limits ? { ...limits } : undefined
 }
 
 export interface BudgetedTextRequest {
@@ -58,7 +108,7 @@ export function serializeBudgetedTextRequest(
   const outputTokens = planTextRequestOutput(
     model, inputBytes + extraTokens, options.maxTokens, options.allowOutputReduction === true,
     // 终检读取主进程的当前能力，忽略配置文件里附带的渲染进程历史快照。
-    endpointCatalogs.get(endpoint)?.get(model.modelName) ?? {},
+    catalogLimits(catalogKey(endpoint, model.modelName)) ?? {},
   )
   if (outputTokens === undefined) {
     throw new LLMRequestBudgetError(t('error.llmContextBudgetExceeded'))
