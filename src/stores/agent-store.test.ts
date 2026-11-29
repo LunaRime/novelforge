@@ -1323,6 +1323,7 @@ describe('sendMessage 意图预路由', () => {
     useLLMStore.setState({ defaultModelId: 'vision', models: [{
       id: 'vision', name: 'vision', modelName: 'vision', protocol: 'openai', provider: 'custom',
       baseUrl: 'https://example.test', maxTokens: 1024, contextWindow: 128000, inputTypes: ['text', 'image'],
+      purposes: ['generation'],
     }] })
     const conv = store.createConversation({ title: '图片测试' })
     mockDetect.mockReturnValue({ kind: 'ambiguous', hint: 'character' })

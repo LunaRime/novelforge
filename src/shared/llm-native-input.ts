@@ -28,10 +28,15 @@ const functionName = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/
 const roles = new Set(['system', 'user', 'assistant', 'tool'])
 const textPart = (text: string) => text ? [{ type: 'text', text }] : []
 
-function validateImage(image: LLMImageInput): void {
+export function isLlmImage(image: LLMImageInput): boolean {
   if (!image || !['image/png', 'image/jpeg', 'image/webp'].includes(image.mimeType)
     || typeof image.base64 !== 'string' || image.base64.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4
-    || image.base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image.base64)) throw new LLMNativeInputError()
+    || image.base64.length < 16 || image.base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image.base64)) return false
+  // 只解码固定长度的文件头，拒绝把其他格式伪装成已声明的图片。
+  const header = atob(image.base64.slice(0, 16))
+  if (image.mimeType === 'image/png') return header.startsWith('\x89PNG\r\n\x1a\n')
+  if (image.mimeType === 'image/jpeg') return header.startsWith('\xff\xd8\xff')
+  return header.startsWith('RIFF') && header.slice(8) === 'WEBP'
 }
 
 /** 每组调用与结果连续出现，保留并发调用 ID 和结果原有顺序。 */
@@ -57,7 +62,7 @@ function buildTurns(messages: ProviderInputMessage[], acceptsImages: boolean): {
     if (messageImages.length && (!acceptsImages || message.role !== 'user')) throw new LLMNativeInputError()
     if (calls.length && message.role !== 'assistant') throw new LLMNativeInputError()
     for (const image of messageImages) {
-      validateImage(image)
+      if (!isLlmImage(image)) throw new LLMNativeInputError()
       images.push(image)
     }
     for (const call of calls) {
