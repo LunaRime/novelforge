@@ -1,5 +1,5 @@
 import { ILLMProvider, LLMGenerateOptions, LLMResponse, LLMStreamOptions, ResolvedModelProfile } from './provider.interface'
-import { LLMModelCandidate } from '../../src/shared/ipc-channels'
+import type { LLMModelCandidate, LLMToolCall } from '../../src/shared/ipc-channels'
 import { readListingJson, toCandidates } from './model-listing'
 import { withRetry, withStreamRetry } from './retry-handler'
 import { buildOpenAIUrl } from './url-utils'
@@ -10,8 +10,9 @@ import { fetchWithTimeout } from '../net/fetch-with-timeout'
 import { createStreamAdapter } from './stream-adapter'
 import type { InternalStreamEvent } from '../../src/shared/llm-stream-events'
 import type { LLMUsage } from './provider.interface'
-import { openAITextInput } from '../../src/shared/llm-text-input'
+import { LLMNativeInputError, providerRequestInput, type ProviderInputMessage } from '../../src/shared/llm-native-input'
 import { LLMRequestBudgetError } from '../../src/shared/llm-request-budget'
+import { assertNativeToolCalls, nativeToolCallXml, readNativeToolCall } from '../../src/shared/llm-native-response'
 import { rememberModelListing, serializeBudgetedTextRequest, type BudgetedTextRequest } from './request-budget'
 
 /** 带 HTTP 状态码的错误对象，用于重试判断 */
@@ -24,8 +25,9 @@ class HttpError extends Error {
   }
 }
 
-function serializeChatRequest(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMGenerateOptions, stream: boolean, url: string) {
-  return serializeBudgetedTextRequest(model, opts, openAITextInput(messages), maxTokens => ({
+function serializeChatRequest(model: ResolvedModelProfile, messages: ProviderInputMessage[], opts: LLMGenerateOptions, stream: boolean, url: string) {
+  const { input, imageTokenAdjustment } = providerRequestInput('openai', messages, opts.tools, model.inputTypes?.includes('image'))
+  return serializeBudgetedTextRequest(model, opts, input, maxTokens => ({
     model: model.modelName,
     max_tokens: maxTokens,
     stream,
@@ -34,11 +36,11 @@ function serializeChatRequest(model: ResolvedModelProfile, messages: Array<{ rol
     // DeepSeek 思考模式下温度无效，继续沿用厂商原有参数分支。
     ...(opts.thinking ? { thinking: { type: 'enabled' } } : { temperature: opts.temperature }),
     response_format: opts.responseFormat,
-  }))
+  }), imageTokenAdjustment)
 }
 
 export class OpenAIProvider implements ILLMProvider {
-  async generate(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMGenerateOptions): Promise<LLMResponse> {
+  async generate(model: ResolvedModelProfile, messages: ProviderInputMessage[], opts: LLMGenerateOptions): Promise<LLMResponse> {
     let request: BudgetedTextRequest | undefined
     return withRetry(async () => {
       const url = buildOpenAIUrl(model.baseUrl, 'chat')
@@ -65,7 +67,7 @@ export class OpenAIProvider implements ILLMProvider {
       }
 
       const data = await res.json() as {
-        choices: Array<{ message: { content: string; reasoning_content?: string } }>
+        choices: Array<{ finish_reason?: string; message: { content: string | null; tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }> } }>
         usage?: {
           prompt_tokens: number; completion_tokens: number; total_tokens: number
           // OpenAI: prompt_tokens_details.cached_tokens / DeepSeek: prompt_cache_hit_tokens
@@ -74,7 +76,16 @@ export class OpenAIProvider implements ILLMProvider {
         }
       }
 
-      let finalContent = data.choices?.[0]?.message?.content ?? ''
+      const message = data.choices?.[0]?.message
+      const toolCalls: LLMToolCall[] = []
+      if (message?.tool_calls?.length && !['tool_calls', 'tool_use', 'stop'].includes(data.choices[0].finish_reason ?? '')) throw new LLMNativeInputError()
+      for (const item of message?.tool_calls ?? []) {
+        const call = readNativeToolCall(item.id, item.function?.name, item.function?.arguments)
+        if (!call) throw new LLMNativeInputError()
+        toolCalls.push(call)
+      }
+      assertNativeToolCalls(toolCalls, opts.tools)
+      let finalContent = message?.content ?? ''
       finalContent = finalContent.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim()
 
       const usage = data.usage ? {
@@ -84,10 +95,10 @@ export class OpenAIProvider implements ILLMProvider {
         cachedTokens: data.usage.prompt_cache_hit_tokens ?? data.usage.prompt_tokens_details?.cached_tokens ?? 0,
       } : undefined
       prepared.observeUsage(usage)
-      if (!finalContent) return { success: false, content: '', error: t('error.llmEmptyResponse') }
-      return { success: true, content: finalContent, usage }
+      if (!finalContent && !toolCalls.length) return { success: false, content: '', error: t('error.llmEmptyResponse') }
+      return { success: true, content: finalContent, usage, ...(toolCalls.length ? { toolCalls } : {}) }
     }).catch((error) => {
-      if (error instanceof LLMRequestBudgetError) return { success: false, content: '', error: error.message, code: error.code }
+      if (error instanceof LLMRequestBudgetError || error instanceof LLMNativeInputError) return { success: false, content: '', error: error.message, code: error.code }
       // withRetry 耗尽重试后返回友好的错误
       if (error instanceof HttpError) {
         let errorMsg = error.message
@@ -104,7 +115,7 @@ export class OpenAIProvider implements ILLMProvider {
     })
   }
 
-  async generateStream(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMStreamOptions): Promise<void> {
+  async generateStream(model: ResolvedModelProfile, messages: ProviderInputMessage[], opts: LLMStreamOptions): Promise<void> {
     // 已输出内容标记：中途断流（网络错误）不得重试——重试会重复推送已输出前缀
     let emittedAny = false
     let request: BudgetedTextRequest | undefined
@@ -144,6 +155,7 @@ export class OpenAIProvider implements ILLMProvider {
       let fullText = ''
       let isThinking = false
       let lastUsage: LLMUsage | undefined
+      const toolCalls: LLMToolCall[] = []
       const adapter = createStreamAdapter('openai', model.modelName)
       if (!adapter) {
         opts.onError(t('error.streamReadFailed'))
@@ -184,11 +196,15 @@ export class OpenAIProvider implements ILLMProvider {
             continue
           }
           if (event.type === 'tool_call_complete') {
+            const call = readNativeToolCall(event.id, event.name, event.args)
+            if (!call) throw new LLMNativeInputError()
+            toolCalls.push(call)
+            if (opts.tools?.length) continue
             if (isThinking) {
               isThinking = false
               opts.onChunk('</think>')
             }
-            const xml = `<tool_call>${JSON.stringify({ name: event.name, arguments: event.args })}</tool_call>`
+            const xml = nativeToolCallXml(call.name, call.arguments)!
             fullText += xml
             emittedAny = true
             opts.onChunk(xml)
@@ -212,11 +228,13 @@ export class OpenAIProvider implements ILLMProvider {
       }
 
       const cleanText = fullText.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim()
-      if (!cleanText) { opts.onError(t('error.llmEmptyResponse')); return }
-      opts.onDone(cleanText, lastUsage)
+      assertNativeToolCalls(toolCalls, opts.tools)
+      if (!cleanText && !toolCalls.length) { opts.onError(t('error.llmEmptyResponse')); return }
+      if (opts.tools?.length && toolCalls.length) opts.onDone(cleanText, lastUsage, toolCalls)
+      else opts.onDone(cleanText, lastUsage)
     }, { canRetry: () => !emittedAny }).catch((error) => {
       // withStreamRetry 重试耗尽后的最终错误处理
-      if (error instanceof LLMRequestBudgetError) {
+      if (error instanceof LLMRequestBudgetError || error instanceof LLMNativeInputError) {
         opts.onError(error.message, error.code)
       } else if ((error as Error).name === 'AbortError') {
         opts.onError(t('error.generationCancelled'))

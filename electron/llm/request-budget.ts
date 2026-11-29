@@ -91,22 +91,23 @@ export interface BudgetedTextRequest {
   observeUsage(usage?: LLMUsage): void
 }
 
-/** 校验已经过协议转换的完整文本输入，然后复用该 JSON 生成实际 HTTP 请求体。 */
+/** 校验协议转换后的完整输入，并将同一份 JSON 用于实际 HTTP 请求。 */
 export function serializeBudgetedTextRequest(
   model: ResolvedModelProfile,
   options: Pick<LLMGenerateOptions, 'maxTokens' | 'allowOutputReduction'>,
   input: object,
   parameters: (maxTokens: number) => object,
+  imageTokenAdjustment = 0,
 ): BudgetedTextRequest {
   const serializedInput = JSON.stringify(input)
-  const inputBytes = Buffer.byteLength(serializedInput)
-  // 同名模型经不同协议、端点或凭据路由时，各自记账。只在内存保留哈希和计数。
+  const inputEstimate = Buffer.byteLength(serializedInput) + imageTokenAdjustment
+  // 同名模型经不同协议、端点或凭据路由时，各自记账。用量校准样本只留在内存。
   const endpoint = endpointKey(model)
   const key = JSON.stringify([endpoint, model.modelName])
   const sample = calibration.get(key)
   const extraTokens = sample && sample.expiresAt > Date.now() ? sample.extraTokens : 0
   const outputTokens = planTextRequestOutput(
-    model, inputBytes + extraTokens, options.maxTokens, options.allowOutputReduction === true,
+    model, inputEstimate + extraTokens, options.maxTokens, options.allowOutputReduction === true,
     // 终检读取主进程的当前能力，忽略配置文件里附带的渲染进程历史快照。
     catalogLimits(catalogKey(endpoint, model.modelName)) ?? {},
   )
@@ -120,10 +121,10 @@ export function serializeBudgetedTextRequest(
     body: `${serializedInput.slice(0, -1)},${serializedParameters.slice(1)}`,
     observeUsage(usage) {
       const promptTokens = usage?.promptTokens
-      if (promptTokens === undefined || !Number.isSafeInteger(promptTokens) || promptTokens <= inputBytes) return
+      if (promptTokens === undefined || !Number.isSafeInteger(promptTokens) || promptTokens <= inputEstimate) return
       const previous = calibration.get(key)
       const now = Date.now()
-      const undercount = promptTokens - inputBytes
+      const undercount = promptTokens - inputEstimate
       // 只补足实测低估。缓存命中仍计入上下文，估算安全余量继续生效。
       if (previous && previous.expiresAt > now && previous.extraTokens > undercount) return
       calibration.delete(key)

@@ -274,6 +274,7 @@ export function registerLLMController() {
           maxTokens: resolveMaxTokens(request.maxTokens, model),
           allowOutputReduction: request.maxTokens === undefined,
           responseFormat: request.responseFormat,
+          ...(request.tools?.length ? { tools: request.tools } : {}),
           thinking: request.thinking,
         })
       },
@@ -319,6 +320,7 @@ export function registerLLMController() {
             maxTokens: resolveMaxTokens(request.maxTokens, model),
             allowOutputReduction: request.maxTokens === undefined,
             responseFormat: request.responseFormat,
+            ...(request.tools?.length ? { tools: request.tools } : {}),
             thinking: request.thinking,
             signal: abortController.signal,
             onChunk: (chunk: string) => {
@@ -326,9 +328,9 @@ export function registerLLMController() {
                 win?.webContents.send('llm:stream-chunk', { requestId, chunk })
               }
             },
-            onDone: (fullText: string, usage?: { promptTokens: number; completionTokens: number; totalTokens: number; cachedTokens?: number }) => {
+            onDone: (fullText, usage, toolCalls) => {
               // usage 含真实缓存命中 token（provider 已解析），透传给渲染进程供费用统计
-              win?.webContents.send('llm:stream-done', { requestId, fullText, usage })
+              win?.webContents.send('llm:stream-done', { requestId, fullText, usage, ...(toolCalls?.length ? { toolCalls } : {}) })
               activeStreams.delete(requestId)
               resolve()
             },

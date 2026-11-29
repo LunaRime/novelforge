@@ -32,6 +32,7 @@ export const errorTexts = {
   'error.charactersFailed': { 'zh-CN': '角色图谱生成失败', 'en-US': 'Character map generation failed', 'ru-RU': 'Не удалось создать карту персонажей' },
   'error.notGenerated': { 'zh-CN': '{name}未生成', 'en-US': '{name} not generated', 'ru-RU': '{name} не создано' },
   'error.invalidLogFileName': { 'zh-CN': '无效的日志文件名', 'en-US': 'Invalid log file name', 'ru-RU': 'Неверное имя файла журнала' },
+  'error.llmInvalidNativeInput': { 'zh-CN': '图片格式或工具调用与结果无效，或模型不支持图片输入。', 'en-US': 'The image or tool exchange is invalid, or the model does not accept images.', 'ru-RU': 'Неверное изображение или обмен с инструментом, либо модель не принимает изображения.' },
   'error.logFileNotFound': { 'zh-CN': '日志文件不存在', 'en-US': 'Log file not found', 'ru-RU': 'Файл журнала не найден' },
   'error.dbNotConnected': { 'zh-CN': '数据库未连接', 'en-US': 'Database not connected', 'ru-RU': 'База данных не подключена' },
   'error.noExportableChapters': { 'zh-CN': '没有可导出的定稿章节', 'en-US': 'No finalized chapters to export', 'ru-RU': 'Нет финализированных глав для экспорта' },

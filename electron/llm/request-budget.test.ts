@@ -3,6 +3,7 @@ import { AnthropicProvider } from './anthropic-provider'
 import { GeminiProvider } from './gemini-provider'
 import { OpenAIProvider } from './openai-provider'
 import type { ResolvedModelProfile } from './provider.interface'
+import type { LLMInputMessage, LLMToolDefinition } from '../../src/shared/ipc-channels'
 import { proxyFetch } from '../net/proxy-fetch'
 import { fetchWithTimeout } from '../net/fetch-with-timeout'
 import { t } from '../../src/shared/locale'
@@ -75,6 +76,80 @@ describe.each(cases)('$protocol 发送前请求预算', ({ protocol, provider, i
 
   beforeEach(() => {
     vi.mocked(proxyFetch).mockReset().mockImplementation(async () => Response.json(response))
+  })
+
+  it('原生图片和已闭合工具对进入同一出站预算，工具定义过大时零网络调用', async () => {
+    const richModel = { ...model, contextWindow: 32768, inputTypes: ['text', 'image'] as ResolvedModelProfile['inputTypes'] }
+    const rich: LLMInputMessage[] = [
+      { role: 'user', content: '请描述图片', images: [{ mimeType: 'image/png',
+        base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aVfoAAAAASUVORK5CYII=' }] },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'call_a', name: 'inspect', arguments: { a: 1 } }] },
+      { role: 'tool', content: '工具结果', toolCallId: 'call_a' },
+    ]
+    const tools: LLMToolDefinition[] = [{ name: 'inspect', parameters: { type: 'object' } }]
+    expect(await provider.generate({ ...richModel, maxInputTokens: 2048 }, rich, { ...options, tools }))
+      .toMatchObject({ success: false, code: 'context_budget_exceeded' })
+    expect(await provider.generate(richModel, rich, { ...options, tools: [{ ...tools[0], description: 'x'.repeat(40000) }] }))
+      .toMatchObject({ success: false, code: 'context_budget_exceeded' })
+    expect(await provider.generate(richModel, rich.slice(0, -1), { ...options, tools }))
+      .toMatchObject({ success: false, code: 'invalid_request_input' })
+    const limitedStream = { ...stream(), tools }
+    await provider.generateStream({ ...richModel, maxInputTokens: 2048 }, rich, limitedStream)
+    expect(limitedStream.onError).toHaveBeenCalledWith(expect.any(String), 'context_budget_exceeded')
+    expect(proxyFetch).not.toHaveBeenCalled()
+    expect(await provider.generate(richModel, rich, { ...options, tools })).toMatchObject({ success: true })
+    const body = JSON.parse(String(vi.mocked(proxyFetch).mock.lastCall?.[1]?.body))
+    expect(body.tools).toHaveLength(1)
+    const serialized = JSON.stringify(body)
+    expect(serialized).toContain('iVBORw0KGgo')
+    expect(serialized).toContain('call_a')
+    expect(serialized).toContain('工具结果')
+  })
+
+  it('原生工具独占回复保留调用 ID 和参数，供下一轮结果配对', async () => {
+    const native = { id: 'call_a', name: 'inspect', arguments: { a: 1 } }
+    const tools = [{ name: native.name }]
+    const call = { id: native.id, name: native.name }
+    const parts = [{ functionCall: { ...call, args: native.arguments }, thoughtSignature: 'signature' }]
+    const nonStreamResponse = protocol === 'openai' ? { choices: [{ finish_reason: 'tool_calls', message: { content: null,
+      tool_calls: [{ id: native.id, type: 'function', function: { name: native.name, arguments: '{"a":1}' } }] } }] }
+      : protocol === 'anthropic' ? { stop_reason: 'tool_use', content: [{ type: 'tool_use', ...call, input: native.arguments }] }
+        : { candidates: [{ finishReason: 'STOP', content: { parts } }] }
+    vi.mocked(proxyFetch).mockResolvedValueOnce(Response.json(nonStreamResponse))
+    const expected = protocol === 'gemini' ? { ...native, thoughtSignature: 'signature' } : native
+    expect(await provider.generate(model, messages, { ...options, tools }))
+      .toMatchObject({ success: true, content: '', toolCalls: [expected] })
+
+    const frames = protocol === 'openai' ? [
+      { choices: [{ delta: { tool_calls: [{ index: 0, id: native.id, function: { name: native.name, arguments: '{"a":' } }] } }] },
+      { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '1}' } }] }, finish_reason: 'tool_calls' }] },
+    ] : protocol === 'anthropic' ? [
+      { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', ...call, input: {} } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"a":' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '1}' } },
+      { type: 'content_block_stop', index: 0 }, { type: 'message_delta', delta: { stop_reason: 'tool_use' } }, { type: 'message_stop' },
+    ] : [{ candidates: [{ finishReason: 'STOP', content: { parts } }] }]
+    vi.mocked(proxyFetch).mockResolvedValueOnce(new Response(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('')))
+    const callbacks = { ...stream(), tools }
+    await provider.generateStream(model, messages, callbacks)
+    expect(callbacks.onError).not.toHaveBeenCalled()
+    expect(callbacks.onDone.mock.lastCall?.[2]).toEqual([expected])
+
+    const cut = protocol === 'openai' ? [frames[0], { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '1}' } }] }, finish_reason: 'length' }] }]
+      : protocol === 'anthropic' ? [...frames.slice(0, -2), { type: 'message_delta', delta: { stop_reason: 'max_tokens' } }, { type: 'message_stop' }]
+        : [{ candidates: [{ finishReason: 'MAX_TOKENS', content: { parts } }] }]
+    vi.mocked(proxyFetch).mockResolvedValueOnce(new Response(cut.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('')))
+    const truncated = { ...stream(), tools }
+    await provider.generateStream(model, messages, truncated)
+    expect(truncated.onDone).not.toHaveBeenCalled()
+    expect(truncated.onError).toHaveBeenCalledOnce()
+  })
+
+  it('本地运行时拒绝 IPC 结构化内容绕过类型和图像能力校验', async () => {
+    const malformed = [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'https://example.invalid' } }] }]
+    expect(await provider.generate(model, malformed as unknown as LLMInputMessage[], options))
+      .toMatchObject({ success: false, code: 'invalid_request_input' })
+    expect(proxyFetch).not.toHaveBeenCalled()
   })
 
   it('计算真正发送的消息封套，只发送预算内的完整内容', async () => {

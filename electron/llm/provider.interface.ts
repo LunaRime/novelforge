@@ -1,4 +1,5 @@
-import type { ModelProfile, LLMModelCandidate, LLMFailureCode } from '../../src/shared/ipc-channels'
+import type { ModelProfile, LLMModelCandidate, LLMFailureCode, LLMToolCall, LLMToolDefinition } from '../../src/shared/ipc-channels'
+import type { ProviderInputMessage } from '../../src/shared/llm-native-input'
 
 /**
  * **已解析密钥**的模型条目（v3 §3.2）—— provider 侧的入参类型。
@@ -15,6 +16,7 @@ export type ResolvedModelProfile = ModelProfile & { apiKey: string }
 export interface LLMGenerateOptions {
   temperature: number
   maxTokens: number
+  tools?: LLMToolDefinition[]
   /** 生成请求使用模型默认输出时，允许将它收紧到当前输入能剩下的窗口。 */
   allowOutputReduction?: boolean
   responseFormat?: { type: string }
@@ -35,7 +37,7 @@ export interface LLMUsage {
 export interface LLMStreamOptions extends LLMGenerateOptions {
   signal: AbortSignal
   onChunk: (chunk: string) => void
-  onDone: (fullText: string, usage?: LLMUsage) => void
+  onDone: (fullText: string, usage?: LLMUsage, toolCalls?: LLMToolCall[]) => void
   onError: (error: string, code?: LLMFailureCode) => void
   /** 实时 Token 用量回调（流式传输中可用时触发） */
   onTokenUsage?: (usage: LLMUsage) => void
@@ -45,6 +47,7 @@ export interface LLMResponse {
   success: boolean
   content: string
   usage?: LLMUsage
+  toolCalls?: LLMToolCall[]
   error?: string
   code?: LLMFailureCode
 }
@@ -53,14 +56,14 @@ export interface ILLMProvider {
   /** 非流式生成 */
   generate(
     model: ResolvedModelProfile,
-    messages: Array<{ role: string; content: string }>,
+    messages: ProviderInputMessage[],
     opts: LLMGenerateOptions
   ): Promise<LLMResponse>
 
   /** 流式生成 */
   generateStream(
     model: ResolvedModelProfile,
-    messages: Array<{ role: string; content: string }>,
+    messages: ProviderInputMessage[],
     opts: LLMStreamOptions
   ): Promise<void>
 

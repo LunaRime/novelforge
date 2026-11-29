@@ -11,7 +11,7 @@ import { STRUCTURED_JSON_TEMPERATURE } from '../shared/thinking-level'
  * 用户会连点多次；每次点击都会发出一个 llm:delete-model。
  */
 const deletingModelIds = new Set<string>()
-import type { ModelProfile, LLMModelCandidate, LLMResponse, LLMFailureCode, TokenUsage, ProviderAccount, CredentialInfo, ProviderModelQuery } from '../shared/ipc-channels'
+import type { ModelProfile, LLMModelCandidate, LLMResponse, LLMFailureCode, LLMRequest, LLMToolCall, TokenUsage, ProviderAccount, CredentialInfo, ProviderModelQuery } from '../shared/ipc-channels'
 import type { ModelOverrides } from '../shared/provider-accounts'
 import { normalizeModelProfile } from '../shared/llm-constants'
 import { preflightTextRequest } from '../shared/llm-request-budget'
@@ -20,7 +20,7 @@ import { ModelRouter, type CallPurpose, type ModelRouteConfig, type ModelTier, D
 /** 流式生成的回调 */
 interface StreamCallbacks {
   onChunk?: (chunk: string) => void
-  onDone?: (fullText: string, usage?: TokenUsage) => void
+  onDone?: (fullText: string, usage?: TokenUsage, toolCalls?: LLMToolCall[]) => void
   onError?: (error: string, code?: LLMFailureCode) => void
 }
 
@@ -130,16 +130,16 @@ interface LLMState {
   setDefaultEmbeddingModel: (modelId: string) => void
   /** 非流式生成 */
   generate: (
-    messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+    messages: LLMRequest['messages'],
     modelId?: string,
-    options?: { responseFormat?: { type: string }; thinking?: boolean; priority?: number; temperature?: number; maxTokens?: number }
+    options?: { responseFormat?: { type: string }; thinking?: boolean; priority?: number; temperature?: number; maxTokens?: number; tools?: LLMRequest['tools'] }
   ) => Promise<LLMResponse>
   /** 流式生成 */
   generateStream: (
-    messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+    messages: LLMRequest['messages'],
     callbacks: StreamCallbacks,
     modelId?: string,
-    options?: { responseFormat?: { type: string }; thinking?: boolean; priority?: number; temperature?: number }
+    options?: { responseFormat?: { type: string }; thinking?: boolean; priority?: number; temperature?: number; tools?: LLMRequest['tools'] }
   ) => Promise<string>
   /** 取消生成 */
   cancelGeneration: (requestId: string) => Promise<void>
@@ -398,11 +398,12 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
     const { defaultModelId, models } = get()
     const mid = modelId ?? defaultModelId
     if (!mid) return { success: false, content: '', error: t('error.noDefaultModel') }
-    const budgetError = preflightTextRequest(models.find(model => model.id === mid), messages, options?.maxTokens)
+    const budgetError = preflightTextRequest(models.find(model => model.id === mid), messages, options?.maxTokens, options?.tools)
     if (budgetError) return { success: false, content: '', error: budgetError.message, code: budgetError.code }
     return ipc.invoke('llm:generate', {
       modelId: mid,
       messages,
+      ...(options?.tools?.length ? { tools: options.tools } : {}),
       ...(options?.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
       temperature: resolveRequestTemperature(options),
       responseFormat: options?.responseFormat as { type: 'json_object' | 'text' } | undefined,
@@ -420,7 +421,7 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
     }
 
     // 子 Agent 和工作流在同一次模型选择中完成预检。即使预检通过，主进程仍按实发封套终检。
-    const budgetError = preflightTextRequest(models.find(model => model.id === mid), messages)
+    const budgetError = preflightTextRequest(models.find(model => model.id === mid), messages, undefined, options?.tools)
     if (budgetError) {
       callbacks.onError?.(budgetError.message, budgetError.code)
       return ''
@@ -437,7 +438,8 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
 
     const unsubDone = ipc.on('llm:stream-done', (data) => {
       if (data.requestId === requestId) {
-        callbacks.onDone?.(data.fullText, data.usage)
+        if (data.toolCalls?.length) callbacks.onDone?.(data.fullText, data.usage, data.toolCalls)
+        else callbacks.onDone?.(data.fullText, data.usage)
         cleanup()
       }
     })
@@ -467,6 +469,7 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
     await ipc.invoke('llm:generate-stream', requestId, {
       modelId: mid,
       messages,
+      ...(options?.tools?.length ? { tools: options.tools } : {}),
       stream: true,
       temperature: resolveRequestTemperature(options),
       responseFormat: options?.responseFormat as { type: 'json_object' | 'text' } | undefined,

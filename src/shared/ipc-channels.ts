@@ -700,7 +700,7 @@ export interface LLMChannels {
 
 export interface LLMStreamEvents {
   'llm:stream-chunk': { requestId: string; chunk: string }
-  'llm:stream-done': { requestId: string; fullText: string; usage?: TokenUsage }
+  'llm:stream-done': { requestId: string; fullText: string; usage?: TokenUsage; toolCalls?: LLMToolCall[] }
   'llm:stream-error': { requestId: string; error: string; code?: LLMFailureCode }
 }
 
@@ -742,9 +742,41 @@ export interface FileNode {
   children?: FileNode[]
 }
 
+export interface LLMImageInput {
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp'
+  /** 用户已选择的内联图片，适配器无需访问本地路径或下载外部 URL。 */
+  base64: string
+}
+
+export interface LLMToolCall {
+  id: string
+  name: string
+  arguments: Record<string, unknown>
+  /** 某些 Gemini 模型要求续行时原样带回调用签名。 */
+  thoughtSignature?: string
+}
+
+export interface LLMToolDefinition {
+  name: string
+  description?: string
+  parameters?: Record<string, unknown>
+}
+
+export type LLMInputMessage = {
+  role: 'system' | 'user' | 'assistant'
+  content: string
+  images?: LLMImageInput[]
+  toolCalls?: LLMToolCall[]
+} | {
+  role: 'tool'
+  content: string
+  toolCallId: string
+}
+
 export interface LLMRequest {
   modelId: string
-  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>
+  messages: LLMInputMessage[]
+  tools?: LLMToolDefinition[]
   temperature?: number
   maxTokens?: number
   stream?: boolean
@@ -753,12 +785,13 @@ export interface LLMRequest {
   priority?: number
 }
 
-export type LLMFailureCode = 'context_budget_exceeded'
+export type LLMFailureCode = 'context_budget_exceeded' | 'invalid_request_input'
 
 export interface LLMResponse {
   success: boolean
   content: string
   usage?: TokenUsage
+  toolCalls?: LLMToolCall[]
   error?: string
   code?: LLMFailureCode
 }

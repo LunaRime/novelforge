@@ -9,7 +9,7 @@ export function requestStreamText(request: LLMRequest, signal: AbortSignal): Pro
   signal.throwIfAborted()
   // 文件编辑器的续写等调用直接走 IPC，需在注册流监听前校验同一份请求。
   const model = useLLMStore.getState().models.find(item => item.id === request.modelId)
-  const budgetError = preflightTextRequest(model, request.messages, request.maxTokens)
+  const budgetError = preflightTextRequest(model, request.messages, request.maxTokens, request.tools)
   if (budgetError) return Promise.reject(budgetError)
   return new Promise((resolve, reject) => {
     const requestId = crypto.randomUUID()

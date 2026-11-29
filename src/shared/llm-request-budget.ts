@@ -1,7 +1,7 @@
 import { createModelCapabilitySnapshot, planRequestBudget } from '../core'
 import type { LLMFailureCode, LLMRequest, ModelProfile } from './ipc-channels'
 import { clampMaxTokens } from './llm-constants'
-import { providerTextInput } from './llm-text-input'
+import { LLMNativeInputError, providerRequestInput } from './llm-native-input'
 import { t } from './locale'
 
 const encoder = new TextEncoder()
@@ -17,6 +17,7 @@ export class LLMRequestBudgetError extends Error {
 
 /** 把 IPC 携带的错误码恢复为业务错误，便于调用者区分本地拒绝和厂商失败。 */
 export function llmRequestError(message: string, code?: LLMFailureCode): Error {
+  if (code === 'invalid_request_input') return new LLMNativeInputError()
   return code === 'context_budget_exceeded' ? new LLMRequestBudgetError(message) : new Error(message)
 }
 
@@ -44,10 +45,16 @@ export function planTextRequestOutput(
 
 /** 渲染端合并配置和主进程回传的端点能力。实际发送仍由主进程终检。 */
 export function preflightTextRequest(
-  model: ModelProfile | undefined, messages: LLMRequest['messages'], maxTokens?: number,
-): LLMRequestBudgetError | undefined {
+  model: ModelProfile | undefined, messages: LLMRequest['messages'], maxTokens?: number, tools?: LLMRequest['tools'],
+): LLMRequestBudgetError | LLMNativeInputError | undefined {
   if (!model) return
-  const inputBytes = encoder.encode(JSON.stringify(providerTextInput(model.protocol, messages))).byteLength
-  const output = planTextRequestOutput(model, inputBytes, clampMaxTokens(maxTokens, model.maxTokens), maxTokens === undefined)
-  if (output === undefined) return new LLMRequestBudgetError(t('error.llmContextBudgetExceeded'))
+  try {
+    const { input, imageTokenAdjustment } = providerRequestInput(model.protocol, messages, tools, model.inputTypes?.includes('image'))
+    const inputCost = encoder.encode(JSON.stringify(input)).byteLength + imageTokenAdjustment
+    const output = planTextRequestOutput(model, inputCost, clampMaxTokens(maxTokens, model.maxTokens), maxTokens === undefined)
+    if (output === undefined) return new LLMRequestBudgetError(t('error.llmContextBudgetExceeded'))
+  } catch (error) {
+    if (error instanceof LLMNativeInputError) return error
+    throw error
+  }
 }

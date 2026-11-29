@@ -1,5 +1,6 @@
 import { ILLMProvider, LLMGenerateOptions, LLMResponse, LLMStreamOptions, LLMUsage, ResolvedModelProfile } from './provider.interface'
-import { LLMModelCandidate } from '../../src/shared/ipc-channels'
+import type { LLMModelCandidate, LLMToolCall } from '../../src/shared/ipc-channels'
+import { randomUUID } from 'node:crypto'
 import { readListingJson, toCandidates } from './model-listing'
 import { withRetry, withStreamRetry } from './retry-handler'
 import { logger } from '../utils/logger'
@@ -7,11 +8,22 @@ import { safeErrorMessage } from '../utils/error-utils'
 import { t } from '../../src/shared/locale'
 import { proxyFetch } from '../net/proxy-fetch'
 import { fetchWithTimeout } from '../net/fetch-with-timeout'
-import { geminiTextInput } from '../../src/shared/llm-text-input'
+import { LLMNativeInputError, providerRequestInput, type ProviderInputMessage } from '../../src/shared/llm-native-input'
 import { LLMRequestBudgetError } from '../../src/shared/llm-request-budget'
+import { assertNativeToolCalls, readNativeToolCall } from '../../src/shared/llm-native-response'
 import { rememberModelListing, serializeBudgetedTextRequest, type BudgetedTextRequest } from './request-budget'
 
 export { toGeminiContents } from '../../src/shared/llm-text-input'
+
+type GeminiPart = { text?: string; thought?: boolean; thoughtSignature?: string;
+  functionCall?: { id?: string; name?: string; args?: unknown } }
+
+function readGeminiCall(part: GeminiPart): LLMToolCall {
+  const call = readNativeToolCall(part.functionCall?.id ?? randomUUID(), part.functionCall?.name,
+    part.functionCall?.args ?? {}, part.thoughtSignature)
+  if (!call) throw new LLMNativeInputError()
+  return call
+}
 
 interface GeminiUsage {
   promptTokenCount?: number
@@ -41,20 +53,21 @@ class HttpError extends Error {
   }
 }
 
-function serializeGeminiRequest(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMGenerateOptions) {
-  return serializeBudgetedTextRequest(model, opts, geminiTextInput(messages), maxTokens => ({
+function serializeGeminiRequest(model: ResolvedModelProfile, messages: ProviderInputMessage[], opts: LLMGenerateOptions) {
+  const { input, imageTokenAdjustment } = providerRequestInput('gemini', messages, opts.tools, model.inputTypes?.includes('image'))
+  return serializeBudgetedTextRequest(model, opts, input, maxTokens => ({
     generationConfig: {
       // 思考模式沿用厂商参数映射，在该模式下省略温度。
       ...(opts.thinking ? { thinkingConfig: { includeThoughts: true } } : { temperature: opts.temperature }),
       maxOutputTokens: maxTokens,
       ...(opts.responseFormat?.type === 'json_object' ? { responseMimeType: 'application/json' } : {}),
     },
-  }))
+  }), imageTokenAdjustment)
 }
 
 export class GeminiProvider implements ILLMProvider {
 
-  async generate(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMGenerateOptions): Promise<LLMResponse> {
+  async generate(model: ResolvedModelProfile, messages: ProviderInputMessage[], opts: LLMGenerateOptions): Promise<LLMResponse> {
     let request: BudgetedTextRequest | undefined
     return withRetry(async () => {
       const baseUrl = model.baseUrl.replace(/\/$/, '')
@@ -81,18 +94,22 @@ export class GeminiProvider implements ILLMProvider {
       }
 
       const data = await res.json() as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
+        candidates?: Array<{ content?: { parts?: GeminiPart[] }; finishReason?: string }>
         usageMetadata?: GeminiUsage
       }
 
-      const text = (data.candidates?.[0]?.content?.parts ?? []).filter(part => !part.thought).map(part => part.text ?? '').join('')
+      const parts = data.candidates?.[0]?.content?.parts ?? []
+      const text = parts.filter(part => !part.thought).map(part => part.text ?? '').join('')
+      const toolCalls = parts.filter(part => part.functionCall).map(readGeminiCall)
+      if (toolCalls.length && data.candidates?.[0]?.finishReason !== 'STOP') throw new LLMNativeInputError()
+      assertNativeToolCalls(toolCalls, opts.tools)
       const usage = toUsage(data.usageMetadata)
       prepared.observeUsage(usage)
 
-      if (!text.trim()) return { success: false, content: '', error: t('error.llmEmptyResponse') }
-      return { success: true, content: text, usage }
+      if (!text.trim() && !toolCalls.length) return { success: false, content: '', error: t('error.llmEmptyResponse') }
+      return { success: true, content: text, usage, ...(toolCalls.length ? { toolCalls } : {}) }
     }).catch((error) => {
-      if (error instanceof LLMRequestBudgetError) return { success: false, content: '', error: error.message, code: error.code }
+      if (error instanceof LLMRequestBudgetError || error instanceof LLMNativeInputError) return { success: false, content: '', error: error.message, code: error.code }
       if (error instanceof HttpError) {
         let errorMsg = error.message
         if (error.status === 429) {
@@ -108,7 +125,7 @@ export class GeminiProvider implements ILLMProvider {
     })
   }
 
-  async generateStream(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMStreamOptions): Promise<void> {
+  async generateStream(model: ResolvedModelProfile, messages: ProviderInputMessage[], opts: LLMStreamOptions): Promise<void> {
     let request: BudgetedTextRequest | undefined
     await withStreamRetry(async () => {
       const baseUrl = model.baseUrl.replace(/\/$/, '')
@@ -149,6 +166,8 @@ export class GeminiProvider implements ILLMProvider {
       let failedChunkCount = 0
       let buffer = '' // 跨 read 边界的行缓冲
       let usageMetadata: GeminiUsage | undefined
+      const toolCalls: LLMToolCall[] = []
+      let finishReason: string | undefined
 
       const hasMore = true
       while (hasMore) {
@@ -165,10 +184,13 @@ export class GeminiProvider implements ILLMProvider {
           if (!json) continue
           try {
             const parsed = JSON.parse(json) as {
-              candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
+              candidates?: Array<{ content?: { parts?: GeminiPart[] }; finishReason?: string }>
               usageMetadata?: GeminiUsage
             }
-            for (const part of parsed.candidates?.[0]?.content?.parts ?? []) {
+            const candidate = parsed.candidates?.[0]
+            finishReason = candidate?.finishReason ?? finishReason
+            for (const part of candidate?.content?.parts ?? []) {
+              if (part.functionCall) toolCalls.push(readGeminiCall(part))
               if (!part.text) continue
               if (part.thought) opts.onChunk('<think>' + part.text + '</think>')
               else { fullText += part.text; opts.onChunk(part.text) }
@@ -177,6 +199,7 @@ export class GeminiProvider implements ILLMProvider {
               usageMetadata = { ...usageMetadata, ...parsed.usageMetadata }
             }
           } catch (parseError) {
+            if (parseError instanceof LLMNativeInputError) throw parseError
             failedChunkCount++
             logger.warn('LLM:Stream', t('log.llmStream.chunkParseFailed')
               .replace('{n}', String(failedChunkCount))
@@ -196,11 +219,14 @@ export class GeminiProvider implements ILLMProvider {
       }
       const usage = toUsage(usageMetadata)
       prepared.observeUsage(usage)
-      if (!fullText.trim()) { opts.onError(t('error.llmEmptyResponse')); return }
-      opts.onDone(fullText, usage)
+      if (toolCalls.length && finishReason !== 'STOP') throw new LLMNativeInputError()
+      assertNativeToolCalls(toolCalls, opts.tools)
+      if (!fullText.trim() && !toolCalls.length) { opts.onError(t('error.llmEmptyResponse')); return }
+      if (toolCalls.length) opts.onDone(fullText, usage, toolCalls)
+      else opts.onDone(fullText, usage)
     }).catch((error) => {
       // withStreamRetry 重试耗尽后的最终错误处理
-      if (error instanceof LLMRequestBudgetError) {
+      if (error instanceof LLMRequestBudgetError || error instanceof LLMNativeInputError) {
         opts.onError(error.message, error.code)
       } else if ((error as Error).name === 'AbortError') {
         opts.onError(t('error.generationCancelled'))
