@@ -3,6 +3,7 @@ import type { RuntimeEvent } from '../core'
 import type { ArchivedArtifactCard } from './archived-artifact'
 import type { CompressedBatch } from '../services/agent/archive-codec'
 import type { SubAgentSession } from '../services/agent/subagent/types'
+import type { LLMImageInput } from './ipc-channels'
 
 /** 思考等级（6 级）：quick → swift → balanced → reflective → deep → max */
 export type AgentMode = 'quick' | 'swift' | 'balanced' | 'reflective' | 'deep' | 'max'
@@ -12,6 +13,8 @@ export interface AgentMessage {
   id: string
   role: 'user' | 'assistant' | 'system'
   content: string
+  /** 用户发送的原始图片与消息一起进入归档、分卷及恢复。 */
+  images?: LLMImageInput[]
   createdAt: number
   /** 是否正在流式生成中 */
   streaming?: boolean

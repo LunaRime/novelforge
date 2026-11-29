@@ -144,6 +144,8 @@ export interface AgentEngineDeps {
 
 /** Agent 引擎选项（D6/D7：动态压缩预算等） */
 export interface AgentEngineOptions {
+  /** 当前用户图片与原任务一同保留，工具续行和降级重试共用。 */
+  userImages?: LLMMessage['images']
   /** 模型上下文窗口（tokens，来自 `ModelProfile.contextWindow`）；用于动态压缩预算（Task D7-1 消费） */
   modelContextWindow?: number
   /** 上下文预算百分比（预算 = 窗口 × %，默认 80 = 留 20% 余量防单轮超窗） */
@@ -170,6 +172,7 @@ export interface AgentEngineOptions {
 export interface LLMMessage {
   role: 'system' | 'user' | 'assistant'
   content: string
+  images?: import('../../shared/ipc-channels').LLMImageInput[]
 }
 
 export interface ToolRoundBudgetPressure {
@@ -236,7 +239,7 @@ export async function runAgentLoop(
   let messages: LLMMessage[] = [
     { role: 'system', content: systemPrompt },
     ...historyMessages,
-    { role: 'user', content: userMessage },
+    { role: 'user', content: userMessage, ...(options?.userImages?.length ? { images: options.userImages } : {}) },
   ]
   // 本轮原始任务与有副作用的工具结果必须保留，包含拒绝、失败和成功回执。
   const taskMessage = messages[messages.length - 1]
@@ -244,7 +247,7 @@ export async function runAgentLoop(
   let protectedIndices = new Set([0, messages.length - 1])
   let toolResultIndices = new Set<number>()
   const textBudget = options?.textInputBudget
-  const meter = textBudget && createChatInputMeter(textBudget.protocol, userMessage)
+  const meter = textBudget && createChatInputMeter(textBudget.protocol, userMessage, options?.userImages)
   let fixedInput = meter?.requiredInput(systemPrompt) ?? 0
   // 系统提示与原始任务已一起计量，其余消息按厂商封套计算增量。
   const wireCost = meter && ((message: LLMMessage) => message === systemMessage ? fixedInput

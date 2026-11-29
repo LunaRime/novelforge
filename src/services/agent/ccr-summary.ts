@@ -98,7 +98,7 @@ export async function generateConversationSummary(opts: {
   manual?: { focus?: string; onUsage: (cost: number | null) => void }
 }): Promise<string> {
   const batchText = opts.batch
-    .map(m => `${m.role === 'user' ? t('ccr.roleUser') : t('ccr.roleAssistant')}: ${m.content}`)
+    .map(m => `${m.role === 'user' ? t('ccr.roleUser') : t('ccr.roleAssistant')}: ${m.content}${m.images?.length ? `\n${t('agent.historyImageOmitted')}` : ''}`)
     .join('\n\n')
   // 先解析压缩路由，再取该模型的窗口。缺少压缩路由时沿用调用方模型。
   const { models } = getAgentRuntimePorts()

@@ -20,7 +20,8 @@ import { captureAgentProject, getAgentRuntimePorts, type AgentRuntimePorts } fro
 import { evaluateApproval, loadApprovalRules, appendApprovalRule, ruleFromApproval, type ApprovalDecision } from '../services/agent/approval'
 import type { ChatBranchSnapshot, RuntimeEvent } from '../core'
 import type { ConversationPilotFork, ConversationPilotRead, ConversationPilotWrite } from '../shared/conversation-pilot'
-import type { ModelProfile } from '../shared/ipc-channels'
+import type { LLMImageInput, ModelProfile } from '../shared/ipc-channels'
+import { LLMNativeInputError, providerRequestInput } from '../shared/llm-native-input'
 import { estimateTokens, truncateToTokenBudget, initTokenEngine } from '../services/agent/token-budget'
 import { retrieveContextForQuery, DEFAULT_RAG_CONFIG, getRAGSummary } from '../services/agent/rag-context-provider'
 import { calculateCost } from '../services/llm/prompt-cache'
@@ -174,7 +175,7 @@ interface AgentState {
   /** 设置当前会话使用的模型 */
   setModelId: (modelId: string | null) => void
   /** 发送消息（触发 Agent ReAct 循环） */
-  sendMessage: (content: string) => Promise<void>
+  sendMessage: (content: string, images?: LLMImageInput[]) => Promise<void>
   /** 意图预路由处理（内部）：强命中直接触发工作流并注入汇报消息；弱命中注入澄清；
    *  character 分支返回 { status: 'none', enhancedContent }（不 append 消息，由主流程在 userMsg
    *  构建时替换 content——P0-4）；未命中返回 { status: 'none' } */
@@ -872,7 +873,21 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     if (get().ledgerSessions.has(conv.id)) void get().persistCurrent(conv.id)
   },
 
-  sendMessage: async (content) => {
+  sendMessage: async (content, images) => {
+    if (images?.length) {
+      const selected = resolveChatModelId(get().getActiveConversation())
+      const profile = useLLMStore.getState().models.find(model => model.id === selected)
+      try {
+        // 在归档和出站前拒绝无效附件，避免本地斜杠命令吞掉已选择的图片。
+        if (content.trimStart().startsWith('/')) throw new LLMNativeInputError()
+        providerRequestInput(profile?.protocol, [{ role: 'user', content, images }], [], profile?.inputTypes?.includes('image'))
+      } catch (error) {
+        if (!(error instanceof LLMNativeInputError)) throw error
+        toast.error(error.message)
+        return
+      }
+      if (!content.trim()) content = t('agent.imageOnlyPrompt')
+    }
     const trimmedContent = content.trim()
     if (!trimmedContent) return
     if (isLedgerCommand(trimmedContent)) {
@@ -1096,7 +1111,8 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     // 守卫：/ 前缀输入（/status 穿透分支、未知/自定义 skill 命令改写分支——皆未 return 到达此处）
     // 方案 B：本地分类不再执行任何东西（直出退场）——仅保留无动作产出：ambiguous→澄清、character→增强；
     // 其余 kind 一律返回 none 落 ReAct，由模型经 start_workflow 工具（确认后）执行
-    const intent = !trimmedContent.startsWith('/') ? detectWritingIntent(trimmedContent) : { kind: 'none' as const }
+    // 附图的意图必须由视觉模型判断，避免本地文字澄清提前结束并漏掉附件。
+    const intent = !images?.length && !trimmedContent.startsWith('/') ? detectWritingIntent(trimmedContent) : { kind: 'none' as const }
     let enhancedContent: string | undefined
     try {
       if (intent.kind !== 'none') {
@@ -1132,6 +1148,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       id: genId(),
       role: 'user',
       content: enhancedContent ?? content.trim(),
+      ...(images?.length ? { images: images.map(image => ({ ...image })) } : {}),
       createdAt: Date.now(),
     }
 
@@ -1306,6 +1323,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       }
 
       // 归档只保存结构化引用，预算和实发共用同一个补全后的历史视图。
+      const chatModel = llmStore.models.find(model => model.id === modelId)
       const historyPayloads = new WeakMap<AgentMessage, LLMMessage>()
       const historyPayload = (message: AgentMessage): LLMMessage => {
         const cached = historyPayloads.get(message)
@@ -1317,9 +1335,11 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
             if (call?.status === 'completed' && isAgentResultReference(ref) && ref.conversationId === convId) references.add(ref.uri)
           }
         }
+        const eligibleImages = chatModel?.inputTypes?.includes('image') ? message.images : undefined
         const parts = [message.error ? '' : message.content,
+          message.images?.length && !eligibleImages ? t('agent.historyImageOmitted') : '',
           ...[...references].map(uri => t('engine.previousResultReference').replace('{reference}', uri))]
-        const payload = { role: message.role, content: parts.filter(Boolean).join('\n\n') }
+        const payload = { role: message.role, content: parts.filter(Boolean).join('\n\n'), ...(eligibleImages?.length ? { images: eligibleImages } : {}) }
         historyPayloads.set(message, payload)
         return payload
       }
@@ -1336,9 +1356,8 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
         return tokens
       }
       const totalHistoryTokens = preCompressMessages.reduce((sum, m) => sum + messageTokens(m), 0)
-      const chatModel = llmStore.models.find(model => model.id === modelId)
       const inputLimits = chatModel && getChatInputLimits(chatModel)
-      const meter = chatModel && createChatInputMeter(chatModel.protocol, enrichedUserMessage)
+      const meter = chatModel && createChatInputMeter(chatModel.protocol, enrichedUserMessage, userMsg.images)
       const historyInput = (messages: AgentMessage[]) =>
         messages.reduce((sum, m) => sum + (isHistoryMessage(m) ? meter?.historyInput(historyPayload(m)) ?? 0 : 0), 0)
       const initialHistoryInput = historyInput(preCompressMessages)
@@ -1700,7 +1719,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
           let streamHadText = false
           let text = await new Promise<string>((resolve, reject) => {
             useLLMStore.getState().generateStream(
-              messages.map(m => ({ role: m.role, content: m.content })),
+              messages,
               {
                 onChunk: (chunk) => {
                   if (chunk.trim()) streamHadText = true
@@ -1725,7 +1744,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
           if (!text.trim() && !streamHadText) {
             const fallback = await ipc.invoke('llm:generate', {
               modelId: mid,
-              messages: messages.map(m => ({ role: m.role, content: m.content })),
+              messages,
               priority: 12,
             })
             if (fallback.success && fallback.content?.trim()) {
@@ -2071,6 +2090,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
         // options：模型上下文窗口 + 百分比预算（线③ 后续）；W1 批 2：百分比与上限均按档位策略，
         // 用户显式配置优先。⚠️ 取 contextWindow 而非 maxTokens —— 前者是「输入+输出总容量」
         {
+          userImages: userMsg.images,
           modelContextWindow: chatModel?.contextWindow,
           budgetPercent: prefs.budgetPercent,
           maxMessageBudgetTokens: contextPolicy.historyCeilingTokens,

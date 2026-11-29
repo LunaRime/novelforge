@@ -48,7 +48,8 @@ export function legacyCompactionExperience(conversationId: string, originalHash:
  * 以消息顺序、身份、角色和正文计算压缩依赖指纹。系统消息由请求侧组装，属于独立输入。
  */
 export function computeConversationDependencyHash(conv: { messages: AgentMessage[] }): string {
-  const history = conv.messages.filter(m => m.role !== 'system').map(m => [m.id, m.role, m.content])
+  const history = conv.messages.filter(m => m.role !== 'system').map(m => m.images?.length
+    ? [m.id, m.role, m.content, m.images] : [m.id, m.role, m.content])
   return history.length > 0 ? computePrefixFingerprint(JSON.stringify(history)) : ''
 }
 

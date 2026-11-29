@@ -19,7 +19,7 @@ import {
 } from '../services/agent/prefix-baseline'
 import { t } from '../shared/locale'
 import type { AgentConversation } from './agent-store'
-import type { ModelProfile } from '../shared/ipc-channels'
+import type { LLMImageInput, ModelProfile } from '../shared/ipc-channels'
 import type { ConversationPilotFork, ConversationPilotRead, ConversationPilotWrite, ConversationPilotWriteResult } from '../shared/conversation-pilot'
 import { providerTextInput } from '../shared/llm-text-input'
 
@@ -327,11 +327,12 @@ describe('/compact 命令会话', () => {
   const shortSummary = (['ccr.summarySectionFacts', 'ccr.summarySectionInstructions', 'ccr.summarySectionTasks', 'ccr.summarySectionDecisions'] as const)
     .map(key => t(key)).join('\n\n')
 
-  const seed = async (turns = 4) => {
+  const seed = async (turns = 4, images?: LLMImageInput[]) => {
     const messages: AgentConversation['messages'] = [{ id: 'system', role: 'system', content: '规则', createdAt: 0 }]
     for (let turn = 0; turn < turns; turn++) {
       messages.push(
-        { id: `u${turn}`, role: 'user', content: '这里是一段等待压缩的用户任务。'.repeat(24), createdAt: turn },
+        { id: `u${turn}`, role: 'user', content: '这里是一段等待压缩的用户任务。'.repeat(24), createdAt: turn,
+          ...(turn === 0 && images ? { images } : {}) },
         { id: `a${turn}`, role: 'assistant', content: '这里是一段已经结束的模型回复。'.repeat(24), createdAt: turn },
       )
     }
@@ -344,7 +345,8 @@ describe('/compact 命令会话', () => {
   }
 
   it('试点预览保持无写入，失败后按原事务重试摘要、分卷和候选，恢复时无需重跑模型', async () => {
-    const { conv, generate } = await seed()
+    const { conv, generate } = await seed(4, [{ mimeType: 'image/png',
+      base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aVfoAAAAASUVORK5CYII=' }])
     const store = useAgentStore.getState()
     generate.mockResolvedValueOnce({ success: true, content: `${shortSummary}\n\n[可复用事实]\n- 事务候选` })
     await store.sendMessage('/ledger --enable')
@@ -372,6 +374,7 @@ describe('/compact 命令会话', () => {
     expect(store.getActiveConversation()?.messages).toEqual(conv.messages)
     expect(getWrites().at(-1)?.originals).toBeNull()
     expect(generate).toHaveBeenCalledOnce()
+    expect(JSON.stringify(generate.mock.calls)).toContain(t('agent.historyImageOmitted'))
     expect(mockInvoke.mock.calls.some(([channel]) => channel === 'fs:agent-archive-original-write')).toBe(false)
     expect(archiveFiles.get(conv.id)).toBe(frozen)
   })
@@ -1313,6 +1316,23 @@ describe('sendMessage 意图预路由', () => {
     expect(mockRunAgentLoop).toHaveBeenCalledTimes(1)
     expect(mockRunAgentLoop.mock.calls[0][2]).toBe('创建角色：苏晚晴\n\n创建角色苏晚晴')
     expect(useAgentStore.getState().generating).toBe(false)
+  })
+
+  it('带图的角色请求绕过文字预路由，发送并归档同一份图片', async () => {
+    const store = useAgentStore.getState()
+    useLLMStore.setState({ defaultModelId: 'vision', models: [{
+      id: 'vision', name: 'vision', modelName: 'vision', protocol: 'openai', provider: 'custom',
+      baseUrl: 'https://example.test', maxTokens: 1024, contextWindow: 128000, inputTypes: ['text', 'image'],
+    }] })
+    const conv = store.createConversation({ title: '图片测试' })
+    mockDetect.mockReturnValue({ kind: 'ambiguous', hint: 'character' })
+    const images: LLMImageInput[] = [{ mimeType: 'image/png',
+      base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aVfoAAAAASUVORK5CYII=' }]
+    await store.sendMessage('创建角色', images)
+    expect(mockRunAgentLoop, JSON.stringify(store.getActiveConversation()?.messages.at(-1)?.error)).toHaveBeenCalledOnce()
+    expect(mockRunAgentLoop.mock.lastCall?.[7]).toMatchObject({ userImages: images })
+    await store.persistCurrent(conv.id)
+    expect(parseArchive(archiveFiles.get(conv.id)!)?.messages[0]).toMatchObject({ role: 'user', content: '创建角色', images })
   })
 
   it('M8：character 增强全文作首条消息 → 标题截取增强句首（「更新角色：苏晚晴」而非吞全文）', async () => {

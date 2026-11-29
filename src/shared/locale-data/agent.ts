@@ -296,6 +296,8 @@ export const agentTexts = {
   'agent.noModel': { 'zh-CN': '请先在设置中配置模型', 'en-US': 'Please configure model in settings first', 'ru-RU': 'Настройте модель в параметрах' },
   'agent.stopGen': { 'zh-CN': '停止生成', 'en-US': 'Stop generation', 'ru-RU': 'Остановить' },
   'agent.sendMsg': { 'zh-CN': '发送消息', 'en-US': 'Send message', 'ru-RU': 'Отправить' },
+  'agent.imageOnlyPrompt': { 'zh-CN': '请描述这张图片。', 'en-US': 'Please describe this image.', 'ru-RU': 'Пожалуйста, опишите это изображение.' },
+  'agent.historyImageOmitted': { 'zh-CN': '[图片保存在原消息中，本次只提供文字。]', 'en-US': '[The image is stored with the original message. This request includes text only.]', 'ru-RU': '[Изображение сохранено с исходным сообщением. В этом запросе передан только текст.]' },
   'agent.comingSoon': { 'zh-CN': '即将', 'en-US': 'Coming soon', 'ru-RU': 'Скоро' },
   'agent.aiOutput': { 'zh-CN': '工作流输出', 'en-US': 'Workflow Output', 'ru-RU': 'Вывод рабочего процесса' },
   'agent.aiPanel': { 'zh-CN': 'Agent 对话', 'en-US': 'Agent Chat', 'ru-RU': 'Чат агента' },
