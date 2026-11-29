@@ -100,6 +100,9 @@ describe.each(cases)('$protocol 发送前请求预算', ({ protocol, provider, i
     expect(await provider.generate(richModel, rich, { ...options, tools })).toMatchObject({ success: true })
     const body = JSON.parse(String(vi.mocked(proxyFetch).mock.lastCall?.[1]?.body))
     expect(body.tools).toHaveLength(1)
+    if (protocol === 'gemini') {
+      expect(body.tools[0].functionDeclarations[0]).toEqual({ name: 'inspect', parametersJsonSchema: { type: 'object' } })
+    }
     const serialized = JSON.stringify(body)
     expect(serialized).toContain('iVBORw0KGgo')
     expect(serialized).toContain('call_a')

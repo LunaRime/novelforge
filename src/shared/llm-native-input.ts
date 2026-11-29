@@ -89,7 +89,10 @@ function toolDefinitions(protocol: LLMProtocol | undefined, tools: readonly LLMT
     const { name, description, parameters } = tool
     return { name, description, parameters: parameters ?? { type: 'object' } }
   })
-  if (protocol === 'gemini') return { tools: [{ functionDeclarations: functions }] }
+  // Gemini 的 parameters 使用 OpenAPI 枚举。原始 JSON Schema 放在专用字段，保留关键字和小写类型值。
+  if (protocol === 'gemini') return { tools: [{ functionDeclarations: functions.map(({ name, description, parameters }) => ({
+    name, description, parametersJsonSchema: parameters,
+  })) }] }
   if (protocol === 'anthropic') return { tools: functions.map(({ name, description, parameters }) => ({ name, description, input_schema: parameters })) }
   return { tools: functions.map(definition => ({ type: 'function', function: definition })) }
 }
