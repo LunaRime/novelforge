@@ -13,11 +13,13 @@ import { t } from '../src/shared/locale'
 import type { LLMProtocol } from '../src/shared/llm-protocols'
 import { buildOpenAIUrl } from './llm/url-utils'
 import { fetchWithTimeout } from './net/fetch-with-timeout'
+import { createCredentialCacheFingerprint } from './credentials/cache-fingerprint'
 
 /** 单文本请求缓存，写入超过容量时淘汰最早插入的条目。 */
 const queryCache = new Map<string, { vector: number[]; ts: number }>()
 const QUERY_CACHE_MAX = 500
 const QUERY_CACHE_TTL = 30 * 60 * 1000 // 30 分钟
+const fingerprintQueryCredential = createCredentialCacheFingerprint()
 
 // fetch 超时统一由 net/fetch-with-timeout 的默认值（10s）承担 —— 2026-09-25 移出本文件
 
@@ -110,11 +112,11 @@ export async function generateEmbeddings(
 
   // ⚠️ P2 修复：单文本（查询向量）走缓存——同一查询重复向量化此前每次都发 API 请求
   if (texts.length === 1) {
-    // 同维向量也可能来自不同模型。用请求来源和输入共同生成摘要键，
-    // 既隔离端点的账户路由，缓存键也不保存明文凭据或正文。
-    const key = createHash('sha256')
-      .update(JSON.stringify([protocol, model.baseUrl, model.modelName || '', model.apiKey, texts[0]]))
+    // 同维向量也可能来自不同模型。缓存键由带盐凭据指纹和请求内容摘要组成。
+    const requestHash = createHash('sha256')
+      .update(JSON.stringify([protocol, model.baseUrl, model.modelName || '', texts[0]]))
       .digest('hex')
+    const key = `${fingerprintQueryCredential(model.apiKey)}-${requestHash}`
     const hit = queryCache.get(key)
     if (hit && Date.now() - hit.ts < QUERY_CACHE_TTL) {
       return [hit.vector]

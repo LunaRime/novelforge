@@ -19,7 +19,11 @@ it('主进程重启后仍按原端点凭据执行已核验限制', async () => {
     second.configureModelListingLimits(directory)
     first.rememberModelListing(endpoint, [{ id: model.modelName, maxInputTokens: 2048 }])
     second.rememberModelListing(endpoint, [{ id: model.modelName, maxTokens: 512 }, { id: 'other', contextWindow: 8192 }])
-    expect(readdirSync(directory).map(file => readFileSync(join(directory, file), 'utf8')).sort()).toEqual(['2048', '512', '8192'])
+    const salt = readFileSync(join(directory, 'credential-salt'))
+    expect(salt).toHaveLength(32)
+    const limits = readdirSync(directory).filter(file => file.endsWith('.json'))
+    expect(limits.map(file => readFileSync(join(directory, file), 'utf8')).sort()).toEqual(['2048', '512', '8192'])
+    expect(limits.every(file => /^[0-9a-f]{64}-[0-9a-f]{64}\.(contextWindow|maxInputTokens|maxOutputTokens)\.json$/u.test(file))).toBe(true)
 
     // 用新模块实例模拟重启，随后验证实际服务商发送入口也会读取落盘限制。
     vi.resetModules()

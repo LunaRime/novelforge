@@ -378,7 +378,7 @@ app.whenReady().then(async () => {
   // 公测版（-beta.N）/ 正式版 → 发布日志（INFO 起）
   const logEnv = detectLogEnvironment(Boolean(VITE_DEV_SERVER_URL), app.getVersion())
   installGlobalErrorHandlers(logEnv, app.getVersion())
-  configureModelListingLimits(path.join(app.getPath('userData'), 'model-request-limits-v1'))
+  configureModelListingLimits(path.join(app.getPath('userData'), 'model-request-limits-v2'))
   registerIPCHandlers()
   createWindow()
   logger.info('Main', t('log.main.startupDone').replace('{env}', t(logEnv === LogEnvironment.Dev ? 'log.envDev' : 'log.envRelease')))
