@@ -371,14 +371,14 @@ export function registerLLMController() {
 
   guardedHandle('llm:list-models', async () => {
     const t0 = Date.now()
-    const models = loadModelConfigs().map(model => {
+    const models = await Promise.all(loadModelConfigs().map(async model => {
       const visible = stripApiKey({ ...model })
       delete visible.verifiedRequestLimits
       // 能力只在当前端点与实际凭据匹配时附加，凭据本身留在主进程。
-      const limits = modelListingLimits(model, () => resolveModelKey(model))
+      const limits = await modelListingLimits(model, () => resolveModelKey(model))
       if (limits) visible.verifiedRequestLimits = limits
       return visible
-    })
+    }))
     const ms = Date.now() - t0
     if (ms > SLOW_IPC_MS) logger.warn('LLM', `[list-models] slow ${ms}ms (models=${models.length})`)
     return models

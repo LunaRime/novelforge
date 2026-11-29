@@ -73,7 +73,7 @@ export class GeminiProvider implements ILLMProvider {
       const baseUrl = model.baseUrl.replace(/\/$/, '')
       const url = `${baseUrl}/v1beta/models/${model.modelName}:generateContent`
 
-      const prepared = request ??= serializeGeminiRequest(model, messages, opts)
+      const prepared = request ??= await serializeGeminiRequest(model, messages, opts)
       const res = await proxyFetch(url, {
         method: 'POST',
         headers: {
@@ -131,7 +131,7 @@ export class GeminiProvider implements ILLMProvider {
       const baseUrl = model.baseUrl.replace(/\/$/, '')
       const url = `${baseUrl}/v1beta/models/${model.modelName}:streamGenerateContent?alt=sse`
 
-      const prepared = request ??= serializeGeminiRequest(model, messages, opts)
+      const prepared = request ??= await serializeGeminiRequest(model, messages, opts)
       const res = await proxyFetch(url, {
         method: 'POST',
         headers: {

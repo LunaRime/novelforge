@@ -63,9 +63,9 @@ function readLimit(path: string): number | undefined {
   if (typeof stored === 'number' && Number.isSafeInteger(stored) && stored > 0) return stored
 }
 
-function catalogKey(endpoint: Endpoint, model: string): string {
+async function catalogKey(endpoint: Endpoint, model: string): Promise<string> {
   const route = createHash('sha256').update(JSON.stringify([endpoint.protocol, endpoint.baseUrl.replace(/\/+$/, ''), model])).digest('hex')
-  return `${fingerprintCredential(endpoint.apiKey)}-${route}`
+  return `${await fingerprintCredential(endpoint.apiKey)}-${route}`
 }
 
 function catalogLimits(key: string): VerifiedModelRequestLimits | undefined {
@@ -81,11 +81,11 @@ function catalogLimits(key: string): VerifiedModelRequestLimits | undefined {
 }
 
 /** 保存现有模型发现入口返回的限制。换地址或凭据时重新匹配，生成路径无需额外探测。 */
-export function rememberModelListing(endpoint: Endpoint, models: LLMModelCandidate[]): LLMModelCandidate[] {
+export async function rememberModelListing(endpoint: Endpoint, models: LLMModelCandidate[]): Promise<LLMModelCandidate[]> {
   // 查询别的目录或新响应省略某个字段时，继续执行已核验的限值。
   for (const { id, contextWindow, maxInputTokens, maxTokens } of models) {
     if (contextWindow === undefined && maxInputTokens === undefined && maxTokens === undefined) continue
-    const key = catalogKey(endpoint, id)
+    const key = await catalogKey(endpoint, id)
     const pending = knownLimits.get(key) ?? {}
     const discovered = { contextWindow, maxInputTokens, maxOutputTokens: maxTokens }
     for (const field of capacityFields) {
@@ -108,9 +108,9 @@ export function rememberModelListing(endpoint: Endpoint, models: LLMModelCandida
   return models
 }
 
-export function modelListingLimits(model: Pick<ResolvedModelProfile, 'protocol' | 'baseUrl' | 'modelName'>, resolveKey: () => string) {
+export async function modelListingLimits(model: Pick<ResolvedModelProfile, 'protocol' | 'baseUrl' | 'modelName'>, resolveKey: () => string) {
   if (!knownLimits.size && !catalogDirectory) return undefined
-  const limits = catalogLimits(catalogKey({ ...model, apiKey: resolveKey() }, model.modelName))
+  const limits = catalogLimits(await catalogKey({ ...model, apiKey: resolveKey() }, model.modelName))
   return limits ? { ...limits } : undefined
 }
 
@@ -120,17 +120,17 @@ export interface BudgetedTextRequest {
 }
 
 /** 校验协议转换后的完整输入，并将同一份 JSON 用于实际 HTTP 请求。 */
-export function serializeBudgetedTextRequest(
+export async function serializeBudgetedTextRequest(
   model: ResolvedModelProfile,
   options: Pick<LLMGenerateOptions, 'maxTokens' | 'allowOutputReduction'>,
   input: object,
   parameters: (maxTokens: number) => object,
   imageTokenAdjustment = 0,
-): BudgetedTextRequest {
+): Promise<BudgetedTextRequest> {
   const serializedInput = JSON.stringify(input)
   const inputEstimate = Buffer.byteLength(serializedInput) + imageTokenAdjustment
   // 同名模型经不同协议、端点或凭据路由时，各自记账。用量校准样本只留在内存。
-  const key = catalogKey(model, model.modelName)
+  const key = await catalogKey(model, model.modelName)
   const sample = calibration.get(key)
   const extraTokens = sample && sample.expiresAt > Date.now() ? sample.extraTokens : 0
   const outputTokens = planTextRequestOutput(

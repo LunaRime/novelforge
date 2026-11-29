@@ -44,7 +44,7 @@ export class OpenAIProvider implements ILLMProvider {
     let request: BudgetedTextRequest | undefined
     return withRetry(async () => {
       const url = buildOpenAIUrl(model.baseUrl, 'chat')
-      const prepared = request ??= serializeChatRequest(model, messages, opts, false, url)
+      const prepared = request ??= await serializeChatRequest(model, messages, opts, false, url)
       const res = await proxyFetch(url, {
         method: 'POST',
         headers: {
@@ -121,7 +121,7 @@ export class OpenAIProvider implements ILLMProvider {
     let request: BudgetedTextRequest | undefined
     await withStreamRetry(async () => {
       const url = buildOpenAIUrl(model.baseUrl, 'chat')
-      const prepared = request ??= serializeChatRequest(model, messages, opts, true, url)
+      const prepared = request ??= await serializeChatRequest(model, messages, opts, true, url)
       const res = await proxyFetch(url, {
         method: 'POST',
         headers: {

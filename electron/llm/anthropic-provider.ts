@@ -84,12 +84,12 @@ export function toAnthropicRequest(
   }
 }
 
-function prepareAnthropicRequest(
+async function prepareAnthropicRequest(
   model: ResolvedModelProfile, messages: ProviderInputMessage[], opts: LLMGenerateOptions, stream: boolean,
 ) {
   const { url, headers, body, imageTokenAdjustment } = toAnthropicRequest(model, messages, opts, stream)
   const { messages: contents, system, tools, ...parameters } = body
-  const request = serializeBudgetedTextRequest(model, opts, { messages: contents, system, tools },
+  const request = await serializeBudgetedTextRequest(model, opts, { messages: contents, system, tools },
     maxTokens => ({ ...parameters, max_tokens: maxTokens }), imageTokenAdjustment)
   return { url, headers, ...request }
 }
@@ -257,9 +257,9 @@ function toUsage(usage: AnthropicUsage): LLMUsage {
 
 export class AnthropicProvider implements ILLMProvider {
   async generate(model: ResolvedModelProfile, messages: ProviderInputMessage[], opts: LLMGenerateOptions): Promise<LLMResponse> {
-    let request: ReturnType<typeof prepareAnthropicRequest> | undefined
+    let request: Awaited<ReturnType<typeof prepareAnthropicRequest>> | undefined
     return withRetry(async () => {
-      const req = request ??= prepareAnthropicRequest(model, messages, opts, false)
+      const req = request ??= await prepareAnthropicRequest(model, messages, opts, false)
       const res = await proxyFetch(req.url, {
         method: 'POST',
         headers: req.headers,
@@ -311,9 +311,9 @@ export class AnthropicProvider implements ILLMProvider {
   async generateStream(model: ResolvedModelProfile, messages: ProviderInputMessage[], opts: LLMStreamOptions): Promise<void> {
     // 已输出内容标记：中途断流不得重试（重试会重复推送已输出前缀）
     let emittedAny = false
-    let request: ReturnType<typeof prepareAnthropicRequest> | undefined
+    let request: Awaited<ReturnType<typeof prepareAnthropicRequest>> | undefined
     await withStreamRetry(async () => {
-      const req = request ??= prepareAnthropicRequest(model, messages, opts, true)
+      const req = request ??= await prepareAnthropicRequest(model, messages, opts, true)
       const res = await proxyFetch(req.url, {
         method: 'POST',
         headers: req.headers,

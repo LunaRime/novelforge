@@ -136,7 +136,7 @@ describe('注册与收口', () => {
       provider: 'custom', protocol: 'openai', baseUrl: 'https://limits.example.test', maxTokens: 600,
       contextWindow: 8192, contextWindowSource: 'fallback', purposes: ['generation'] }
     const apiKey = 'fixture-key'
-    rememberModelListing({ ...model, apiKey }, [{ id: model.modelName, contextWindow: 32000, maxInputTokens: 16000, maxTokens: 400 }])
+    await rememberModelListing({ ...model, apiKey }, [{ id: model.modelName, contextWindow: 32000, maxInputTokens: 16000, maxTokens: 400 }])
     expect(await call('llm:save-model', model, apiKey)).toMatchObject({ success: true })
     const [listed] = await call('llm:list-models') as ModelProfile[]
     expect(snapshotModelRequestLimits(listed)).toMatchObject({ contextWindow: 32000, maxInputTokens: 16000, maxOutputTokens: 400 })

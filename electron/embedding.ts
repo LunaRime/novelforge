@@ -116,7 +116,7 @@ export async function generateEmbeddings(
     const requestHash = createHash('sha256')
       .update(JSON.stringify([protocol, model.baseUrl, model.modelName || '', texts[0]]))
       .digest('hex')
-    const key = `${fingerprintQueryCredential(model.apiKey)}-${requestHash}`
+    const key = `${await fingerprintQueryCredential(model.apiKey)}-${requestHash}`
     const hit = queryCache.get(key)
     if (hit && Date.now() - hit.ts < QUERY_CACHE_TTL) {
       return [hit.vector]

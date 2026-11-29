@@ -17,8 +17,8 @@ it('主进程重启后仍按原端点凭据执行已核验限制', async () => {
     vi.resetModules()
     const second = await import('./request-budget')
     second.configureModelListingLimits(directory)
-    first.rememberModelListing(endpoint, [{ id: model.modelName, maxInputTokens: 2048 }])
-    second.rememberModelListing(endpoint, [{ id: model.modelName, maxTokens: 512 }, { id: 'other', contextWindow: 8192 }])
+    await first.rememberModelListing(endpoint, [{ id: model.modelName, maxInputTokens: 2048 }])
+    await second.rememberModelListing(endpoint, [{ id: model.modelName, maxTokens: 512 }, { id: 'other', contextWindow: 8192 }])
     const salt = readFileSync(join(directory, 'credential-salt'))
     expect(salt).toHaveLength(32)
     const limits = readdirSync(directory).filter(file => file.endsWith('.json'))
@@ -29,12 +29,12 @@ it('主进程重启后仍按原端点凭据执行已核验限制', async () => {
     vi.resetModules()
     const reopened = await import('./request-budget')
     reopened.configureModelListingLimits(directory)
-    expect(reopened.modelListingLimits({ ...model, baseUrl: endpoint.baseUrl.slice(0, -1) }, () => endpoint.apiKey))
+    expect(await reopened.modelListingLimits({ ...model, baseUrl: endpoint.baseUrl.slice(0, -1) }, () => endpoint.apiKey))
       .toMatchObject({ maxInputTokens: 2048, maxOutputTokens: 512 })
-    expect(reopened.modelListingLimits(model, () => 'replacement-key')).toBeUndefined()
-    expect(() => reopened.serializeBudgetedTextRequest({ ...model, contextWindow: 8192 } as ResolvedModelProfile,
+    expect(await reopened.modelListingLimits(model, () => 'replacement-key')).toBeUndefined()
+    await expect(reopened.serializeBudgetedTextRequest({ ...model, contextWindow: 8192 } as ResolvedModelProfile,
       { maxTokens: 128 }, { messages: [{ role: 'user', content: 'a'.repeat(3000) }] }, maxTokens => ({ max_tokens: maxTokens }),
-    )).toThrow()
+    )).rejects.toMatchObject({ code: 'context_budget_exceeded' })
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }

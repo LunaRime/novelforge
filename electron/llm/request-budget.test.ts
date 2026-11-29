@@ -248,13 +248,13 @@ describe.each(cases)('$protocol 发送前请求预算', ({ protocol, provider, i
 
   it('查询其他目录或刷新时缺少限值，不会撤销已知的端点硬限制', async () => {
     const selected = { ...model, baseUrl: 'https://retained-caps.example.test' }
-    rememberModelListing(selected, [{ id: selected.modelName, maxInputTokens: inputBytes - 1 }])
+    await rememberModelListing(selected, [{ id: selected.modelName, maxInputTokens: inputBytes - 1 }])
     expect(await provider.generate(selected, messages, options)).toMatchObject({ success: false, code: 'context_budget_exceeded' })
     for (let index = 0; index < 17; index++) {
-      rememberModelListing({ ...selected, baseUrl: `https://other-${index}.example.test` }, [{ id: 'm', maxTokens: 4096 }])
+      await rememberModelListing({ ...selected, baseUrl: `https://other-${index}.example.test` }, [{ id: 'm', maxTokens: 4096 }])
     }
     expect(await provider.generate(selected, messages, options)).toMatchObject({ success: false, code: 'context_budget_exceeded' })
-    rememberModelListing(selected, [{ id: selected.modelName, maxTokens: 300 }])
+    await rememberModelListing(selected, [{ id: selected.modelName, maxTokens: 300 }])
     expect(await provider.generate(selected, messages, options)).toMatchObject({ success: false, code: 'context_budget_exceeded' })
     expect(proxyFetch).not.toHaveBeenCalled()
   })
