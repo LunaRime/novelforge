@@ -1,6 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { planStoryMemoryHierarchy, type StoryMemoryChapter, type StoryMemoryFact, type StoryMemorySummary, type StoryMemoryVolume } from '../../src/core/domain/story-memory-hierarchy'
-import { hasIdentity, isEventSequence } from '../../src/core/domain/source-identity'
+import { hasIdentity, isEventSequence, planStoryMemoryHierarchy, type StoryMemoryChapter, type StoryMemoryHierarchyFact, type StoryMemorySummary, type StoryMemoryVolume } from '../../src/core'
 
 export const HIERARCHY_SCHEMA_V1 = `
   CREATE TABLE memory_hierarchy_generations (
@@ -75,7 +74,7 @@ export class MemoryHierarchy {
       JOIN source_heads h ON h.branch_id=v.branch_id AND h.source_id=v.source_id AND h.revision_id=v.revision_id
       JOIN source_revisions r ON r.branch_id=h.branch_id AND r.source_id=h.source_id AND r.revision_id=h.revision_id
       WHERE v.branch_id=? AND v.status='active' AND d.pov_entity_id IS NULL AND i.kind<>'experience'`).all(branch) as unknown as FactRow[]
-    const facts: StoryMemoryFact[] = rows.map(row => ({ memoryId: row.memory_id, versionId: row.version_id, source: mapSource(row),
+    const facts: StoryMemoryHierarchyFact[] = rows.map(row => ({ memoryId: row.memory_id, versionId: row.version_id, source: mapSource(row),
       text: row.value_text, status: 'active', priority: row.pinned || row.kind === 'rule' ? 'constraint'
         : row.kind === 'event' || row.kind === 'foreshadow' ? 'milestone' : 'detail',
       storyFromSeq: row.story_from_seq, storyToSeq: row.story_to_seq ?? undefined, revealedAtSeq: row.revealed_at_seq ?? undefined }))

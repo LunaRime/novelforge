@@ -14,6 +14,10 @@ import { applyFileImportSettings, installFileImportSettingVersions, readFileImpo
 import { applyImportBlueprints, readImportBlueprintTargets } from '../services/file-import-blueprints'
 import { readFileContinuationContext } from '../services/file-continuation-context'
 import { logger } from '../utils/logger'
+import { captureFileMemorySource, registerFileMemorySourceSession } from '../services/memory-source-file'
+import { reconcileOpenedFileStoryMemory } from '../story-memory/worker'
+import { assertProjectWriteHasNoLinks } from '../security/project-write-path'
+import { projectEditorDraftWorkset } from '../story-memory/draft-worksets'
 
 const candidateRecord = '.novelforge/file-editor.json'
 const identityFile = '.novelforge/draft-identity.json'
@@ -48,6 +52,7 @@ interface FileEditorSession {
   assertCandidate: () => Promise<void>
   inspectKind: Awaited<ReturnType<typeof openProjectInspection>>['kind']
   withLifecycle?: <T>(work: (lifecycle: Lifecycle, db: Database.Database) => Promise<T>) => Promise<T>
+  memoryProjectActive: boolean
   activate?: (assertCurrent: () => void) => Promise<void>
   settingsOffer?: SettingsOffer
   blueprintOffer?: BlueprintOffer
@@ -72,11 +77,16 @@ export function registerFileProjectEditorController() {
     const path = assertPathAllowedForIpc(projectPath, 'read')
     if (!observed.has(sender)) {
       observed.add(sender)
-      sender.once('destroyed', () => { sessions.delete(sender.id); requests.delete(sender.id) })
+      sender.once('destroyed', () => {
+        sessions.delete(sender.id)
+        requests.delete(sender.id)
+        registerFileMemorySourceSession(sender.id, null)
+      })
     }
     const token = randomUUID()
     requests.set(sender.id, token)
     sessions.delete(sender.id)
+    registerFileMemorySourceSession(sender.id, null)
     const reader = await openProjectInspection(path)
     const canonicalPath = await realpath(path)
     const recordText = await reader.readText(candidateRecord)
@@ -114,7 +124,7 @@ export function registerFileProjectEditorController() {
       try {
         return await work(createFileDraftLifecycle(db, repo, identity.projectId, identity.entries, () => {
           if (requests.get(sender.id) !== token) throw new Error('File editor session changed')
-        }), db)
+        }, activation ? canonicalPath : undefined), db)
       }
       finally { db.close() }
     } : undefined
@@ -186,12 +196,29 @@ export function registerFileProjectEditorController() {
           if (relative(canonicalPath, session.canonicalPath) === '') {
             sessions.delete(id)
             requests.delete(id)
+            registerFileMemorySourceSession(id, null)
           }
         }
       })
     } : undefined
-    sessions.set(sender.id, { token, projectId: identity.projectId, projectPath: path, canonicalPath, repo, documentPort,
+    sessions.set(sender.id, { token, projectId: identity.projectId, projectPath: path, canonicalPath, repo, documentPort, memoryProjectActive: Boolean(activation),
       assertCandidate, inspectKind: reader.kind, withLifecycle, activate, agentEdits: new Map() })
+    if (withLifecycle && activation) registerFileMemorySourceSession(sender.id, {
+      projectPath: canonicalPath, projectId: identity.projectId, token, repo, assertCandidate,
+      assertCurrent() {
+        if (requests.get(sender.id) !== token) throw new Error('File editor session changed')
+      },
+      withDb(work) {
+        // 仅打开激活文件项目的固定保留库，重查链接边界后再读取或补登回执。
+        const target = join(canonicalPath, retainedFile)
+        assertProjectWriteHasNoLinks(target, canonicalPath)
+        const db = new Database(target, { fileMustExist: true })
+        try { return work(db) }
+        finally { db.close() }
+      },
+    })
+    const memorySource = captureFileMemorySource(sender.id, token)
+    if (memorySource) void reconcileOpenedFileStoryMemory(memorySource).catch(() => undefined)
     // 默认接在当前稿之后，导入时还会检查迁移历史占用的章号。
     const importStartNumber = withLifecycle ? chapters.reduce((latest, chapter) => Math.max(latest, chapter.number), 0) + 1 : undefined
     return { token, tabs, missing, documents, importStartNumber, canActivate: Boolean(activate),
@@ -327,7 +354,16 @@ export function registerFileProjectEditorController() {
       }
       assertCurrent()
       const content = nextContent(stored.chapter.content)
-      return repo.save({ ...stored.chapter, content, updatedAt: new Date().toISOString() }, { expectedRevision: revision, assertCurrent })
+      const saved = await repo.save({ ...stored.chapter, content, updatedAt: new Date().toISOString() }, { expectedRevision: revision, assertCurrent })
+      if (session.memoryProjectActive) {
+        try {
+          assertCurrent()
+          projectEditorDraftWorkset(session.canonicalPath, session.projectId, { kind: 'file', id, branch: 'main',
+            revision: saved.revision, content: saved.chapter.content, title: saved.chapter.title,
+            receiptId: `file-save:${saved.revision}` })
+        } catch { /* 正文已提交，过期窗口不再更新临时工作集。 */ }
+      }
+      return saved
     })
   }
 

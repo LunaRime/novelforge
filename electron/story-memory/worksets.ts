@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { hasIdentity, isEventSequence } from '../../src/core/domain/source-identity'
+import { hasIdentity, isEventSequence } from '../../src/core'
 
 export const WORKSET_SCHEMA_V1 = `
   CREATE TABLE IF NOT EXISTS memory_worksets (

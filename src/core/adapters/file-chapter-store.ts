@@ -135,6 +135,26 @@ export class FileChapterStore implements ChapterRepo {
     return (await this.scan(false)).map(({ chapter, meta }) => ({ chapter, revision: meta.revision }))
   }
 
+  /** 按已核验的文件名读取单章，避免每次来源复核都扫描全书。 */
+  async readCurrentChapterAt(number: number): Promise<Pick<StoredChapter, 'chapter' | 'revision'> | null> {
+    if (!Number.isSafeInteger(number) || number < 1) throw new ChapterError('invalid-chapter', 'Invalid chapter number')
+    await this.assertProject()
+    const directory = await this.directory(['chapters'], false)
+    const path = join(directory, this.chapterFileName(number))
+    try {
+      await this.assertRegular(path)
+      const text = await fs.readFile(path, 'utf8')
+      const chapter = parseChapter(text)
+      if (chapter.projectId !== this.options.projectId || chapter.number !== number) {
+        throw new ChapterError('project-mismatch', 'Unexpected chapter identity at source locator')
+      }
+      return { chapter, revision: fileRevision(text) }
+    } catch (error) {
+      if (isMissing(error)) return null
+      throw error
+    }
+  }
+
   async byId(id: string): Promise<StoredChapter | null> {
     assertChapterId(id)
     const scanned = await this.scan()

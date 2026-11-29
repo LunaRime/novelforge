@@ -2,12 +2,10 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { hasIdentity, isEventSequence } from '../../src/core/domain/source-identity'
-import type { StoryMemoryFact, StoryMemoryFactView, StoryMemoryQuery, StoryMemorySourceChange } from '../../src/core/domain/story-memory'
+import { hasIdentity, isEventSequence, type StoryMemoryFact, type StoryMemoryFactView, type StoryMemoryQuery, type StoryMemorySourceChange, type StoryMemoryVolume } from '../../src/core'
 import { migrateStoryMemory, storyMemoryTransaction } from './schema'
 import { MemoryWorksets } from './worksets'
 import { MemoryHierarchy } from './hierarchy'
-import type { StoryMemoryVolume } from '../../src/core/domain/story-memory-hierarchy'
 
 const EXTRACTOR_VERSION = 'facts-v1'
 const LEASE_MS = 60_000
@@ -131,6 +129,11 @@ export class StoryMemoryRepository {
       ORDER BY imported_at_ms DESC,candidate_id DESC LIMIT ?`).all(Math.min(100, Math.max(0, limit)))
   }
 
+  listLegacyNames(limit: number): { id: string; name: string }[] {
+    return this.db.prepare(`SELECT candidate_id AS id,name FROM memory_legacy_candidates
+      ORDER BY imported_at_ms DESC,candidate_id DESC LIMIT ?`).all(limit) as { id: string; name: string }[]
+  }
+
   watermark(branch: string): number {
     return Number(this.db.prepare('SELECT max(source_seq) AS seq FROM source_commit_receipts WHERE branch_id=?').get(branch)?.seq ?? 0)
   }
@@ -176,15 +179,17 @@ export class StoryMemoryRepository {
       WHERE branch_id=? AND source_id=? AND status IN ('pending','running','failed')`).run(branch, sourceId)
   }
 
-  claim(branch: string, atMs: number): StoryMemoryClaim | null {
+  claim(branch: string, atMs: number, storySeq?: number): StoryMemoryClaim | null {
     return storyMemoryTransaction(this.db, () => {
       const running = this.db.prepare(`SELECT 1 FROM memory_jobs WHERE status='running' AND lease_until_ms>? LIMIT 1`).get(atMs)
       if (running) return null
       this.db.prepare(`UPDATE memory_jobs SET status='failed',error_code='lease_expired',lease_token=NULL,lease_until_ms=NULL
         WHERE branch_id=? AND status='running' AND lease_until_ms<=? AND attempts>=?`).run(branch, atMs, RETRY_DELAYS.length + 1)
       const row = this.db.prepare(`SELECT j.job_id,j.attempts,c.payload FROM memory_jobs j JOIN source_commit_receipts c ON c.job_id=j.job_id
+        JOIN source_revisions s ON s.branch_id=j.branch_id AND s.source_id=j.source_id AND s.revision_id=j.revision_id
         WHERE j.branch_id=? AND ((j.status='pending' AND j.next_run_at_ms<=?) OR (j.status='running' AND j.lease_until_ms<=?))
-        ORDER BY j.next_run_at_ms,c.source_seq LIMIT 1`).get(branch, atMs, atMs)
+          AND (? IS NULL OR s.story_seq=?) ORDER BY j.next_run_at_ms,c.source_seq LIMIT 1`)
+        .get(branch, atMs, atMs, storySeq ?? null, storySeq ?? null)
       if (!row) return null
       const leaseToken = randomUUID()
       this.db.prepare(`UPDATE memory_jobs SET status='running',attempts=attempts+1,lease_token=?,lease_until_ms=? WHERE job_id=?`)

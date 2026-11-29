@@ -8,6 +8,8 @@ import { DraftSnapshotRepository } from '../repositories/draft-snapshot-reposito
 import { maybeCreateAutoSnapshot } from './draft-snapshot-service'
 import { logger } from '../utils/logger'
 import { captureProjectWriteScope } from './project-write-scope'
+import { mirrorCurrentSqliteMemoryChapter } from './memory-source-sqlite'
+import { updateSqliteDraftWorkset } from './sqlite-draft-worksets'
 
 function autoSnapshot(draftId: number): void {
   try { maybeCreateAutoSnapshot(draftId) }
@@ -34,7 +36,10 @@ export function commitDatabaseDraft(input: DraftContentWrite): DraftWriteResult 
         ...(!changed.conflict ? { error: 'draft-not-found' } : {}) }
     },
   })
-  if (result.success && input.actor === 'user') autoSnapshot(input.draftId)
+  if (result.success) {
+    updateSqliteDraftWorkset(input.draftId)
+    if (input.actor === 'user') autoSnapshot(input.draftId)
+  }
   return result
 }
 
@@ -51,11 +56,18 @@ export function commitDatabaseDraftFinalization(
     const result = commitDraftFinalization(input, {
       atomic: operation => db.transaction(operation)(),
       read: id => DraftRepository.getFull(id),
-      markFinalized: (id, wordCount) => db.prepare(
-        "UPDATE drafts SET status='finalized', word_count=?, updated_at=unixepoch()*1000 WHERE id=? AND status NOT IN ('archived','finalized')",
-      ).run(wordCount, id).changes === 1,
+      markFinalized: (id, wordCount) => {
+        const changed = db.prepare(
+          "UPDATE drafts SET status='finalized', word_count=?, updated_at=unixepoch()*1000 WHERE id=? AND status NOT IN ('archived','finalized')",
+        ).run(wordCount, id).changes === 1
+        if (changed) mirrorCurrentSqliteMemoryChapter(input.chapterNumber)
+        return changed
+      },
     })
-    if (result.success && !result.alreadyFinalized) autoSnapshot(input.draftId)
+    if (result.success) {
+      updateSqliteDraftWorkset(input.draftId)
+      if (!result.alreadyFinalized) autoSnapshot(input.draftId)
+    }
     return result
   } catch (error) {
     return { success: false, error: String(error) }
@@ -88,6 +100,7 @@ export function commitDatabaseFinalizedUnderline(
         return { success: false, error: 'draft-underline-only' }
       }
       const result = DraftRepository.applyContentIfUnchanged(before.id, before.contentHash, before.updatedAt, input.content, before.wordCount)
+      if (result.ok) mirrorCurrentSqliteMemoryChapter(before.chapterNumber)
       return result.ok ? { success: true, chapterNumber: before.chapterNumber } : { success: false, conflict: result.conflict }
     })()
   } catch (error) {
