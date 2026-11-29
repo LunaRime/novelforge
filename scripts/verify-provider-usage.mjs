@@ -94,7 +94,7 @@ async function startFixture(envelopes) {
 const input = process.argv.slice(2)
 const gateway = input[0] === '--gateway'
 const remote = input[0] === '--remote' || gateway
-const selection = gateway ? 'openai' : input[1] ?? 'all'
+const selection = input[1] ?? (gateway ? 'openai' : 'all')
 const protocolsToCheck = selection === 'all' ? Object.keys(protocols) : [selection]
 const positive = value => Number.isSafeInteger(value) && value > 0
 const nonnegative = value => Number.isSafeInteger(value) && value >= 0
@@ -162,9 +162,9 @@ export async function responseProblem(response) {
 }
 
 async function verify() {
-  if ((!remote && input.length) || input.length > (gateway ? 1 : 2)
+  if ((!remote && input.length) || input.length > 2 || (gateway && !['openai', 'anthropic'].includes(selection))
     || protocolsToCheck.some(protocol => !Object.hasOwn(protocols, protocol))) {
-    console.error('用法：node scripts/verify-provider-usage.mjs [--remote [all|openai|anthropic|gemini] | --gateway]')
+    console.error('用法：node scripts/verify-provider-usage.mjs [--remote [all|openai|anthropic|gemini] | --gateway [openai|anthropic]]')
     return 2
   }
   const gatewayUrl = gateway ? gatewayAddress() : undefined
@@ -193,10 +193,15 @@ async function verify() {
     for (const { protocol, key, model } of config) {
       const { className, host, path } = protocols[protocol]
       const baseUrl = gatewayUrl ?? (remote ? `https://${host}` : `http://127.0.0.1:${fixture.address().port}/${protocol}`)
-      const destination = gateway ? adapters.buildOpenAIUrl(baseUrl, 'chat') : baseUrl + (typeof path === 'function' ? path(model) : path)
+      // Anthropic 兼容端点的基础地址可以带 /v1，出站时只拼接一次版本段。
+      const root = gateway && protocol === 'anthropic' ? baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '') : baseUrl
+      const destination = gateway && protocol === 'openai'
+        ? adapters.buildOpenAIUrl(baseUrl, 'chat')
+        : root + (typeof path === 'function' ? path(model) : path)
       let requests = 0
       let status
       let problem
+      let transport
       let maySend = true
       // 每个验收阶段最多放行一次，拒绝自动重试和重定向。
       globalThis.fetch = async (url, options) => {
@@ -205,6 +210,7 @@ async function verify() {
         requests++
         const response = await nativeFetch(url, { ...options, redirect: 'error', signal: options.signal ?? AbortSignal.timeout(25000) })
         status = response.status
+        transport = response.headers.get('content-type')?.includes('text/event-stream') ? 'SSE' : undefined
         problem = await responseProblem(response).catch(() => 'unclassified-http-error')
         return response
       }
@@ -221,9 +227,9 @@ async function verify() {
         onError() { failed = true },
       })
       const passed = !failed && content.trim().length > 0 && usageIsValid(usage)
-      const result = { protocol, ...(remote ? { model } : {}), requests, status, problem, passed }
+      const result = { protocol, ...(remote ? { model } : {}), requests, status, transport, problem, passed }
       if (passed) Object.assign(result, counters(usage))
-      else if (gateway && !failed && status === 200 && !usage) {
+      else if (gateway && protocol === 'openai' && !failed && status === 200 && !usage) {
         // 兼容网关可能省略 SSE 用量，只在这种情况下补一次非流式请求。
         maySend = true
         status = undefined

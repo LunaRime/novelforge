@@ -105,7 +105,7 @@
 
 - [x] 在独立临时库测试 fresh/upgrade、事件追加、revision CAS、blob 引用与事务回滚，并实现会话仓储。
 - [x] 实现旧 archive、originals、rewound 与 subSessions 的影子导入；核对消息/内容 hash，测试损坏原文和未知项目归属。
-- [ ] 完成统一请求预算与能力快照。已覆盖 8K/32K/128K/1M、独立输入和输出上限、未知 tokenizer 回退、CCR 小模型分块、文本发送前校验、目录端点限制和用量回报校准。已加入跨重启快照、图像计量与原生工具封套，兼容网关实发验证已通过文本和图像。Anthropic、Gemini 原生协议尚缺可授权使用的真实端点。
+- [ ] 完成统一请求预算与能力快照。已覆盖 8K/32K/128K/1M、独立输入和输出上限、未知 tokenizer 回退、CCR 小模型分块、文本发送前校验、目录端点限制和用量回报校准。已加入跨重启快照、图像计量与原生工具封套，兼容网关实发验证已通过文本和图像。同一网关也已通过 Anthropic 兼容协议实发，Gemini 原生协议仍缺可授权使用的真实端点。
 - [x] 接入 `/compact` 预览/提交/恢复和自动阈值。手动命令、聊天首轮及工具续行均接入旧归档和试点 SQLite。生产桌面端通过预览、提交、恢复以及自动软硬阈值和实际工具续行验证。
 - [x] 将 engine 每个工具循环与工作流模型调用接入发送前最终校验。主聊天、子 Agent、写稿工作流经同一主进程厂商封套校验，文字工具协议和类型化图片及原生工具请求在各自输入形态下校验。
 - [x] 关闭压缩对 `shared.md` 的直接写入。试点压缩随检查点提交到 outbox，旧会话随已保存的批次登记候选，启用账本时同事务核验与入队。
@@ -175,7 +175,8 @@
 - [x] 图片聊天入口与恢复。选择视觉模型后可从正式聊天面板选择或移除 PNG、JPEG、WebP。本机生产 Vite 页面验证同一张图只出站一次，账本保存原始字节，重新打开页面仍回显。压缩用例验证摘要仅收到保留标记，恢复后原图片与原消息一致。
 - [x] 真实兼容网关回报（`d7464de` 验收脚本）。2026-11-29 用指定 Qwen 网关和 `qwen3.8-flash` 经生产 OpenAI 兼容适配器实发，每个场景一条 SSE 请求。合成文本回报输入 64、输出 45、缓存 0。128×128 合成蓝色 PNG 回报输入 139、输出 39、缓存 0，回复正确识别颜色。另测 `deepseek-v3.2` 返回 404 模型不可用，`kimi-k2.5` 返回 HTTP 403，用户已确认该模型额度耗尽；此前 `qwen3.6-flash` 返回 400 额度或余额错误。
 - [x] 网关错误按机器错误码分类。诊断先读取有界 JSON 错误体，再按已知错误码或消息识别额度、模型不可用和鉴权。只有泛化的 HTTP 403 时标为拒绝访问，测试覆盖同为 HTTP 403 的不同分类。
-- [ ] Anthropic、Gemini 原生协议远端验收。两者已通过本机 HTTP 的正常发送、流式用量回报、校准拒绝、图片封套和工具配对验证，用户提供的网关可验证 OpenAI 兼容协议。
+- [x] Anthropic 兼容协议远端验收。2026-11-29 经千问网关公开的 Anthropic Messages 入口，以生产 Anthropic 适配器发送一次 `qwen3.8-flash` 合成文本，HTTP 200 SSE，输入 64、输出 34、合计 98、缓存 0。模型及服务商为 Qwen。[网关协议文档](https://platform.qianwenai.com/docs/api-reference/chat/anthropic)
+- [ ] Gemini 原生协议远端验收。已通过本机 HTTP 的实际发送、流式用量回报、校准拒绝、图片封套和工具配对验证。已提供的网关有 OpenAI 和 Anthropic 兼容入口，尚未取得可验证的 Gemini 原生端点和凭据。
 - [x] 子 Agent 与写稿工作流文本出站。渲染端按当前模型配置和协议封套预检，预算拒绝通过统一错误码返回。主进程复用同一输出预算，按实际请求体里的文本输入再次校验。`pnpm exec vitest run src/stores/llm-store.temperature.test.ts electron/llm/request-budget.test.ts src/services/workflows/file-import-inference.test.ts src/services/agent/subagent/runner.test.ts src/services/workflows/workflow-utils.test.ts --silent=passed-only` 通过 69 项。
 
 #### P1 手动压缩实施记录
