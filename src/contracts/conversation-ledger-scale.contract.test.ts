@@ -134,6 +134,7 @@ describe('会话账本规模与真实 SQLite 故障', () => {
     expect(count).toBe(messageCount + 1)
   }, 60_000)
 
+  // Windows CI 并行分片时曾耗时 16.8 秒。给 200 次独立落盘与重读预留调度余量。
   it('200 个会话重开后逐一恢复，复用事件 ID 也不会混入其他会话', () => {
     const directory = tempDirectory()
     const repo = open(directory)
@@ -158,7 +159,7 @@ describe('会话账本规模与真实 SQLite 故障', () => {
       expect(restored.readEvents({ ...head, projectId: 'different-project' })).toBeNull()
       expect(restored.readBlob(ref)).toEqual(receipt)
     }
-  }, 15_000)
+  }, 45_000)
 
   it('试点入口导入 10 万条旧消息，压缩、重生成、分叉及打开后仍可复核原文和工具结果', () => {
     const directory = tempDirectory()

@@ -412,7 +412,10 @@ CI 的 Electron binary 默认不下载，所有触达 Electron 的测试须 mock
 - [x] Windows 本地。`pnpm run typecheck`、`pnpm run lint`、`pnpm run typecheck:core`、`pnpm run check:boundaries` 和 `pnpm run build:vite` 均退出 0。`pnpm run test --silent=passed-only --maxWorkers=4` 通过 392 个文件、4,198 项测试，跳过 1 项。`pnpm run test:contracts --silent=passed-only` 通过 11 个文件、80 项契约。Vite 输出了配置弃用、CSS 优化和分包体积告警，生产构建仍成功。
 - [x] Electron 随包 Node 的 SQLite。通过 `ELECTRON_RUN_AS_NODE=1` 用 `node_modules/electron/dist/electron.exe` 执行 `node_modules/vitest/vitest.mjs run src/contracts/conversation-pilot.contract.test.ts src/contracts/conversation-ledger-scale.contract.test.ts electron/controllers/fs-conversation-pilot.test.ts --silent=passed-only`，3 个文件、13 项通过。
 - [x] 2026-11-28 Windows 本地门禁，代码提交 `746314ace1336b4d2ec53011a48e0a74381983e4`。应用与 core 类型检查、Lint、架构边界及 Vite 生产构建均退出 0。全量测试独立以 2 个 worker 运行，392 个文件、4,213 项通过、1 项跳过。与其他门禁并跑时曾遇到文件编辑器集成测试超时。独立契约 11 个文件、82 项通过，Electron 随包 Node 的试点 SQLite 定向验收 3 个文件、16 项通过。Vite 仍报告配置弃用、CSS 优化和分包体积告警。
-- [ ] 远端 CI。本批提交保留在本地分支 `codex/novel-ai-delivery`。2026-11-28 按代码提交 `746314ace1336b4d2ec53011a48e0a74381983e4` 查询，GitHub Actions 没有对应运行记录。
+- [x] 2026-11-29 Windows 本地门禁。类型检查、core 类型检查、Lint、边界检查、Vite 生产构建均退出 0。全量 394 个文件，4,235 项通过、1 项跳过。独立契约 82 项，Electron 随包 Node 定向 50 项通过。脚本的错误码回归及三协议本机 HTTP 通过。Vite 保留配置和分包告警。
+- [x] 三协议真实本机 HTTP 图像与原生工具续行。Electron 随包 Node 对每种协议发送图片及类型化工具定义，读取真实 HTTP 响应中的调用 ID，再发回对应结果。Gemini 续行保留思考签名。每协议两次网络请求，超限时零出站。
+- [x] Windows 分片容量用例等待上限。两次远端运行的 200 会话用例分别耗时 17.1 秒和 16.8 秒，超过原 15 秒。单项上限调为 45 秒，保留真实落盘、重读、数量和逐会话隔离断言。本地容量契约 5 项通过。[首次分片报告](https://github.com/LunaRime/novelforge/actions/runs/46217145189) [复现报告](https://github.com/LunaRime/novelforge/actions/runs/46217345947)
+- [ ] 远端 CI。P1 分支已推送，按修复后的实际 SHA 核验最新 push 事件。
 
 ## 8. 风险与停止条件
 
