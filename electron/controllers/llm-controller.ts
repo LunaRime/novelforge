@@ -2,16 +2,17 @@ import { BrowserWindow } from 'electron'
 import { t } from '../../src/shared/locale'
 import { readJsonFile, writeJsonFile, MODELS_CONFIG_PATH, GLOBAL_CONFIG_PATH, DEFAULT_GLOBAL_CONFIG, readProvidersFile, writeProvidersFile } from '../utils/config-utils'
 import type { ProvidersFileState } from '../utils/config-utils'
-import { ModelProfile, GlobalConfig, ProviderAccount, ProviderModelQuery } from '../../src/shared/ipc-channels'
+import type { ModelProfile, GlobalConfig, ProviderAccount, ProviderModelQuery, LLMRequest } from '../../src/shared/ipc-channels'
 import { MAX_TOKENS_CAP, clampMaxTokens } from '../../src/shared/llm-constants'
 import { syncAccountModels, isModelOfAccount, type ModelOverrides } from '../../src/shared/provider-accounts'
 import { apiKeyFailure, deriveCredentialRef } from '../../src/shared/credential-rules'
 import { readCredentialFile, setStoredValue } from '../credentials/store'
 import { gcOrphanRefs } from '../credentials/gc'
-import { resolveRequestKey, stripApiKey } from '../credentials/resolve'
+import { resolveModelKey, resolveRequestKey, stripApiKey } from '../credentials/resolve'
 import { hasLegacyKey, legacyKeyOf, runCredentialMigration } from '../credentials/migrate'
 import type { LegacyAccount, LegacyModel } from '../credentials/migrate'
 import type { ResolvedModelProfile } from '../llm/provider.interface'
+import { modelListingLimits } from '../llm/request-budget'
 import { serialize } from '../utils/config-write-queue'
 import { builtinCatalogFor, presetModelDefaults } from '../../src/shared/provider-presets'
 import { listOllamaModels } from '../ollama-embedding'
@@ -79,7 +80,12 @@ function loadModelConfigs(): ModelProfile[] {
 
 /** 写 models.json —— v3 T5 起不再加解密：落盘类型里没有可加密的字段了 */
 function saveModelConfigs(models: ModelProfile[]) {
-  writeJsonFile(MODELS_CONFIG_PATH, models)
+  writeJsonFile(MODELS_CONFIG_PATH, models.map(model => {
+    const stored = { ...model }
+    // 设置表单可能带回旧端点的临时能力。保存时仅写模型配置。
+    delete stored.verifiedRequestLimits
+    return stored
+  }))
 }
 
 /**
@@ -187,9 +193,8 @@ function getModelConfig(modelId: string): ResolvedModelProfile | null {
 }
 
 /**
- * 解析并钳制 maxTokens 请求参数（运行时钳制，所有请求通道唯一收口）。
- * 设置页 ModelForm 已钳制保存路径 [1, 131072]，但旧配置/直改 models.json
- * 仍可超限 → 请求 max_tokens 超模型上限 → API 400（"This endpoint's max tokens..."）。
+ * 对普通生成 IPC 应用全局输出参数范围，请求没提供有效值时回退模型配置。
+ * 摘要预算在构造请求时再结合实际模型的独立输出上限收紧额度。
  */
 function resolveMaxTokens(requested: number | undefined, model: ModelProfile): number {
   const raw = requested ?? model.maxTokens
@@ -256,7 +261,7 @@ export function registerLLMController() {
   // 不能只依赖 applyProxyConfig 那几处「LLM 操作前」的调用点
   applyProxyConfig()
 
-  guardedHandle('llm:generate', async (_event, request: { modelId: string; messages: Array<{ role: string; content: string }>; temperature?: number; maxTokens?: number; responseFormat?: { type: string }; thinking?: boolean; priority?: number }) => {
+  guardedHandle('llm:generate', async (_event, request: LLMRequest) => {
     return llmConcurrencyController.execute(
       async () => {
         applyProxyConfig()
@@ -267,7 +272,9 @@ export function registerLLMController() {
         return await provider.generate(model, request.messages, {
           temperature: request.temperature ?? DEFAULT_REQUEST_TEMPERATURE,
           maxTokens: resolveMaxTokens(request.maxTokens, model),
+          allowOutputReduction: request.maxTokens === undefined,
           responseFormat: request.responseFormat,
+          ...(request.tools?.length ? { tools: request.tools } : {}),
           thinking: request.thinking,
         })
       },
@@ -282,7 +289,7 @@ export function registerLLMController() {
     }))
   })
 
-  guardedHandle('llm:generate-stream', async (event, requestId: string, request: { modelId: string; messages: Array<{ role: string; content: string }>; temperature?: number; maxTokens?: number; responseFormat?: { type: string }; thinking?: boolean; priority?: number }) => {
+  guardedHandle('llm:generate-stream', async (event, requestId: string, request: LLMRequest) => {
     applyProxyConfig()
     const model = getModelConfig(request.modelId)
     if (!model) return { requestId, started: false }
@@ -311,7 +318,9 @@ export function registerLLMController() {
           provider.generateStream(model, request.messages, {
             temperature: request.temperature ?? DEFAULT_REQUEST_TEMPERATURE,
             maxTokens: resolveMaxTokens(request.maxTokens, model),
+            allowOutputReduction: request.maxTokens === undefined,
             responseFormat: request.responseFormat,
+            ...(request.tools?.length ? { tools: request.tools } : {}),
             thinking: request.thinking,
             signal: abortController.signal,
             onChunk: (chunk: string) => {
@@ -319,14 +328,14 @@ export function registerLLMController() {
                 win?.webContents.send('llm:stream-chunk', { requestId, chunk })
               }
             },
-            onDone: (fullText: string, usage?: { promptTokens: number; completionTokens: number; totalTokens: number; cachedTokens?: number }) => {
+            onDone: (fullText, usage, toolCalls) => {
               // usage 含真实缓存命中 token（provider 已解析），透传给渲染进程供费用统计
-              win?.webContents.send('llm:stream-done', { requestId, fullText, usage })
+              win?.webContents.send('llm:stream-done', { requestId, fullText, usage, ...(toolCalls?.length ? { toolCalls } : {}) })
               activeStreams.delete(requestId)
               resolve()
             },
-            onError: (error: string) => {
-              win?.webContents.send('llm:stream-error', { requestId, error })
+            onError: (error, code) => {
+              win?.webContents.send('llm:stream-error', { requestId, error, ...(code ? { code } : {}) })
               activeStreams.delete(requestId)
               reject(new Error(error))
             },
@@ -362,8 +371,14 @@ export function registerLLMController() {
 
   guardedHandle('llm:list-models', async () => {
     const t0 = Date.now()
-    // 出站剥离（v3 §4.7）：条目上可能残留的密钥字段一律删掉再回渲染层
-    const models = loadModelConfigs().map(stripApiKey)
+    const models = await Promise.all(loadModelConfigs().map(async model => {
+      const visible = stripApiKey({ ...model })
+      delete visible.verifiedRequestLimits
+      // 能力只在当前端点与实际凭据匹配时附加，凭据本身留在主进程。
+      const limits = await modelListingLimits(model, () => resolveModelKey(model))
+      if (limits) visible.verifiedRequestLimits = limits
+      return visible
+    }))
     const ms = Date.now() - t0
     if (ms > SLOW_IPC_MS) logger.warn('LLM', `[list-models] slow ${ms}ms (models=${models.length})`)
     return models
@@ -519,7 +534,7 @@ export function registerLLMController() {
           return {
             ...base,
             ...(spec.maxTokens !== undefined ? { maxTokens: spec.maxTokens } : {}),
-            ...(spec.contextWindow !== undefined ? { contextWindow: spec.contextWindow } : {}),
+            ...(spec.contextWindow !== undefined ? { contextWindow: spec.contextWindow, contextWindowSource: undefined } : {}),
           }
         }, modelOverrides),
       )
@@ -603,10 +618,11 @@ export function registerLLMController() {
           return {
             success: true,
             models: builtin.map((name) => {
-              const { contextWindow, maxTokens } = presetModelDefaults(credentials.provider, name)
+              const { contextWindow, contextWindowSource, maxTokens } = presetModelDefaults(credentials.provider, name)
               // `name` = 显示名（此处与 id 同串，界面上等宽 id + title 都用它）；
               // `inputTypes` 刻意不编造：采纳时按继承链回落既有条目 → 规格 → ['text']
-              return { id: name, name, contextWindow, maxTokens }
+              // 缺已知窗口时只回传模型规格中的输出字段，采纳后由派生条目保留窗口回退来源。
+              return { id: name, name, maxTokens, ...(contextWindowSource === undefined ? { contextWindow } : {}) }
             }),
           }
         }

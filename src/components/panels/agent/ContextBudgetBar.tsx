@@ -36,12 +36,17 @@ const MAX_ROWS = 6
  *     逐段告警（警告优先于截断）与字符数（挂 `title`，用于定位来源体量）；
  *   - 明细行数上限 6（其余折「其它 N 段」），比 DSH 更早收口 —— 本仓窄面板放不下更多。
  */
-export default function ContextBudgetBar({ usage, tokenEngineDegraded = false }: {
+export default function ContextBudgetBar({ usage, tokenEngineDegraded = false, open: openProp, onOpenChange }: {
   usage: ContextUsage | null
   /** S1：token 引擎降级（启发式）——全部预算按保守口径判定，必须在面板可见 */
   tokenEngineDegraded?: boolean
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
 }) {
-  const [open, setOpen] = useState(false)
+  // 圆环与斜杠命令控制同一浮层，独立使用时仍可在组件内部管理开关。
+  const [localOpen, setLocalOpen] = useState(false)
+  const open = openProp ?? localOpen
+  const setOpen = onOpenChange ?? setLocalOpen
   const anchorRef = useRef<HTMLDivElement>(null)
   const menuRef = useFloatingPosition<HTMLDivElement>(anchorRef, open, { placement: 'above', align: 'end' })
   // 2026-09-25 补：此前这是全仓唯一**既无 Esc 也无点击外部**的自绘浮层——
@@ -105,7 +110,7 @@ export default function ContextBudgetBar({ usage, tokenEngineDegraded = false }:
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
-          onClick={() => setOpen(v => !v)}
+          onClick={() => setOpen(!open)}
           title={t('ccr.clickForDetail')}
           aria-haspopup="dialog"
           aria-expanded={open}
@@ -207,7 +212,7 @@ export default function ContextBudgetBar({ usage, tokenEngineDegraded = false }:
 
           {/* ===== 以下为 NF 保留的口径行（DSH 无对应物）===== */}
 
-          {/* B6 口径诚实：面板值（当前历史全量）与**实发**值（发送前裁剪后）不同时必须分列 */}
+          {/* 全量和裁剪后的历史使用相同本地估算口径。 */}
           {usage.historySentTokens !== undefined
             && usage.historyPanelTokens !== undefined
             && usage.historySentTokens !== usage.historyPanelTokens && (
@@ -215,6 +220,15 @@ export default function ContextBudgetBar({ usage, tokenEngineDegraded = false }:
               {t('ccr.historyPanelVsSent')
                 .replace('{panel}', fmtK(usage.historyPanelTokens))
                 .replace('{sent}', fmtK(usage.historySentTokens))}
+            </div>
+          )}
+
+          {usage.providerInput && (
+            <div className="mt-1 text-micro tabular-nums" style={{ color: 'var(--color-text-secondary)' }}>
+              <div>{t('ccr.providerInput').replace('{tokens}', fmtK(usage.providerInput.promptTokens))}</div>
+              {usage.providerInput.cachedTokens !== undefined && (
+                <div>{t('ccr.providerCachedInput').replace('{tokens}', fmtK(usage.providerInput.cachedTokens))}</div>
+              )}
             </div>
           )}
 

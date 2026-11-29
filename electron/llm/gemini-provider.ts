@@ -1,5 +1,6 @@
-import { ILLMProvider, LLMGenerateOptions, LLMResponse, LLMStreamOptions, ResolvedModelProfile } from './provider.interface'
-import { LLMModelCandidate } from '../../src/shared/ipc-channels'
+import { ILLMProvider, LLMGenerateOptions, LLMResponse, LLMStreamOptions, LLMUsage, ResolvedModelProfile } from './provider.interface'
+import type { LLMModelCandidate, LLMToolCall } from '../../src/shared/ipc-channels'
+import { randomUUID } from 'node:crypto'
 import { readListingJson, toCandidates } from './model-listing'
 import { withRetry, withStreamRetry } from './retry-handler'
 import { logger } from '../utils/logger'
@@ -7,6 +8,40 @@ import { safeErrorMessage } from '../utils/error-utils'
 import { t } from '../../src/shared/locale'
 import { proxyFetch } from '../net/proxy-fetch'
 import { fetchWithTimeout } from '../net/fetch-with-timeout'
+import { LLMNativeInputError, providerRequestInput, type ProviderInputMessage } from '../../src/shared/llm-native-input'
+import { LLMRequestBudgetError } from '../../src/shared/llm-request-budget'
+import { assertNativeToolCalls, readNativeToolCall } from '../../src/shared/llm-native-response'
+import { rememberModelListing, serializeBudgetedTextRequest, type BudgetedTextRequest } from './request-budget'
+
+export { toGeminiContents } from '../../src/shared/llm-text-input'
+
+type GeminiPart = { text?: string; thought?: boolean; thoughtSignature?: string;
+  functionCall?: { id?: string; name?: string; args?: unknown } }
+
+function readGeminiCall(part: GeminiPart): LLMToolCall {
+  const call = readNativeToolCall(part.functionCall?.id ?? randomUUID(), part.functionCall?.name,
+    part.functionCall?.args ?? {}, part.thoughtSignature)
+  if (!call) throw new LLMNativeInputError()
+  return call
+}
+
+interface GeminiUsage {
+  promptTokenCount?: number
+  candidatesTokenCount?: number
+  thoughtsTokenCount?: number
+  toolUsePromptTokenCount?: number
+  totalTokenCount?: number
+  cachedContentTokenCount?: number
+}
+
+function toUsage(usage?: GeminiUsage): LLMUsage | undefined {
+  if (!usage) return undefined
+  // promptTokenCount 已包含缓存输入。思考 token 计入本轮输出用量。
+  const promptTokens = usage.promptTokenCount ?? 0
+  const completionTokens = (usage.candidatesTokenCount ?? 0) + (usage.thoughtsTokenCount ?? 0)
+  return { promptTokens, completionTokens, cachedTokens: usage.cachedContentTokenCount ?? 0,
+    totalTokens: usage.totalTokenCount ?? promptTokens + completionTokens + (usage.toolUsePromptTokenCount ?? 0) }
+}
 
 /** 带 HTTP 状态码的错误对象，用于重试判断 */
 class HttpError extends Error {
@@ -18,71 +53,34 @@ class HttpError extends Error {
   }
 }
 
-/**
- * 将 NovelForge messages 转换为 Gemini 的 contents + systemInstruction。
- * 导出为纯函数便于单元测试（Gemini 只接受单一 systemInstruction）。
- */
-export function toGeminiContents(messages: Array<{ role: string; content: string }>): {
-  contents: Array<{ role: string; parts: Array<{ text: string }> }>
-  systemInstruction?: string
-} {
-  const systemParts: string[] = []
-  const contents: Array<{ role: string; parts: Array<{ text: string }> }> = []
-
-  for (const msg of messages) {
-    if (msg.role === 'system') {
-      // structureForCache 会产生多条 system（systemRole + staticContext 前缀缓存结构）
-      // Gemini API 只接受单一 systemInstruction —— 必须全部合并，
-      // 否则后写覆盖先写会导致 systemRole 丢失（模型无角色约束 → 输出质量下降）
-      systemParts.push(msg.content)
-      continue
-    }
-    contents.push({
-      role: msg.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: msg.content }],
-    })
-  }
-  return {
-    contents,
-    systemInstruction: systemParts.length > 0 ? systemParts.join('\n\n') : undefined,
-  }
+function serializeGeminiRequest(model: ResolvedModelProfile, messages: ProviderInputMessage[], opts: LLMGenerateOptions) {
+  const { input, imageTokenAdjustment } = providerRequestInput('gemini', messages, opts.tools, model.inputTypes?.includes('image'))
+  return serializeBudgetedTextRequest(model, opts, input, maxTokens => ({
+    generationConfig: {
+      // 思考模式沿用厂商参数映射，在该模式下省略温度。
+      ...(opts.thinking ? { thinkingConfig: { includeThoughts: true } } : { temperature: opts.temperature }),
+      maxOutputTokens: maxTokens,
+      ...(opts.responseFormat?.type === 'json_object' ? { responseMimeType: 'application/json' } : {}),
+    },
+  }), imageTokenAdjustment)
 }
 
 export class GeminiProvider implements ILLMProvider {
 
-  async generate(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMGenerateOptions): Promise<LLMResponse> {
+  async generate(model: ResolvedModelProfile, messages: ProviderInputMessage[], opts: LLMGenerateOptions): Promise<LLMResponse> {
+    let request: BudgetedTextRequest | undefined
     return withRetry(async () => {
       const baseUrl = model.baseUrl.replace(/\/$/, '')
       const url = `${baseUrl}/v1beta/models/${model.modelName}:generateContent`
 
-      const { contents, systemInstruction } = toGeminiContents(messages)
-
-      const body: Record<string, unknown> = {
-        contents,
-        generationConfig: {
-          // 思考模式：Gemini 对应 thinkingConfig（此前未映射，思考开关对 Gemini 静默无效）；
-          // 思考时省略 temperature（Gemini 思考模式下 temperature 不生效，与 OpenAI 行为对齐）
-          ...(opts.thinking
-            ? { thinkingConfig: { includeThoughts: true } }
-            : { temperature: opts.temperature }),
-          maxOutputTokens: opts.maxTokens ?? model.maxTokens,
-          // JSON 约束（与 OpenAI response_format 对应）：强制结构化输出，降低幻觉/解析失败
-          ...(opts.responseFormat?.type === 'json_object'
-            ? { responseMimeType: 'application/json' }
-            : {}),
-        },
-      }
-      if (systemInstruction) {
-        body.systemInstruction = { parts: [{ text: systemInstruction }] }
-      }
-
+      const prepared = request ??= await serializeGeminiRequest(model, messages, opts)
       const res = await proxyFetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-goog-api-key': model.apiKey,
         },
-        body: JSON.stringify(body),
+        body: prepared.body,
       })
 
       if (!res.ok) {
@@ -96,21 +94,22 @@ export class GeminiProvider implements ILLMProvider {
       }
 
       const data = await res.json() as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
-        usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number }
+        candidates?: Array<{ content?: { parts?: GeminiPart[] }; finishReason?: string }>
+        usageMetadata?: GeminiUsage
       }
 
-      const text = (data.candidates?.[0]?.content?.parts ?? []).filter(part => !part.thought).map(part => part.text ?? '').join('')
-      const usage = data.usageMetadata ? {
-        promptTokens: data.usageMetadata.promptTokenCount ?? 0,
-        completionTokens: data.usageMetadata.candidatesTokenCount ?? 0,
-        totalTokens: data.usageMetadata.totalTokenCount ?? 0,
-        cachedTokens: 0, // Gemini 无缓存命中计数字段（缓存机制不同）
-      } : undefined
+      const parts = data.candidates?.[0]?.content?.parts ?? []
+      const text = parts.filter(part => !part.thought).map(part => part.text ?? '').join('')
+      const toolCalls = parts.filter(part => part.functionCall).map(readGeminiCall)
+      if (toolCalls.length && data.candidates?.[0]?.finishReason !== 'STOP') throw new LLMNativeInputError()
+      assertNativeToolCalls(toolCalls, opts.tools)
+      const usage = toUsage(data.usageMetadata)
+      prepared.observeUsage(usage)
 
-      if (!text.trim()) return { success: false, content: '', error: t('error.llmEmptyResponse') }
-      return { success: true, content: text, usage }
+      if (!text.trim() && !toolCalls.length) return { success: false, content: '', error: t('error.llmEmptyResponse') }
+      return { success: true, content: text, usage, ...(toolCalls.length ? { toolCalls } : {}) }
     }).catch((error) => {
+      if (error instanceof LLMRequestBudgetError || error instanceof LLMNativeInputError) return { success: false, content: '', error: error.message, code: error.code }
       if (error instanceof HttpError) {
         let errorMsg = error.message
         if (error.status === 429) {
@@ -126,38 +125,20 @@ export class GeminiProvider implements ILLMProvider {
     })
   }
 
-  async generateStream(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMStreamOptions): Promise<void> {
+  async generateStream(model: ResolvedModelProfile, messages: ProviderInputMessage[], opts: LLMStreamOptions): Promise<void> {
+    let request: BudgetedTextRequest | undefined
     await withStreamRetry(async () => {
       const baseUrl = model.baseUrl.replace(/\/$/, '')
       const url = `${baseUrl}/v1beta/models/${model.modelName}:streamGenerateContent?alt=sse`
 
-      const { contents, systemInstruction } = toGeminiContents(messages)
-
-      const body: Record<string, unknown> = {
-        contents,
-        generationConfig: {
-          // 思考模式 → thinkingConfig（与 generate 对齐）
-          ...(opts.thinking
-            ? { thinkingConfig: { includeThoughts: true } }
-            : { temperature: opts.temperature }),
-          maxOutputTokens: opts.maxTokens ?? model.maxTokens,
-          // JSON 约束（与 OpenAI response_format 对应）：强制结构化输出，降低幻觉/解析失败
-          ...(opts.responseFormat?.type === 'json_object'
-            ? { responseMimeType: 'application/json' }
-            : {}),
-        },
-      }
-      if (systemInstruction) {
-        body.systemInstruction = { parts: [{ text: systemInstruction }] }
-      }
-
+      const prepared = request ??= await serializeGeminiRequest(model, messages, opts)
       const res = await proxyFetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-goog-api-key': model.apiKey,
         },
-        body: JSON.stringify(body),
+        body: prepared.body,
         signal: opts.signal,
       })
 
@@ -184,7 +165,9 @@ export class GeminiProvider implements ILLMProvider {
       let fullText = ''
       let failedChunkCount = 0
       let buffer = '' // 跨 read 边界的行缓冲
-      let usage: { promptTokens: number; completionTokens: number; totalTokens: number } | undefined
+      let usageMetadata: GeminiUsage | undefined
+      const toolCalls: LLMToolCall[] = []
+      let finishReason: string | undefined
 
       const hasMore = true
       while (hasMore) {
@@ -201,22 +184,22 @@ export class GeminiProvider implements ILLMProvider {
           if (!json) continue
           try {
             const parsed = JSON.parse(json) as {
-              candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
-              usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number }
+              candidates?: Array<{ content?: { parts?: GeminiPart[] }; finishReason?: string }>
+              usageMetadata?: GeminiUsage
             }
-            for (const part of parsed.candidates?.[0]?.content?.parts ?? []) {
+            const candidate = parsed.candidates?.[0]
+            finishReason = candidate?.finishReason ?? finishReason
+            for (const part of candidate?.content?.parts ?? []) {
+              if (part.functionCall) toolCalls.push(readGeminiCall(part))
               if (!part.text) continue
               if (part.thought) opts.onChunk('<think>' + part.text + '</think>')
               else { fullText += part.text; opts.onChunk(part.text) }
             }
             if (parsed.usageMetadata) {
-              usage = {
-                promptTokens: parsed.usageMetadata.promptTokenCount ?? 0,
-                completionTokens: parsed.usageMetadata.candidatesTokenCount ?? 0,
-                totalTokens: parsed.usageMetadata.totalTokenCount ?? 0,
-              }
+              usageMetadata = { ...usageMetadata, ...parsed.usageMetadata }
             }
           } catch (parseError) {
+            if (parseError instanceof LLMNativeInputError) throw parseError
             failedChunkCount++
             logger.warn('LLM:Stream', t('log.llmStream.chunkParseFailed')
               .replace('{n}', String(failedChunkCount))
@@ -234,11 +217,18 @@ export class GeminiProvider implements ILLMProvider {
       if (failedChunkCount > 0) {
         logger.warn('LLM:Stream', t('log.llmStream.chunkParseFailures').replace('{n}', String(failedChunkCount)))
       }
-      if (!fullText.trim()) { opts.onError(t('error.llmEmptyResponse')); return }
-      opts.onDone(fullText, usage)
+      const usage = toUsage(usageMetadata)
+      prepared.observeUsage(usage)
+      if (toolCalls.length && finishReason !== 'STOP') throw new LLMNativeInputError()
+      assertNativeToolCalls(toolCalls, opts.tools)
+      if (!fullText.trim() && !toolCalls.length) { opts.onError(t('error.llmEmptyResponse')); return }
+      if (toolCalls.length) opts.onDone(fullText, usage, toolCalls)
+      else opts.onDone(fullText, usage)
     }).catch((error) => {
       // withStreamRetry 重试耗尽后的最终错误处理
-      if ((error as Error).name === 'AbortError') {
+      if (error instanceof LLMRequestBudgetError || error instanceof LLMNativeInputError) {
+        opts.onError(error.message, error.code)
+      } else if ((error as Error).name === 'AbortError') {
         opts.onError(t('error.generationCancelled'))
       } else if (error instanceof HttpError) {
         let errorMsg = error.message
@@ -278,9 +268,10 @@ export class GeminiProvider implements ILLMProvider {
     const data = (await readListingJson(res)) as { models?: Array<Record<string, unknown>> }
     // Gemini 的规格字段：inputTokenLimit / outputTokenLimit（由 model-listing 的多拼写表覆盖）；
     // name 需剥 `models/` 前缀
-    return toCandidates(
+    const models = toCandidates(
       data.models ?? [],
       (e) => (typeof e.name === 'string' ? e.name.replace(/^models\//, '') : undefined),
     )
+    return rememberModelListing({ ...credentials, protocol: 'gemini' }, models)
   }
 }

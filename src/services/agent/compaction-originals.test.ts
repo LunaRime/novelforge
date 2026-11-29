@@ -78,6 +78,38 @@ describe('分卷存储（compaction-originals）', () => {
     expect(await readBatchOriginal('c1', 1)).toBeNull()
   })
 
+  it.each(['{broken', '', '{"version":2,"batches":{}}', '{"version":1,"batches":[]}'])(
+    '拒绝覆盖无法读取的分卷 %j',
+    async content => {
+      files.c1 = content
+      expect(await writeBatchOriginal('c1', 2, [msg('new')])).toBe(false)
+      expect(files.c1).toBe(content)
+    },
+  )
+
+  it('读失败时不以空分卷覆盖已有批次', async () => {
+    await writeBatchOriginal('c1', 1, [msg('old')])
+    const saved = files.c1
+    invokeMock.mockResolvedValueOnce({ success: false })
+    expect(await writeBatchOriginal('c1', 2, [msg('new')])).toBe(false)
+    expect(files.c1).toBe(saved)
+  })
+
+  it('没有明确的写盘成功回执时报告失败', async () => {
+    invokeMock.mockResolvedValueOnce({ success: true, content: null })
+    invokeMock.mockResolvedValueOnce(null)
+    expect(await writeBatchOriginal('c1', 1, [msg('m1')])).toBe(false)
+  })
+
+  it('同一会话并发新增批次时保留两批原文', async () => {
+    const results = await Promise.all([
+      writeBatchOriginal('c1', 1, [msg('a')]),
+      writeBatchOriginal('c1', 2, [msg('b')]),
+    ])
+    expect(results).toEqual([true, true])
+    expect(JSON.parse(files.c1).batches).toEqual({ 1: [msg('a')], 2: [msg('b')] })
+  })
+
   it('删除会话 → 分卷清空', async () => {
     await writeBatchOriginal('c1', 1, [msg('m1')])
     await deleteAllOriginals('c1')

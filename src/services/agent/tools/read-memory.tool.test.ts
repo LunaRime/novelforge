@@ -7,7 +7,6 @@ import { installRendererAgentPorts } from '../../agent-adapters/renderer-agent-p
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { readMemoryTool } from './read-memory.tool'
-import { buildSharedFile } from '../../memory/shared-memory'
 import { t } from '../../../shared/locale'
 
 const LIST = [
@@ -19,7 +18,7 @@ const LIST = [
 const BODIES: Record<string, string> = {
   'book-state.md': '---\nload_mode: manual\n---\n# 全书精要\n\n主角是苏晚晴，复仇线为主。',
   'chapters-001-015.md': '---\nrange: 001-015\n---\n\n# 章节记忆 001-015\n\n## 第 1 章 · 开局\n- 关键事件：主角觉醒',
-  'shared.md': buildSharedFile(['用户偏好爽文节奏', '主角名苏晚晴']),
+  'shared.md': '---\ntype: shared\n---\n\n# 跨会话可复用事实\n- 用户偏好爽文节奏\n- 主角名苏晚晴',
 }
 
 beforeEach(() => {

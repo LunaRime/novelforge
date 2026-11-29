@@ -70,10 +70,7 @@ export interface SearchResult {
   source?: 'vector' | 'fts'
 }
 
-/**
- * L2 归一化（P0 修复：检索度量统一——OpenAI 原始 embedding 未归一化、LLM 兜底向量已归一化，
- * 混库后 1/(1+d) 分数域断裂；归一化后 L2 距离 ∈[0,2]，相似度 = 1 - d/2 可解释）
- */
+/** 将有限非零向量变为单位向量，供同一嵌入空间内度量使用。零向量或非有限范数沿用原值。 */
 export function normalizeVector(v: number[]): number[] {
   const norm = Math.sqrt(v.reduce((s, x) => s + x * x, 0))
   if (norm === 0 || !Number.isFinite(norm)) return v
@@ -404,7 +401,7 @@ export async function addChunks(
         chapterNumber: metadata?.chapterNumber,
         chapterTitle: metadata?.chapterTitle,
       }
-      // 如果有向量，附加到记录上（⚠️ P0：统一 L2 归一化——混库后度量空间一致）
+      // 写入端与查询端均使用单位向量，空间身份仍由生成来源决定。
       if (vectors && vectors[i] && vectors[i].length > 0) {
         record.vector = normalizeVector(vectors[i])
       }
@@ -858,7 +855,8 @@ export async function searchWithScope(
       return out
     }
 
-    // 通道 1：向量检索（查询端归一化；相似度 = 1 - d/2，归一化后 L2 距离 ∈[0,2]）
+    // LanceDB 的 L2 查询返回平方距离。单位向量的平方距离在 [0,4]，
+    // 余弦为 1 - 平方距离 / 2，现有评分将负余弦截断为 0。
     let vectorChannel: ChannelHit[] = []
     if (queryVector && queryVector.length > 0) {
       try {
@@ -868,8 +866,8 @@ export async function searchWithScope(
         vectorChannel = dedupeChannel(
           (results as Array<{ text: string; _distance?: number; fileName: string }>)
             .map(r => {
-              const dist = r._distance ?? 0
-              const similarity = Math.max(0, Math.min(1, 1 - dist / 2))
+              const squaredL2Distance = r._distance ?? 0
+              const similarity = Math.max(0, Math.min(1, 1 - squaredL2Distance / 2))
               return { key: r.text, score: similarity, fileName: r.fileName, source: 'vector' as const }
             })
             .sort((a, b) => b.score - a.score),

@@ -3,7 +3,7 @@ name: Build & Lint
 on:
   push:
     # 独立验证分支可以实跑 push CI，方便在合入 master 前检查变更。
-    branches: [ "master", "codex/ci-parallel" ]
+    branches: [ "master", "codex/ci-parallel", "codex/novel-ai-delivery" ]
     tags: [ "v*" ]
     # docs-only 推送跳过（文档不触达构建/测试；tag 推送不受 paths 过滤影响）
     paths-ignore:

@@ -1,5 +1,6 @@
 import type { WorkflowContext, StepCallbacks, WorkflowStep } from '../../../stores/workflow-store'
 import { t } from '../../../shared/locale'
+import { llmRequestError } from '../../../shared/llm-request-budget'
 import { STRUCTURED_JSON_TEMPERATURE } from '../../../shared/thinking-level'
 import { useLLMStore } from '../../../stores/llm-store'
 import type { CallPurpose } from '../../llm/model-router'
@@ -69,9 +70,8 @@ export abstract class BaseWorkflowCommand<TResult = string> {
     context?: WorkflowContext
   ): Promise<string> {
     const llmStore = useLLMStore.getState()
-    if (!llmStore.defaultModelId) throw new Error(t('error.noDefaultModel'))
 
-    // 路由优先，默认模型兜底（三层路由此前只对 generate-multi-drafts 生效）
+    // 同一个路由模型用于实际发送、请求预算校验和费用记录。
     const modelId = llmStore.getModelForPurpose(options?.purpose ?? 'default')
     if (!modelId) throw new Error(t('error.noDefaultModel'))
     const model = llmStore.models.find(m => m.id === modelId)
@@ -213,13 +213,13 @@ export abstract class BaseWorkflowCommand<TResult = string> {
             callbacks.setProgress(90)
             resolve(cleaned)
           },
-          onError: (err) => {
+          onError: (err, code) => {
             cleanup()
             logLLMCall(false, err || t('log.render.llmStreamFailed'))
-            reject(new Error(err || t('log.render.llmStreamFailed')))
+            reject(llmRequestError(err || t('log.render.llmStreamFailed'), code))
           }
         },
-        undefined,
+        modelId,
         { ...options, temperature }
       ).then(reqId => {
         streamRequestId = reqId

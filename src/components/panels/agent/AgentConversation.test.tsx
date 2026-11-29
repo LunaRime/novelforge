@@ -12,6 +12,7 @@ import { describe, it, expect, beforeEach, beforeAll, vi } from 'vitest'
 import { createRoot, type Root } from 'react-dom/client'
 import { act } from 'react'
 import AgentConversation from './AgentConversation'
+import CompressedBatchCard from './CompressedBatchCard'
 import WorkflowProgressEntry from './WorkflowProgressEntry'
 import BottomPanel from '../BottomPanel'
 import { useWorkflowStore, type WorkflowRun } from '../../../stores/workflow-store'
@@ -41,6 +42,23 @@ function render(ui: React.ReactElement): { container: HTMLElement; root: Root } 
   act(() => { root.render(ui) })
   return { container, root }
 }
+
+it.each([
+  { originalCount: 4, original: [], expected: t('ccr.compressedNotice').replace('{n}', '4') },
+  { original: [{ id: 'old', role: 'user' as const, content: '旧消息', createdAt: 1 }], expected: t('ccr.compressedNotice').replace('{n}', '1') },
+  { original: [], expected: '已折叠历史' },
+])('按已知消息条数展示折叠历史并兼容旧归档', ({ original, originalCount, expected }) => {
+  const { container, root } = render(<CompressedBatchCard batch={{
+    batch: 1, summary: '测试摘要', original, originalCount, originalTokens: 1064, compressedAt: 1,
+  }} />)
+  try {
+    expect(container.textContent).toContain(expected)
+    expect(container.textContent).not.toContain(t('ccr.compressedNotice').replace('{n}', '1064'))
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+  }
+})
 
 it('restores the recalled conversation draft and reading position only within the same project session', () => {
   useProjectStore.setState({ currentProject: null, projectSession: 10 })
@@ -161,6 +179,44 @@ describe('AgentConversation 预算条记忆段（F3）', () => {
     const parts = raw.split(',')
     return parts[1] === undefined ? -1 : Number(parts[1])
   }
+
+  it('/context 在空会话和生成中的会话打开同样的明细，不添加消息', async () => {
+    const conversation: AgentConv = {
+      id: 'context-command', title: '上下文命令', modelId: null, createdAt: 1, updatedAt: 1,
+      messages: [{ id: 'previous', role: 'user', content: '已有对话', createdAt: 1 }],
+    }
+    useAgentStore.setState({ conversations: [conversation], activeConversationId: null, showHistory: false, memoryView: false, generating: false })
+    const view = render(<AgentConversation />)
+    const dialog = () => view.container.querySelector('[role="dialog"]')
+    try {
+      await act(async () => { await useAgentStore.getState().sendMessage('/context') })
+      expect(dialog()).not.toBeNull()
+      expect(view.container.querySelector('[data-budget-rows]')).not.toBeNull()
+      expect(useAgentStore.getState().activeConversationId).toBeNull()
+      expect(useAgentStore.getState().conversations).toEqual([conversation])
+      act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+      expect(dialog()).toBeNull()
+
+      act(() => useAgentStore.getState().selectConversation(conversation.id))
+      act(() => useAgentStore.setState({ generating: true }))
+      const textarea = view.container.querySelector('textarea')!
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, '/context')
+        textarea.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await act(async () => { view.container.querySelector<HTMLButtonElement>('.nf-agent-send')!.click() })
+      expect(dialog()).not.toBeNull()
+      expect(useAgentStore.getState().generating).toBe(true)
+      expect(useAgentStore.getState().getActiveConversation()?.messages).toEqual(conversation.messages)
+
+      act(() => useProjectStore.setState(state => ({ projectSession: state.projectSession + 1 })))
+      expect(dialog()).toBeNull()
+    } finally {
+      act(() => view.root.unmount())
+      view.container.remove()
+      useAgentStore.setState({ generating: false, conversations: [], activeConversationId: null, contextDetails: null })
+    }
+  })
 
   it('async 加载后记忆段反映 M2 真实值（与注入共用数据源）', async () => {
     const conv = useAgentStore.getState().createConversation({ title: 'T' })

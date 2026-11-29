@@ -8,6 +8,8 @@ import { createParser } from 'eventsource-parser'
 import type { InternalStreamAdapter, InternalStreamEvent, InternalStreamFinishReason } from '../../src/shared/llm-stream-events'
 import type { LLMUsage } from './provider.interface'
 import { logger } from '../utils/logger'
+import { readNativeToolCall } from '../../src/shared/llm-native-response'
+import { t } from '../../src/shared/locale'
 
 interface ToolBuffer {
   id: string
@@ -33,6 +35,7 @@ export class OpenAICompatibleStreamAdapter implements InternalStreamAdapter {
   private parser: ReturnType<typeof createParser>
   private started = false
   private finished = false
+  private choiceFinished = false
   private finishReason: InternalStreamFinishReason = 'stop'
   private usage: LLMUsage | undefined
   private readonly tools = new Map<number, ToolBuffer>()
@@ -55,6 +58,7 @@ export class OpenAICompatibleStreamAdapter implements InternalStreamAdapter {
   }
 
   private handlePayload(payload: Record<string, unknown>): void {
+    if (this.finished) return
     if (payload.error) {
       const err = payload.error as { message?: string; code?: string; status?: number }
       const status = Number(err.status ?? 0)
@@ -68,6 +72,8 @@ export class OpenAICompatibleStreamAdapter implements InternalStreamAdapter {
     }
 
     this.usage = mapUsage(payload.usage as Record<string, unknown> | undefined) ?? this.usage
+    // finish_reason 结束内容，官方用量可能位于下一帧。等到 [DONE] 或 EOF 再交付最终回执。
+    if (this.choiceFinished) return
 
     const choices = payload.choices as Array<Record<string, unknown>> | undefined
     const choice = choices?.[0]
@@ -105,8 +111,10 @@ export class OpenAICompatibleStreamAdapter implements InternalStreamAdapter {
 
     const finish = choice.finish_reason
     if (typeof finish === 'string') {
-      this.finishReason = this.tools.size > 0 ? 'tool_use' : finish === 'length' ? 'length' : 'stop'
-      this.completeToolsAndFinish()
+      // 部分兼容端点以 stop 结束工具回合，长度截断仍按原始结束原因处理。
+      this.finishReason = finish === 'tool_calls' || finish === 'tool_use' || (finish === 'stop' && this.tools.size > 0) ? 'tool_use'
+        : finish === 'length' ? 'length' : 'stop'
+      this.choiceFinished = true
     }
   }
 
@@ -115,10 +123,18 @@ export class OpenAICompatibleStreamAdapter implements InternalStreamAdapter {
   private completeToolsAndFinish(): void {
     if (this.finished) return
     this.finished = true
+    // 只有完整工具回合才可以执行，长度截断和无结束帧的 EOF 都拒绝交付调用。
+    if (this.tools.size && (!this.choiceFinished || this.finishReason !== 'tool_use')) {
+      this.events.push({ type: 'error', message: t('error.llmInvalidNativeInput'), retryable: false })
+      return
+    }
     for (const tool of this.tools.values()) {
-      let args: unknown = {}
-      try { args = tool.args ? JSON.parse(tool.args) : {} } catch { args = {} }
-      this.events.push({ type: 'tool_call_complete', id: tool.id, name: tool.name, args })
+      const call = readNativeToolCall(tool.id, tool.name, tool.args)
+      if (!call) {
+        this.events.push({ type: 'error', message: t('error.llmInvalidNativeInput'), retryable: false })
+        return
+      }
+      this.events.push({ type: 'tool_call_complete', id: call.id, name: call.name, args: call.arguments })
     }
     this.events.push({ type: 'finish', reason: this.finishReason, usage: this.usage })
   }

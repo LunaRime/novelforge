@@ -10,6 +10,8 @@ import type { skillRegistry } from './skill-registry'
 
 /** Capabilities consumed by the renderer agent. No Zustand state/actions escape this contract. */
 export interface AgentRuntimePorts {
+  /** 发起工具调用时绑定的会话，工具参数不能覆盖。 */
+  resultConversationId?: string
   tools: Pick<ReturnType<typeof createToolRegistry>, 'get' | 'listAll' | 'generateToolPrompt'>
   skills?: Pick<typeof skillRegistry, 'get' | 'listAll'>
   io: Pick<typeof ipc, 'invoke'> & {
@@ -34,7 +36,7 @@ export interface AgentRuntimePorts {
   models: {
     snapshot(): { models: ModelProfile[]; modelRoutes: ModelRouteConfig }
     forPurpose(purpose: CallPurpose): string | null
-    generate(messages: Array<{ role: 'user' | 'system' | 'assistant'; content: string }>, modelId?: string, options?: { temperature?: number; priority?: number }): Promise<LLMResponse>
+    generate(messages: Array<{ role: 'user' | 'system' | 'assistant'; content: string }>, modelId?: string, options?: { temperature?: number; priority?: number; maxTokens?: number }): Promise<LLMResponse>
   }
   vectors: {
     snapshot(): { vectorModelEnabled: boolean; vectorModuleEnabled: boolean; canUseEmbeddingAPI(): boolean; isAnyVectorAvailable(): boolean }

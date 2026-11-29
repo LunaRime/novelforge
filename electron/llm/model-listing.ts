@@ -5,17 +5,17 @@ import type { LLMModelCandidate } from '../../src/shared/ipc-channels'
  * 各家端点的容量字段拼写不一，统一从多拼写里取正值整数；无 id 行跳过；按 id 去重；保持端点顺序。
  */
 
-/** 单条的容量字段多拼写解析；无效值（0/负数/NaN/非数字）一律丢弃 */
-export function pickCapacity(entry: Record<string, unknown>): Pick<LLMModelCandidate, 'contextWindow' | 'maxTokens'> {
-  const num = (v: unknown): number | undefined =>
-    typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined
-  const limit = entry.limit as { context?: unknown; output?: unknown } | undefined
-  const contextWindow = num(
-    entry.context_length ?? entry.context_window ?? entry.max_input_tokens ?? entry.inputTokenLimit ?? limit?.context,
-  )
-  const maxTokens = num(entry.max_tokens ?? entry.max_output_tokens ?? entry.outputTokenLimit ?? limit?.output)
+/** 按三种独立容量解析目录字段。缺少总窗口时由预算服务选择回退值。 */
+export function pickCapacity(entry: Record<string, unknown>): Pick<LLMModelCandidate, 'contextWindow' | 'maxInputTokens' | 'maxTokens'> {
+  const firstLimit = (...values: unknown[]): number | undefined =>
+    values.find((value): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0)
+  const limit = entry.limit as { context?: unknown; input?: unknown; output?: unknown } | undefined
+  const contextWindow = firstLimit(entry.context_length, entry.context_window, limit?.context)
+  const maxInputTokens = firstLimit(entry.max_input_tokens, entry.inputTokenLimit, limit?.input)
+  const maxTokens = firstLimit(entry.max_output_tokens, entry.outputTokenLimit, entry.max_tokens, limit?.output)
   return {
     ...(contextWindow !== undefined ? { contextWindow } : {}),
+    ...(maxInputTokens !== undefined ? { maxInputTokens } : {}),
     ...(maxTokens !== undefined ? { maxTokens } : {}),
   }
 }

@@ -1,10 +1,8 @@
 /**
  * LLM 全局常量与运行时钳制 — 纯函数，无依赖可单测
  *
- * 背景：设置页 ModelForm 保存时已钳制 maxTokens ∈ [1, 131072]（SettingsModal），
- * 但旧配置/直改 models.json 的模型仍可超限 → 请求 max_tokens 超模型上限 →
- * API 400（"This endpoint's max tokens is..."）。主进程 llm-controller
- * 在此收口运行时钳制（所有请求通道唯一入口）。
+ * 设置页 ModelForm 与主进程的普通生成 IPC 共用输出参数全局上限。
+ * 旧配置或手动修改的 models.json 也会在发请求时应用这个范围。
  */
 import type { ModelProfile } from './ipc-channels'
 
@@ -42,5 +40,6 @@ export function normalizeModelProfile(m: StoredModelProfile): ModelProfile {
   if (typeof cw === 'number' && Number.isFinite(cw) && cw > 0) return { ...m, contextWindow: cw }
 
   const fallback = Number.isFinite(m.maxTokens) && m.maxTokens > 0 ? m.maxTokens : MAX_TOKENS_CAP
-  return { ...m, contextWindow: fallback }
+  // 保留原显示值，并标记来源供实发请求预算识别。
+  return { ...m, contextWindow: fallback, contextWindowSource: 'fallback' }
 }

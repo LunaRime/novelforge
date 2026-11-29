@@ -14,6 +14,7 @@ import { UI_TEXTS } from '../../../shared/locale'
 
 const storeMock = vi.hoisted(() => ({
   removeCompaction: vi.fn(async () => {}),
+  requestManualCompaction: vi.fn(async () => {}),
   // P1-3：返回失败文案（null = 成功）——卡片据此给内联提示
   regenerateBatchSummary: vi.fn(async (): Promise<string | null> => null),
   generating: false,
@@ -106,6 +107,16 @@ describe('CompressedBatchCard（B 档第二轮 T7）', () => {
     const btn = Array.from(el.querySelectorAll('button')).find(b => b.textContent?.includes('移除'))!
     await act(async () => { btn.click() })
     expect(storeMock.removeCompaction).toHaveBeenCalledWith(1)
+  })
+
+  it('命令压缩卡用稳定检查点标识恢复', async () => {
+    const checkpoint = { id: 'manual-checkpoint', nextMessageId: 'u2', originalHash: 'hash' }
+    const el = render(<CompressedBatchCard batch={batch({ manualCheckpoint: checkpoint })} />)
+    const button = [...el.querySelectorAll('button')].find(b => b.textContent === '恢复检查点原文')
+    expect(button).toBeDefined()
+    await act(async () => { button?.click() })
+    expect(storeMock.requestManualCompaction).toHaveBeenCalledWith('--restore manual-checkpoint')
+    expect(storeMock.removeCompaction).not.toHaveBeenCalled()
   })
 
   it('可供性契约（2026-09-27）：通知文案（含计数）即主按钮——可聚焦、可点击展开、无 button 嵌套', async () => {

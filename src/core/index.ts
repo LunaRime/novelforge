@@ -1,4 +1,18 @@
 export { ChapterError } from './domain/chapter'
+export { hasIdentity, isEventSequence } from './domain/source-identity'
+export { admitsRetrievalCandidate } from './retrieval/evidence-scope'
+export type { EmbeddingSpaceId, RetrievalCandidate, RetrievalScope } from './retrieval/evidence-scope'
+export type { StoryBranchRef, StorySourceSnapshot, StorySourceRevision } from './domain/source-identity'
+export { collectRetrievalCandidates } from './application/collect-retrieval-candidates'
+export type { RetrievalCandidatePort, RetrievalCandidateRequest, LocatedRetrievalCandidate } from './ports/retrieval'
+export { enqueueMemorySourceChange } from './application/enqueue-memory-source-change'
+export type { CommittedStorySourceChange, MemorySourceScope, MemorySourceJobPort, MemorySourceEnqueueResult } from './ports/memory'
+export { createCompressionExperimentBranch, isChatBranchSnapshot, isPreparedChatCheckpoint, submitChatCheckpoint } from './application/submit-chat-checkpoint'
+export type {
+  ChatBranchKey, NewChatBranch, ChatBranchSnapshot, CompressionExperimentBranch,
+  ConversationBlobRef, ConversationEventInput, ConversationEvent, ConversationAppendResult,
+  ConversationCheckpointPort, ConversationCheckpointResult, PreparedChatCheckpoint,
+} from './ports/conversation'
 export { applyCharacterDelta, hasCharacterChanges, planCharacterEdits, redirectCharacterMergeRelations, remapCharacterNameList, remapCharacterNames, remapCharacterRelations, CharacterEditConflict, CharacterNameConflict } from './application/commit-character-edits'
 export type { CharacterData, CharacterStateData } from './domain/character'
 export type { CharacterEdit, CharacterEditSnapshot, CharacterEditsInput, CharacterEditsResult, CharacterFieldWrite, CharacterMergeInput, CharacterWriteScope } from './ports/character-edits'
@@ -6,6 +20,8 @@ export { commitRevisionMerge } from './application/commit-revision-merge'
 export type { RevisionMergeInput, RevisionMergeResult, RevisionMergePort } from './ports/revision-merge'
 export { canExecuteConcurrently, requiresToolApproval, waitForToolApproval } from './runtime/tool-execution'
 export type { ToolExecutionPolicy } from './runtime/tool-execution'
+export { createModelCapabilitySnapshot, planRequestBudget } from './runtime/request-budget'
+export type { ModelCapabilitySnapshot } from './runtime/request-budget'
 export type { Chapter, ChapterMeta, ChapterStatus, StoredChapter } from './domain/chapter'
 export type { ChapterRepo, SaveChapterOptions } from './ports/chapter-repo'
 export type { ChapterIndex } from './ports/chapter-index'

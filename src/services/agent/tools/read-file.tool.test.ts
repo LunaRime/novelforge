@@ -8,6 +8,7 @@ import { clearReadState, READ_MAX_CHARS, readFileTool } from './read-file.tool'
 import { writeFileTool } from './write-file.tool'
 import { estimateTokens } from '../token-budget'
 import { TOOL_RESULT_MAX_TOKENS } from '../agent-engine'
+import { getAgentRuntimePorts } from '../runtime-ports'
 
 vi.mock('../../ipc-client', () => ({
   ipc: { invoke: vi.fn() },
@@ -50,6 +51,15 @@ beforeEach(() => {
 })
 
 describe('read_file 读去重', () => {
+  it('持久工具引用按本轮会话分页，忽略模型传入的会话字段', async () => {
+    const uri = `agent-result://${'a'.repeat(64)}`
+    const runtime = { ...getAgentRuntimePorts(), resultConversationId: 'source-chat' }
+    mockInvoke.mockResolvedValue({ success: true, content: '分段原文', totalChars: 6 })
+    const result = await readFileTool.execute({ file_path: uri, offset: 2, limit: 4, conversationId: 'other-chat' }, runtime)
+    expect(result).toEqual({ success: true, content: '分段原文' })
+    expect(mockInvoke).toHaveBeenCalledExactlyOnceWith('fs:agent-result-read', uri, 'source-chat', { offset: 2, limit: 4 })
+  })
+
   it('同一路径重复读：第二次返回 file_unchanged 桩（不重发全文）', async () => {
     mockInvoke.mockResolvedValue({ success: true, content: '长文本内容'.repeat(100) })
     const r1 = await readFileTool.execute({ file_path: 'chap1.md' })

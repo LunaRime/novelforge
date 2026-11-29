@@ -1,11 +1,15 @@
 import { ILLMProvider, LLMGenerateOptions, LLMResponse, LLMStreamOptions, LLMUsage, ResolvedModelProfile } from './provider.interface'
-import { LLMModelCandidate } from '../../src/shared/ipc-channels'
+import type { LLMModelCandidate, LLMToolCall } from '../../src/shared/ipc-channels'
 import { readListingJson, toCandidates } from './model-listing'
 import { withRetry, withStreamRetry } from './retry-handler'
 import { safeErrorMessage } from '../utils/error-utils'
 import { t } from '../../src/shared/locale'
 import { proxyFetch } from '../net/proxy-fetch'
 import { fetchWithTimeout } from '../net/fetch-with-timeout'
+import { LLMNativeInputError, providerRequestInput, type ProviderInputMessage } from '../../src/shared/llm-native-input'
+import { LLMRequestBudgetError } from '../../src/shared/llm-request-budget'
+import { assertNativeToolCalls, readNativeToolCall } from '../../src/shared/llm-native-response'
+import { rememberModelListing, serializeBudgetedTextRequest } from './request-budget'
 
 /**
  * Anthropic 原生 Messages API 协议（2026-09-28，照 deepseek-harness 的"小 translator + 显式责任"模式）。
@@ -16,9 +20,8 @@ import { fetchWithTimeout } from '../net/fetch-with-timeout'
  * - SSE 事件帧（message_start / content_block_delta / message_delta / message_stop），usage 分两处
  *
  * 流式契约（dsh 教训）：**usage 先于 finish 交付、finish 后不再产出**。
- * 错误契约：失败一律抛带 `status` 的 `HttpError`（见 provider.interface.ts 尾注），重试只看 status。
- * 本仓无 tool-calling，不做 tool 块映射；`response_format` 在 Anthropic 无等价参数，不发送
- * （依赖调用方的提示词约束与 JSON 提取兜底——与兼容层现状持平，非回归）。
+ * HTTP 状态与网络异常交给重试器。发送前的本地预算错误携带独立错误码。
+ * 工具定义由调用方按需传入，结构化输出沿用提示词约束和 JSON 提取。
  */
 
 /** 带 HTTP 状态码的错误对象（与 openai-provider 同款局部类；调用方按鸭子类型的 status 判定） */
@@ -41,7 +44,8 @@ export interface AnthropicBody {
   max_tokens: number
   temperature?: number
   system?: string
-  messages: Array<{ role: 'user' | 'assistant'; content: string }>
+  messages: Array<{ role: string; content: string | object[] }>
+  tools?: object[]
   /** 流式专用：**缺了它 Anthropic 返回单条 JSON 而非 SSE**，解析器会零事件静默空交付（复核 Critical 1） */
   stream?: boolean
 }
@@ -49,21 +53,18 @@ export interface AnthropicBody {
 /** 构造 Messages API 请求（纯函数，直测）。`stream=true` 时请求 SSE 响应（generateStream 专用）。 */
 export function toAnthropicRequest(
   model: ResolvedModelProfile,
-  messages: Array<{ role: string; content: string }>,
-  opts?: Pick<LLMGenerateOptions, 'temperature' | 'maxTokens'>,
+  messages: ProviderInputMessage[],
+  opts?: Pick<LLMGenerateOptions, 'temperature' | 'maxTokens' | 'tools'>,
   stream = false,
-): { url: string; headers: Record<string, string>; body: AnthropicBody } {
-  const systemParts = messages.filter((m) => m.role === 'system').map((m) => m.content)
+): { url: string; headers: Record<string, string>; body: AnthropicBody; imageTokenAdjustment: number } {
+  const { input, imageTokenAdjustment } = providerRequestInput('anthropic', messages, opts?.tools, model.inputTypes?.includes('image'))
   const body: AnthropicBody = {
+    ...input as Pick<AnthropicBody, 'messages' | 'system' | 'tools'>,
     model: model.modelName,
     // Anthropic 拒绝缺失/空 max_tokens（Review Focus 3）
     max_tokens: opts?.maxTokens ?? model.maxTokens ?? 4096,
-    messages: messages
-      .filter((m) => m.role !== 'system')
-      .map((m) => ({ role: m.role === 'assistant' ? ('assistant' as const) : ('user' as const), content: m.content })),
   }
   if (stream) body.stream = true
-  if (systemParts.length > 0) body.system = systemParts.join('\n\n')
 
   const temperature = opts?.temperature
   if (typeof temperature === 'number' && !Number.isNaN(temperature)) {
@@ -79,12 +80,31 @@ export function toAnthropicRequest(
       'anthropic-version': '2023-06-01',
     },
     body,
+    imageTokenAdjustment,
   }
+}
+
+async function prepareAnthropicRequest(
+  model: ResolvedModelProfile, messages: ProviderInputMessage[], opts: LLMGenerateOptions, stream: boolean,
+) {
+  const { url, headers, body, imageTokenAdjustment } = toAnthropicRequest(model, messages, opts, stream)
+  const { messages: contents, system, tools, ...parameters } = body
+  const request = await serializeBudgetedTextRequest(model, opts, { messages: contents, system, tools },
+    maxTokens => ({ ...parameters, max_tokens: maxTokens }), imageTokenAdjustment)
+  return { url, headers, ...request }
+}
+
+type AnthropicUsage = {
+  input_tokens?: number | null
+  output_tokens?: number | null
+  cache_creation_input_tokens?: number | null
+  cache_read_input_tokens?: number | null
 }
 
 export type AnthropicStreamEvent =
   | { type: 'text'; text: string }
-  | { type: 'usage'; inputTokens: number; outputTokens: number }
+  | { type: 'tool'; call: LLMToolCall }
+  | { type: 'usage'; inputTokens: number; outputTokens: number; cachedTokens: number }
   | { type: 'finish' }
   | { type: 'error'; message: string }
 
@@ -96,8 +116,10 @@ export type AnthropicStreamEvent =
 export function createAnthropicStreamParser(emit: (e: AnthropicStreamEvent) => void): (chunk: string) => void {
   let buffer = ''
   let finished = false
-  let inputTokens = 0
-  let outputTokens = 0
+  let usage: AnthropicUsage = {}
+  const tools = new Map<number, { id: unknown; name: unknown; input: unknown; json: string }>()
+  const completedTools: LLMToolCall[] = []
+  let stopReason: string | undefined
 
   const handleEventBlock = (block: string) => {
     if (finished) return
@@ -109,9 +131,11 @@ export function createAnthropicStreamParser(emit: (e: AnthropicStreamEvent) => v
 
     let payload: {
       type?: string
-      message?: { usage?: { input_tokens?: number; output_tokens?: number } }
-      usage?: { output_tokens?: number }
-      delta?: { type?: string; text?: string }
+      message?: { usage?: AnthropicUsage }
+      usage?: AnthropicUsage
+      index?: number
+      content_block?: { type?: string; id?: string; name?: string; input?: unknown }
+      delta?: { type?: string; text?: string; partial_json?: string; stop_reason?: string }
       error?: { message?: string }
     }
     try {
@@ -122,21 +146,62 @@ export function createAnthropicStreamParser(emit: (e: AnthropicStreamEvent) => v
 
     switch (payload.type) {
       case 'message_start':
-        inputTokens = payload.message?.usage?.input_tokens ?? 0
+        usage = payload.message?.usage ?? {}
+        return
+      case 'content_block_start':
+        if (payload.content_block?.type === 'tool_use' && typeof payload.index === 'number') {
+          const { id, name, input } = payload.content_block
+          tools.set(payload.index, { id, name, input, json: '' })
+        }
         return
       case 'content_block_delta':
         if (payload.delta?.type === 'text_delta' && typeof payload.delta.text === 'string') {
           emit({ type: 'text', text: payload.delta.text })
         }
+        if (payload.delta?.type === 'input_json_delta' && typeof payload.index === 'number') {
+          const tool = tools.get(payload.index)
+          if (tool && typeof payload.delta.partial_json === 'string') tool.json += payload.delta.partial_json
+        }
         return
-      case 'message_delta':
-        if (typeof payload.usage?.output_tokens === 'number') outputTokens = payload.usage.output_tokens
+      case 'content_block_stop': {
+        if (typeof payload.index !== 'number') return
+        const tool = tools.get(payload.index)
+        if (!tool) return
+        tools.delete(payload.index)
+        const call = readNativeToolCall(tool.id, tool.name, tool.json || tool.input)
+        if (call) completedTools.push(call)
+        else {
+          emit({ type: 'error', message: t('error.llmInvalidNativeInput') })
+          finished = true
+        }
         return
-      case 'message_stop':
-        emit({ type: 'usage', inputTokens, outputTokens }) // usage 先于 finish
+      }
+      case 'message_delta': {
+        stopReason = payload.delta?.stop_reason ?? stopReason
+        // 累计字段为 null 或缺省时沿用前值，显式 0 仍是有效更新。
+        const next = payload.usage
+        if (next) usage = {
+          input_tokens: next.input_tokens ?? usage.input_tokens,
+          output_tokens: next.output_tokens ?? usage.output_tokens,
+          cache_creation_input_tokens: next.cache_creation_input_tokens ?? usage.cache_creation_input_tokens,
+          cache_read_input_tokens: next.cache_read_input_tokens ?? usage.cache_read_input_tokens,
+        }
+        return
+      }
+      case 'message_stop': {
+        if (tools.size || (completedTools.length && stopReason !== 'tool_use')) {
+          emit({ type: 'error', message: t('error.llmInvalidNativeInput') })
+          finished = true
+          return
+        }
+        const measured = toUsage(usage)
+        for (const call of completedTools) emit({ type: 'tool', call })
+        emit({ type: 'usage', inputTokens: measured.promptTokens, outputTokens: measured.completionTokens,
+          cachedTokens: measured.cachedTokens ?? 0 })
         emit({ type: 'finish' })
         finished = true
         return
+      }
       case 'error':
         // 中流错误是 HTTP 200 里的事件（如 overloaded_error）——不交给 HTTP 层兜底，直接上报并停止
         // （复核 Important 3：吞掉它会让半截文本按成功交付）
@@ -144,7 +209,7 @@ export function createAnthropicStreamParser(emit: (e: AnthropicStreamEvent) => v
         finished = true
         return
       default:
-        return // ping / content_block_start|stop 等：不产出
+        return // ping 等事件不产出正文。
     }
   }
 
@@ -177,25 +242,28 @@ export function mapAnthropicError(status: number, bodyText: string): HttpError {
 
 /** Anthropic Messages 响应体的最小形状 */
 interface AnthropicMessagesResponse {
-  content?: Array<{ type?: string; text?: string }>
-  usage?: { input_tokens?: number; output_tokens?: number }
+  content?: Array<{ type?: string; text?: string; id?: string; name?: string; input?: unknown }>
+  usage?: AnthropicUsage
+  stop_reason?: string
 }
 
-function toUsage(usage: AnthropicMessagesResponse['usage']): LLMUsage | undefined {
-  if (!usage) return undefined
-  const promptTokens = usage.input_tokens ?? 0
+function toUsage(usage: AnthropicUsage): LLMUsage {
+  const cachedTokens = usage.cache_read_input_tokens ?? 0
+  // Anthropic 把普通输入、缓存写入、缓存读取分别上报，三者都占上下文。
+  const promptTokens = (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + cachedTokens
   const completionTokens = usage.output_tokens ?? 0
-  return { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens }
+  return { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens, cachedTokens }
 }
 
 export class AnthropicProvider implements ILLMProvider {
-  async generate(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMGenerateOptions): Promise<LLMResponse> {
+  async generate(model: ResolvedModelProfile, messages: ProviderInputMessage[], opts: LLMGenerateOptions): Promise<LLMResponse> {
+    let request: Awaited<ReturnType<typeof prepareAnthropicRequest>> | undefined
     return withRetry(async () => {
-      const req = toAnthropicRequest(model, messages, opts)
+      const req = request ??= await prepareAnthropicRequest(model, messages, opts, false)
       const res = await proxyFetch(req.url, {
         method: 'POST',
         headers: req.headers,
-        body: JSON.stringify(req.body),
+        body: req.body,
       })
 
       if (!res.ok) {
@@ -209,11 +277,22 @@ export class AnthropicProvider implements ILLMProvider {
       }
 
       const data = (await res.json()) as AnthropicMessagesResponse
-      // Anthropic 的 thinking 是独立块（type:'thinking'）——只取 text 块；<think> 清理保留作保险
-      const textBlock = data.content?.find((b) => b.type === 'text')
-      const finalContent = (textBlock?.text ?? '').replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim()
-      return { success: true, content: finalContent, usage: toUsage(data.usage) }
+      const finalContent = (data.content ?? []).filter(block => block.type === 'text').map(block => block.text ?? '')
+        .join('').replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim()
+      const toolCalls: LLMToolCall[] = []
+      for (const block of data.content ?? []) {
+        if (block.type !== 'tool_use') continue
+        if (data.stop_reason !== 'tool_use') throw new LLMNativeInputError()
+        const call = readNativeToolCall(block.id, block.name, block.input)
+        if (!call) throw new LLMNativeInputError()
+        toolCalls.push(call)
+      }
+      assertNativeToolCalls(toolCalls, opts.tools)
+      const usage = data.usage ? toUsage(data.usage) : undefined
+      req.observeUsage(usage)
+      return { success: true, content: finalContent, usage, ...(toolCalls.length ? { toolCalls } : {}) }
     }).catch((error) => {
+      if (error instanceof LLMRequestBudgetError || error instanceof LLMNativeInputError) return { success: false, content: '', error: error.message, code: error.code }
       if (error instanceof HttpError) {
         let errorMsg = error.message
         if (error.status === 429) {
@@ -229,15 +308,16 @@ export class AnthropicProvider implements ILLMProvider {
     })
   }
 
-  async generateStream(model: ResolvedModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMStreamOptions): Promise<void> {
+  async generateStream(model: ResolvedModelProfile, messages: ProviderInputMessage[], opts: LLMStreamOptions): Promise<void> {
     // 已输出内容标记：中途断流不得重试（重试会重复推送已输出前缀）
     let emittedAny = false
+    let request: Awaited<ReturnType<typeof prepareAnthropicRequest>> | undefined
     await withStreamRetry(async () => {
-      const req = toAnthropicRequest(model, messages, opts, true)
+      const req = request ??= await prepareAnthropicRequest(model, messages, opts, true)
       const res = await proxyFetch(req.url, {
         method: 'POST',
         headers: req.headers,
-        body: JSON.stringify(req.body),
+        body: req.body,
         signal: opts.signal,
       })
 
@@ -260,23 +340,30 @@ export class AnthropicProvider implements ILLMProvider {
       const decoder = new TextDecoder()
       let fullText = ''
       let lastUsage: LLMUsage | undefined
+      const toolCalls: LLMToolCall[] = []
       /** 中流错误已上报：此后不得再走 onDone（成功回调），否则半截文本被按成功交付 */
       let streamErrored = false
+      let streamFinished = false
       const parser = createAnthropicStreamParser((e) => {
         if (e.type === 'text') {
           fullText += e.text
           emittedAny = true
           opts.onChunk(e.text)
+        } else if (e.type === 'tool') {
+          toolCalls.push(e.call)
         } else if (e.type === 'usage') {
           lastUsage = {
             promptTokens: e.inputTokens,
             completionTokens: e.outputTokens,
             totalTokens: e.inputTokens + e.outputTokens,
+            cachedTokens: e.cachedTokens,
           }
           opts.onTokenUsage?.(lastUsage)
         } else if (e.type === 'error') {
           streamErrored = true
           opts.onError(e.message)
+        } else if (e.type === 'finish') {
+          streamFinished = true
         }
       })
 
@@ -287,9 +374,16 @@ export class AnthropicProvider implements ILLMProvider {
       }
 
       if (streamErrored) return
-      opts.onDone(fullText.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim(), lastUsage)
+      if (opts.tools?.length && !streamFinished) throw new LLMNativeInputError()
+      assertNativeToolCalls(toolCalls, opts.tools)
+      req.observeUsage(lastUsage)
+      const content = fullText.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim()
+      if (toolCalls.length) opts.onDone(content, lastUsage, toolCalls)
+      else opts.onDone(content, lastUsage)
     }, { canRetry: () => !emittedAny }).catch((error) => {
-      if ((error as Error).name === 'AbortError') {
+      if (error instanceof LLMRequestBudgetError || error instanceof LLMNativeInputError) {
+        opts.onError(error.message, error.code)
+      } else if ((error as Error).name === 'AbortError') {
         opts.onError(t('error.generationCancelled'))
       } else if (error instanceof HttpError) {
         let errorMsg = error.message
@@ -324,6 +418,7 @@ export class AnthropicProvider implements ILLMProvider {
 
     // 读取带上限（v3 §5）：地址是用户填的，配错的网关可以回一份巨大响应体
     const data = (await readListingJson(res)) as { data?: Array<Record<string, unknown>> }
-    return toCandidates(data.data ?? [], (e) => (typeof e.id === 'string' ? e.id : undefined))
+    const models = toCandidates(data.data ?? [], (e) => (typeof e.id === 'string' ? e.id : undefined))
+    return rememberModelListing({ ...credentials, protocol: 'anthropic' }, models)
   }
 }

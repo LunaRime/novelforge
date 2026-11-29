@@ -9,6 +9,7 @@
 import { memo } from 'react'
 import type { AgentMessage as AgentMessageType } from '../../../stores/agent-store'
 import type { ToolCallInfo } from '../../../services/agent/agent-engine'
+import { isLlmImage } from '../../../shared/llm-native-input'
 import MarkdownContent, { StreamingCursor } from '../../ui/MarkdownContent'
 import ToolCallBlock from './ToolCallBlock'
 import ThinkingCollapse from './ThinkingCollapse'
@@ -48,9 +49,9 @@ const ACTION_BAR = 'flex items-center gap-0.5'
 interface Props {
   message: AgentMessageType
   /** 从此消息 fork 新分支（v1：所有可见消息均可——CCR 压缩区无 UI 入口，无需禁用态） */
-  onFork?: (messageId: string) => void
+  onFork?: (messageId: string, target: AgentMessageType) => void
   /** 回退到该消息（截断后续，可恢复） */
-  onRewind?: (messageId: string) => void
+  onRewind?: (messageId: string, target: AgentMessageType) => void
   /** 末条消息禁用回退（F6/D1：无内容可截断——store 静默 no-op，禁用 + 解释性 tooltip 消除无声失败） */
   rewindDisabled?: boolean
 }
@@ -189,7 +190,7 @@ function FeedbackButtons({ message }: { message: AgentMessageType }) {
     <>
       <button
         type="button"
-        onClick={() => setMessageFeedback(message.id, 'up')}
+        onClick={() => setMessageFeedback(message.id, 'up', message)}
         className={ACTION_BTN}
         style={{ ...ACTION_BTN_SIZE, color: fb === 'up' ? 'var(--color-success)' : 'var(--color-text-muted)' }}
         title={t('agent.feedbackUp')}
@@ -198,7 +199,7 @@ function FeedbackButtons({ message }: { message: AgentMessageType }) {
       </button>
       <button
         type="button"
-        onClick={() => setMessageFeedback(message.id, 'down')}
+        onClick={() => setMessageFeedback(message.id, 'down', message)}
         className={ACTION_BTN}
         style={{ ...ACTION_BTN_SIZE, color: fb === 'down' ? 'var(--color-error)' : 'var(--color-text-muted)' }}
         title={t('agent.feedbackDown')}
@@ -220,7 +221,7 @@ export default memo(function AgentMessage({ message, onFork, onRewind, rewindDis
       {onFork && (
         <button
           type="button"
-          onClick={() => onFork(message.id)}
+          onClick={() => onFork(message.id, message)}
           className={ACTION_BTN}
           style={{ ...ACTION_BTN_SIZE, color: 'var(--color-text-muted)' }}
           title={t('agent.forkConversation')}
@@ -231,7 +232,7 @@ export default memo(function AgentMessage({ message, onFork, onRewind, rewindDis
       {onRewind && (
         <button
           type="button"
-          onClick={() => onRewind(message.id)}
+          onClick={() => onRewind(message.id, message)}
           disabled={rewindDisabled}
           className={ACTION_BTN}
           // 禁用态用内联 opacity/cursor（inline 压过 hover:opacity-70 类，hover 时禁用态不失效）
@@ -262,6 +263,10 @@ export default memo(function AgentMessage({ message, onFork, onRewind, rewindDis
           }}
         >
           {renderUserContent(content)}
+          {message.images?.filter(isLlmImage).map((image, index) => (
+            <img key={index} src={`data:${image.mimeType};base64,${image.base64}`} alt={t('agent.attachedImage')}
+              loading="lazy" className="mt-2 max-h-48 max-w-full rounded object-contain" />
+          ))}
         </div>
       </div>
     )

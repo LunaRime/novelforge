@@ -3,6 +3,7 @@ import { runAgentLoop, computeMessageBudget, isRecoverableError, type LLMMessage
 import { estimateTokens } from './token-budget'
 import { toolRegistry, buildAgentTool } from './tool-registry'
 import { t } from '../../shared/locale'
+import { LLMRequestBudgetError } from '../../shared/llm-request-budget'
 
 /** 测试专用纯内存工具名（不触碰 IPC） */
 const TEST_TOOL_NAME = 'agent_test_echo'
@@ -267,10 +268,10 @@ describe('长结果写盘引用（D6-2）', () => {
   const LONG_TOOL_NAME = 'long_tool'
   const SHORT_TOOL_NAME = 'short_tool'
   const longContent = '中'.repeat(1200) // 中文 1.5 token/字 ≈ 1800 tokens > 800
-  // 长度 > 512KB 且估计 tokens > 800 的内容：空格分词（非连续词）保证启发式不把整串
+  // 长度超过 512 Ki UTF-16 代码单元且估计 tokens > 800：空格分词保证启发式不把整串
   // 低估为 1 个词（estimateTokensHeuristic 的 wordRegex 按 [a-zA-Z0-9]+ 计词），
   // 从而应触发的 shouldSpill 判定落在「length 超限」而非「est 不足」条件上
-  const overSpill = 'x '.repeat(262_145) // 524,290 字符 > MAX_SPILL_CHARS 524,288；est ≈ 314,574
+  const overSpill = 'x '.repeat(262_145) // 524,290 个代码单元，超过全文保存上限 524,288。
   const OVER_TOOL_NAME = 'over_limit_tool'
 
   beforeEach(() => {
@@ -356,9 +357,8 @@ describe('长结果写盘引用（D6-2）', () => {
     expect(lastUser?.content).toContain('<tool_result')
   })
 
-  it('>512KB 结果 → 长度超限不写盘，回退截断注入（MAX_SPILL_CHARS 上限守卫）', async () => {
-    // shouldSpill = est > 800 && length <= MAX_SPILL_CHARS：此处 est 超限但 length 超限 →
-    // 必须回退「截断注入」路径，不得调用 writeResult（512KB 上限之外不做写盘引用）
+  it('全文超过保存长度上限时回退到截断注入', async () => {
+    // 内容估算超过正文注入上限，但代码单元总数也超过全文保存上限。
     const spy = vi.fn(async (content: string) => { void content; return { success: true, path: 'C:\\Users\\test\\.novelforge\\agent-results\\abc123.txt' } })
     const { messagesLog } = await runLoopWithResponses(
       [`<tool_call>{"name":"${OVER_TOOL_NAME}","arguments":{}}</tool_call>`, '最终回复'],
@@ -389,12 +389,234 @@ describe('长结果写盘引用（D6-2）', () => {
   })
 })
 
+describe('工具续行按预算引用只读结果', () => {
+  it.each(['fits', 'stored', 'failed', 'unchecked'] as const)('仅在实际超限且可靠落盘时替换只读结果（%s）', async mode => {
+    const content = `回读证据。${'甲'.repeat(425)}末尾原文`
+    expect(estimateTokens(content)).toBeLessThan(800)
+    const read = buildAgentTool({
+      name: 'budget_read', description: '读取', source: 'builtin', requiresConfirmation: false, isReadOnly: true,
+      inputSchema: { type: 'object', properties: {} }, execute: vi.fn(async () => ({ success: true, content })),
+    })
+    const write = buildAgentTool({
+      name: 'budget_write', description: '写入', source: 'builtin', requiresConfirmation: false, isReadOnly: false,
+      inputSchema: { type: 'object', properties: {} },
+      execute: vi.fn(async () => ({ success: true, content: '完成写入，回执 receipt-W' })),
+    })
+    const sourceHash = 'a'.repeat(64)
+    const writeResult = vi.fn(async () => mode === 'failed' ? { success: false } : {
+      success: true, path: `C:\\Local\\agent-results\\${sourceHash}.txt`, sourceHash: mode === 'unchecked' ? undefined : sourceHash,
+      reference: { uri: `agent-result://${sourceHash}`, conversationId: 'source-chat' },
+    })
+    const results = await runLoopWithResponses([
+      '<tool_call>{"name":"budget_read","arguments":{}}</tool_call>\n<tool_call>{"name":"budget_write","arguments":{}}</tool_call>',
+      '继续完成',
+    ], { writeResult, tools: { get: name => [read, write].find(tool => tool.name === name), listAll: () => [read, write] } }, {
+      initialRequestBudgeted: true, textInputBudget: { protocol: 'openai', limit: mode === 'fits' ? 4000 : 1250 },
+    })
+
+    expect(read.execute).toHaveBeenCalledOnce()
+    expect(write.execute).toHaveBeenCalledOnce()
+    if (mode === 'fits') {
+      expect(writeResult).not.toHaveBeenCalled()
+      expect(lastUserMessage(results.messagesLog, 1)).toContain(content)
+    } else {
+      expect(writeResult).toHaveBeenCalledExactlyOnceWith(content)
+      if (mode === 'failed' || mode === 'unchecked') {
+        expect(results.generateFn).toHaveBeenCalledOnce()
+        expect(results.callbacks.onError).toHaveBeenCalledWith(t('error.llmContextBudgetExceeded'))
+      } else {
+        const reply = lastUserMessage(results.messagesLog, 1)
+        expect(reply).toContain('回读证据')
+        expect(reply).toContain(`agent-result://${sourceHash}`)
+        expect(reply).not.toContain('C:\\Local')
+        expect(reply).toContain(`SHA-256: ${sourceHash}`)
+        expect(reply).toContain('完成写入，回执 receipt-W')
+        expect(reply).not.toContain('末尾原文')
+        expect(results.callbacks.onDone.mock.lastCall?.[1]).toContainEqual(expect.objectContaining({
+          toolName: 'budget_read', resultReference: { uri: `agent-result://${sourceHash}`, conversationId: 'source-chat' },
+        }))
+        expect(results.callbacks.onError).not.toHaveBeenCalled()
+      }
+    }
+  })
+})
+
 /** 消息 token 总和（恢复阶梯降档压缩断言），基于 estimateTokens */
 function sumTokens(msgs: LLMMessage[]): number {
   return msgs.reduce((sum, m) => sum + estimateTokens(m.content), 0)
 }
 
 describe('动态预算与恢复阶梯（D7-1）', () => {
+  it('预测工具结果超窗后等写入回执齐备，再用压缩历史续行一次', async () => {
+    const timeline: string[] = []
+    const write = buildAgentTool({
+      name: 'forecast_write', description: '测试写入', source: 'builtin',
+      inputSchema: { type: 'object', properties: {} }, isReadOnly: false, requiresConfirmation: false,
+      execute: vi.fn(async () => { timeline.push('write'); return { success: true, content: '写入回执 W' } }),
+    })
+    const history: LLMMessage[] = [
+      { role: 'user', content: '旧原文 ' + 'archive '.repeat(230) }, { role: 'assistant', content: '旧回合答复' },
+    ]
+    const requests: LLMMessage[][] = []
+    const generate = vi.fn(async (messages: LLMMessage[]) => {
+      requests.push(messages.map(message => ({ ...message })))
+      return requests.length <= 2 ? '<tool_call>{"name":"forecast_write","arguments":{}}</tool_call>' : '完成'
+    })
+    const compactHistory = vi.fn(async () => {
+      timeline.push('compact')
+      return { systemPrompt: '新摘要', archivedHistory: history }
+    })
+    await runAgentLoop('system', history, '当前任务', 'test-model', generate, createCallbacks(), undefined, {
+      initialRequestBudgeted: true, textInputBudget: { protocol: 'openai', limit: 3500, preferred: 3500 },
+    }, { compactHistory, tools: { get: name => name === write.name ? write : undefined, listAll: () => [write] } })
+
+    expect(timeline).toEqual(['write', 'compact', 'write'])
+    expect(compactHistory).toHaveBeenCalledOnce()
+    expect(requests[1][0]).toEqual({ role: 'system', content: '新摘要' })
+    expect(requests[1].map(message => message.content).join('\n')).toContain('写入回执 W')
+    expect(requests[1].map(message => message.content).join('\n')).not.toContain('旧原文')
+    expect(requests[2].at(-4)?.content).toContain('forecast_write')
+    expect(requests[2].at(-3)?.content).toContain('写入回执 W')
+  })
+
+  it('同一工具已有小结果样本时，重复读取沿用实测结果而不触发摘要', async () => {
+    const read = buildAgentTool({
+      name: 'forecast_read', description: '测试读取', source: 'builtin',
+      inputSchema: { type: 'object', properties: {} }, isReadOnly: true, requiresConfirmation: false,
+      execute: vi.fn(async () => ({ success: true, content: '少量结果' })),
+    })
+    const readCall = '<tool_call>{"name":"forecast_read","arguments":{}}</tool_call>'
+    const generate = vi.fn().mockResolvedValueOnce(readCall).mockResolvedValueOnce(`${readCall}\n${readCall}`).mockResolvedValueOnce('完成')
+    const compactHistory = vi.fn()
+    const history: LLMMessage[] = [{ role: 'user', content: 'history '.repeat(80) }]
+    await runAgentLoop('system', history, '当前任务', 'test-model', generate, createCallbacks(), undefined, {
+      initialRequestBudgeted: true, textInputBudget: { protocol: 'openai', limit: 4500 },
+    }, { compactHistory, tools: { get: name => name === read.name ? read : undefined, listAll: () => [read] } })
+
+    expect(read.execute).toHaveBeenCalledTimes(3)
+    expect(generate).toHaveBeenCalledTimes(3)
+    expect(compactHistory).not.toHaveBeenCalled()
+  })
+
+  it.each([2500, 350])('工具轮按厂商输入上限 %d 预检，始终保留写入回执', async limit => {
+    const execute = vi.fn(async () => ({ success: true, content: `写入回执 receipt-42 ${'detail '.repeat(250)}` }))
+    const tool = buildAgentTool({
+      name: 'budget_write', description: '测试写入', source: 'builtin',
+      inputSchema: { type: 'object', properties: {} }, isReadOnly: false, requiresConfirmation: false, execute,
+    })
+    const generate = vi.fn<(messages: LLMMessage[]) => Promise<string>>()
+      .mockResolvedValueOnce('<tool_call>{"name":"budget_write","arguments":{}}</tool_call>')
+      .mockResolvedValueOnce('写入已完成')
+    const callbacks = createCallbacks()
+    const oldHistory: LLMMessage[] = [
+      { role: 'user', content: '旧对话 ' + 'material '.repeat(250) }, { role: 'assistant', content: '旧答复' },
+    ]
+    await runAgentLoop('system', limit === 350 ? [] : oldHistory, '当前任务', 'test-model', generate, callbacks, undefined, {
+      initialRequestBudgeted: true, textInputBudget: { protocol: 'openai', limit },
+    }, { tools: { get: name => name === tool.name ? tool : undefined, listAll: () => [tool] } })
+
+    expect(execute).toHaveBeenCalledOnce()
+    if (limit === 350) {
+      expect(generate).toHaveBeenCalledOnce()
+      expect(callbacks.onError).toHaveBeenCalledWith(expect.stringContaining(t('error.llmContextBudgetExceeded')))
+    } else {
+      expect(generate).toHaveBeenCalledTimes(2)
+      const request = generate.mock.calls[1][0]
+      expect(request.map(message => message.role)).toEqual(['system', 'user', 'assistant', 'user'])
+      expect(request[1].content).toBe('当前任务')
+      expect(request[2].content).toContain('budget_write')
+      expect(request[3].content).toContain('receipt-42')
+      expect(callbacks.onError).not.toHaveBeenCalled()
+    }
+  })
+
+  it('已按厂商预算规划的首轮保留完整历史', async () => {
+    const history: LLMMessage[] = [
+      { role: 'user', content: '上一轮的原文 '.repeat(4000) },
+      { role: 'assistant', content: '上一轮答复' },
+    ]
+    const generate = vi.fn<(messages: LLMMessage[]) => Promise<string>>(async () => '完成')
+    await runAgentLoop('system', history, '当前任务', 'test-model', generate, createCallbacks(), undefined, {
+      modelContextWindow: 128_000,
+      budgetPercent: 10,
+      initialRequestBudgeted: true,
+    })
+    expect(generate.mock.calls[0][0]).toEqual([
+      { role: 'system', content: 'system' }, ...history, { role: 'user', content: '当前任务' },
+    ])
+  })
+
+  it('已规划的首轮被主进程拒绝时直接报告，避免重试时省掉受保护历史', async () => {
+    const generate = vi.fn(async () => { throw new LLMRequestBudgetError('模型容量已变更') })
+    const callbacks = createCallbacks()
+    await runAgentLoop('system', [
+      { role: 'user', content: '保留的历史任务' }, { role: 'assistant', content: '保留的历史回执' },
+    ], '当前任务', 'test-model', generate, callbacks, undefined, { initialRequestBudgeted: true })
+    expect(generate).toHaveBeenCalledOnce()
+    expect(callbacks.onError).toHaveBeenCalledWith(expect.stringContaining('模型容量已变更'))
+  })
+
+  it.each([
+    { source: '本地预算', success: true }, { source: '本地预算', success: false },
+    { source: '厂商超窗', success: true }, { source: '厂商超窗', success: false },
+  ])('$source 拒绝后保留写入结果（成功 $success）和后续读取回执，只重试模型', async ({ source, success }) => {
+    const execute = vi.fn(async () => ({ success, content: '写入回执 receipt-1' }))
+    const tool = buildAgentTool({
+      name: 'budget_test_write', description: '测试写入回执', source: 'builtin',
+      inputSchema: { type: 'object', properties: {} }, isReadOnly: false, requiresConfirmation: false, execute,
+    })
+    const toolCall = '<tool_call>{"name":"budget_test_write","arguments":{}}</tool_call>'
+    const read = buildAgentTool({
+      name: 'budget_test_read', description: '测试读取回执', source: 'builtin', isReadOnly: true,
+      inputSchema: { type: 'object', properties: {} }, requiresConfirmation: false,
+      execute: vi.fn(async () => ({ success: true, content: '读取回执 receipt-2' })),
+    })
+    const readCall = '<tool_call>{"name":"budget_test_read","arguments":{}}</tool_call>'
+    const requests: LLMMessage[][] = []
+    const generate = vi.fn(async (messages: LLMMessage[]) => {
+      requests.push([...messages])
+      if (requests.length === 1) return toolCall
+      if (requests.length === 2) return readCall
+      if (requests.length === 3) {
+        if (source === '厂商超窗') throw new Error('context_length_exceeded')
+        throw new LLMRequestBudgetError('完整请求超出预算')
+      }
+      return '写入已确认'
+    })
+    const callbacks = createCallbacks()
+    await runAgentLoop('system', [{ role: 'user', content: '旧问题' }, { role: 'assistant', content: '旧答复' }],
+      '当前写入任务', 'test-model', generate, callbacks, undefined,
+      source === '厂商超窗' ? { textInputBudget: { protocol: 'openai', limit: 8192 } } : undefined, {
+        tools: { get: name => [tool, read].find(tool => tool.name === name), listAll: () => [tool, read] },
+      })
+    expect(generate).toHaveBeenCalledTimes(4)
+    expect(requests[2]).toHaveLength(8)
+    expect(requests[3]).toEqual([
+      { role: 'system', content: 'system' },
+      { role: 'user', content: '当前写入任务' },
+      { role: 'assistant', content: toolCall },
+      { role: 'user', content: expect.stringContaining('receipt-1') },
+      { role: 'assistant', content: readCall },
+      { role: 'user', content: expect.stringContaining('receipt-2') },
+    ])
+    expect(execute).toHaveBeenCalledOnce()
+    expect(read.execute).toHaveBeenCalledOnce()
+    expect(callbacks.onDone).toHaveBeenCalledOnce()
+    expect(callbacks.onError).not.toHaveBeenCalled()
+  })
+
+  it('没有可移除的输入时透出本地预算错误，不重试也不截掉任务', async () => {
+    const userMessage = 'source '.repeat(14000)
+    const generate = vi.fn<(messages: LLMMessage[]) => Promise<string>>(async () => {
+      throw new LLMRequestBudgetError('完整请求超出预算')
+    })
+    const callbacks = createCallbacks()
+    await runAgentLoop('system', [], userMessage, 'test-model', generate, callbacks)
+    expect(generate).toHaveBeenCalledOnce()
+    expect(generate.mock.calls[0][0].at(-1)?.content === userMessage).toBe(true)
+    expect(callbacks.onError).toHaveBeenCalledOnce()
+  })
+
   it('computeMessageBudget：窗口 32000 × 80% → 25600', () => {
     expect(computeMessageBudget(32_000)).toBe(25_600)
   })
@@ -431,6 +653,45 @@ describe('动态预算与恢复阶梯（D7-1）', () => {
     expect(isRecoverableError('Invalid API key provided')).toBe(false)
     expect(isRecoverableError('Connection refused')).toBe(false)
     expect(isRecoverableError('429 Too Many Requests')).toBe(false)
+    expect(isRecoverableError('Error: API 调用失败 (401): context length exceeded')).toBe(false)
+    expect(isRecoverableError('API call failed (429): token limit per minute exceeded')).toBe(false)
+  })
+
+  it('厂商超窗后按上一份实发输入收紧，每次重试都减少封套输入', async () => {
+    const requests: LLMMessage[][] = []
+    const generate = vi.fn(async (messages: LLMMessage[]) => {
+      requests.push([...messages])
+      throw new Error('context_length_exceeded')
+    })
+    const callbacks = createCallbacks()
+    const history = Array.from({ length: 12 }, (_, turn) => [
+      { role: 'user' as const, content: `旧任务 ${turn} ${'任务'.repeat(80)}` },
+      { role: 'assistant' as const, content: `旧答复 ${turn} ${'答复'.repeat(80)}` },
+    ]).flat()
+    await runAgentLoop('系统保留指令', history, '本轮原始任务', 'test-model', generate, callbacks, undefined, {
+      initialRequestBudgeted: true, textInputBudget: { protocol: 'openai', limit: 100_000 }, modelContextWindow: 128_000,
+    })
+
+    expect(generate).toHaveBeenCalledTimes(3)
+    const sizes = requests.map(messages => new TextEncoder().encode(JSON.stringify({ messages })).byteLength)
+    expect(sizes[1]).toBeLessThan(sizes[0])
+    expect(sizes[2]).toBeLessThan(sizes[1])
+    for (const messages of requests) {
+      expect(messages[0]?.content).toBe('系统保留指令')
+      expect(messages.filter(message => message.content === '本轮原始任务')).toHaveLength(1)
+    }
+    expect(callbacks.onError).toHaveBeenCalledOnce()
+  })
+
+  it('厂商已拒绝只含必要内容的请求时停止重试', async () => {
+    const generate = vi.fn(async () => { throw new Error('context_length_exceeded') })
+    const callbacks = createCallbacks()
+    await runAgentLoop('必要系统指令', [], '本轮原始任务', 'test-model', generate, callbacks, undefined, {
+      initialRequestBudgeted: true, textInputBudget: { protocol: 'openai', limit: 100_000 },
+    })
+
+    expect(generate).toHaveBeenCalledOnce()
+    expect(callbacks.onError).toHaveBeenCalledOnce()
   })
 
   it('失败 1 次（上下文错误）→ 降档压缩重试成功，共调用 2 次', async () => {

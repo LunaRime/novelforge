@@ -113,6 +113,14 @@ describe('ContextBudgetBar 明细弹层', () => {
     expect(text).toMatch(/2k/)              // 面板 2000
   })
 
+  it('厂商回报的输入和缓存命中独立于当前预算估算', () => {
+    const el = render(<ContextBudgetBar usage={usage({ providerInput: { modelId: 'm', promptTokens: 6200, cachedTokens: 1500 } })} />)
+    openPopover()
+    expect(el.textContent).toContain('~4k / 10k')
+    expect(el.textContent).toContain(t('ccr.providerInput').replace('{tokens}', '6.2k'))
+    expect(el.textContent).toContain(t('ccr.providerCachedInput').replace('{tokens}', '1.5k'))
+  })
+
   it('前缀行：变化时显示共享字符数', () => {
     const el = render(<ContextBudgetBar usage={usage()} />)
     openPopover()

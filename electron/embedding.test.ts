@@ -8,10 +8,37 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { embedOpenAI } from './embedding'
+import { embedOpenAI, generateEmbeddings } from './embedding'
 import { fetchWithTimeout } from './net/fetch-with-timeout'
 
 const EMBEDDING_TIMEOUT_MS = 10_000
+
+describe('单文本向量缓存的来源隔离', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it.each([
+    { changed: '模型', protocol: 'openai', overrides: { modelName: 'second' } },
+    { changed: '端点', protocol: 'openai', overrides: { baseUrl: 'https://other.example/v1' } },
+    { changed: '凭据', protocol: 'openai', overrides: { apiKey: 'another-test-key' } },
+    { changed: '协议', protocol: 'gemini', overrides: {} },
+  ] as const)('相同正文与维度，切换$changed后各自返回其向量', async ({ changed, protocol, overrides }) => {
+    const first = { baseUrl: 'https://example.com/v1', modelName: 'first', apiKey: 'test-key' }
+    const second = { ...first, ...overrides }
+    const input = [`同维隔离用例-${changed}`]
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [{ embedding: [1, 0], index: 0 }] }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => protocol === 'gemini'
+        ? { embeddings: [{ values: [0, 1] }] }
+        : { data: [{ embedding: [0, 1], index: 0 }] } })
+    vi.stubGlobal('fetch', fetchMock)
+
+    expect(await generateEmbeddings(input, 'openai', first)).toEqual([[1, 0]])
+    expect(await generateEmbeddings(input, protocol, second)).toEqual([[0, 1]])
+    expect(await generateEmbeddings(input, 'openai', first)).toEqual([[1, 0]])
+    expect(await generateEmbeddings(input, protocol, second)).toEqual([[0, 1]])
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+})
 
 describe('embedOpenAI fetchWithTimeout（abort 兜底，2026-08-29 根因修复）', () => {
   beforeEach(() => {

@@ -53,6 +53,8 @@ import { __setCredentialFileForTest } from '../credentials/store'
 import { decryptApiKey, encryptApiKey } from '../utils/secure-config'
 import { BUILTIN_PRESETS, builtinCatalogFor, presetModelDefaults } from '../../src/shared/provider-presets'
 import { deriveModelId } from '../../src/shared/provider-accounts'
+import { rememberModelListing } from '../llm/request-budget'
+import { snapshotModelRequestLimits } from '../../src/shared/llm-request-budget'
 import type { ModelProfile, ProviderAccount } from '../../src/shared/ipc-channels'
 
 const SENDER_ID = 21
@@ -127,6 +129,23 @@ describe('注册与收口', () => {
     expect(h.handlers.has('llm:delete-provider')).toBe(true)
     resetTrustedWebContentsForTest()
     await expect(call('llm:save-provider', mkAccount({ id: 'x' }))).rejects.toThrow(/sender not trusted/)
+  })
+
+  it('模型列表回传当前端点的预算快照，保存与换端点时丢弃旧快照', async () => {
+    const model: ModelProfile = { id: 'endpoint-snapshot', name: '模型', modelName: 'model-a',
+      provider: 'custom', protocol: 'openai', baseUrl: 'https://limits.example.test', maxTokens: 600,
+      contextWindow: 8192, contextWindowSource: 'fallback', purposes: ['generation'] }
+    const apiKey = 'fixture-key'
+    await rememberModelListing({ ...model, apiKey }, [{ id: model.modelName, contextWindow: 32000, maxInputTokens: 16000, maxTokens: 400 }])
+    expect(await call('llm:save-model', model, apiKey)).toMatchObject({ success: true })
+    const [listed] = await call('llm:list-models') as ModelProfile[]
+    expect(snapshotModelRequestLimits(listed)).toMatchObject({ contextWindow: 32000, maxInputTokens: 16000, maxOutputTokens: 400 })
+    expect(listed).not.toHaveProperty('apiKey')
+    const changed = { ...listed, baseUrl: 'https://other-limits.example.test' }
+    expect(await call('llm:save-model', changed)).toMatchObject({ success: true })
+    expect(modelsFile()[0]).not.toHaveProperty('verifiedRequestLimits')
+    const [switched] = await call('llm:list-models') as ModelProfile[]
+    expect(snapshotModelRequestLimits(switched)).toMatchObject({ contextWindow: 8192, capabilitySource: 'fallback' })
   })
 })
 

@@ -24,7 +24,6 @@ import { useEditorStore } from '../../stores/editor-store'
 import { skillRegistry } from './skill-registry'
 import { toolRegistry } from './tool-registry'
 import { registerBuiltinTools } from './tools'
-import { buildSharedFile } from '../memory/shared-memory'
 import { t, UI_TEXTS } from '../../shared/locale'
 
 // ⚠️ 本文件的预算断言统一按 tiktoken(cl100k) 口径（与生产一致）：强制加载编码器，
@@ -161,7 +160,7 @@ describe('M2 作品记忆节（P1）', () => {
         { file: 'notes.md', kind: 'unknown', loadMode: 'auto', brief: '私人笔记', stale: false, mtime: 2 },
       ]
       if (ch === 'memory:read') return file === 'shared.md'
-        ? buildSharedFile(['用户偏好爽文节奏', '主角名苏晚晴'])
+        ? '---\ntype: shared\n---\n\n# 跨会话可复用事实\n- 用户偏好爽文节奏\n- 主角名苏晚晴'
         : '# notes 私人笔记\n不该注入的内容'
       return null
     })

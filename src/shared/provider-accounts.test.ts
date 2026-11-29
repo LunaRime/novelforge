@@ -190,6 +190,17 @@ describe('syncAccountModels', () => {
   })
 
   describe('modelOverrides（v3 T7 目录区）：只覆盖所列字段，其它用户字段原样保留', () => {
+    it('显式窗口与继承回退保留各自的来源', () => {
+      const account = { ...ACCOUNT, modelNames: ['custom-model'] }
+      const defaults = () => presetModelDefaults('custom', 'custom-model')
+      const inherited = syncAccountModels(account, [], defaults)
+      expect(inherited[0].contextWindowSource).toBe('fallback')
+      const configured = syncAccountModels(account, inherited, defaults, { 'custom-model': { contextWindow: 32000 } })
+      expect(configured[0].contextWindow).toBe(32000)
+      expect(configured[0].contextWindowSource).toBeUndefined()
+      const reverted = syncAccountModels(account, configured, defaults, { 'custom-model': { contextWindow: null } })
+      expect(reverted[0].contextWindowSource).toBe('fallback')
+    })
     it('新建条目：override 覆盖 preset 默认（容量/显示名/输入类型）', () => {
       const out = syncAccountModels(ACCOUNT, [], newModelDefaults, {
         'deepseek-v4-pro': { name: '主力', contextWindow: 256_000, maxTokens: 24_576, inputTypes: ['text', 'image'] },

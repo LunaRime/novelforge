@@ -1,4 +1,5 @@
-import { ModelProfile, LLMModelCandidate } from '../../src/shared/ipc-channels'
+import type { ModelProfile, LLMModelCandidate, LLMFailureCode, LLMToolCall, LLMToolDefinition } from '../../src/shared/ipc-channels'
+import type { ProviderInputMessage } from '../../src/shared/llm-native-input'
 
 /**
  * **已解析密钥**的模型条目（v3 §3.2）—— provider 侧的入参类型。
@@ -15,26 +16,29 @@ export type ResolvedModelProfile = ModelProfile & { apiKey: string }
 export interface LLMGenerateOptions {
   temperature: number
   maxTokens: number
+  tools?: LLMToolDefinition[]
+  /** 生成请求使用模型默认输出时，允许将它收紧到当前输入能剩下的窗口。 */
+  allowOutputReduction?: boolean
   responseFormat?: { type: string }
   thinking?: boolean
   /** Prompt 缓存键（相同键的请求共享静态前缀缓存，节省 50% 输入费用） */
   cacheKey?: string
 }
 
-/** LLM 用量（含真实缓存命中 token：OpenAI prompt_tokens_details.cached_tokens / DeepSeek prompt_cache_hit_tokens） */
+/** 模型端点回报的用量。promptTokens 包含缓存读取及写入占用的输入。 */
 export interface LLMUsage {
   promptTokens: number
   completionTokens: number
   totalTokens: number
-  /** API 返回的真实缓存命中输入 token 数（无缓存字段时为 0） */
+  /** 命中缓存的输入是 promptTokens 的子集。厂商未提供时可省略或返回 0。 */
   cachedTokens?: number
 }
 
 export interface LLMStreamOptions extends LLMGenerateOptions {
   signal: AbortSignal
   onChunk: (chunk: string) => void
-  onDone: (fullText: string, usage?: LLMUsage) => void
-  onError: (error: string) => void
+  onDone: (fullText: string, usage?: LLMUsage, toolCalls?: LLMToolCall[]) => void
+  onError: (error: string, code?: LLMFailureCode) => void
   /** 实时 Token 用量回调（流式传输中可用时触发） */
   onTokenUsage?: (usage: LLMUsage) => void
 }
@@ -43,21 +47,23 @@ export interface LLMResponse {
   success: boolean
   content: string
   usage?: LLMUsage
+  toolCalls?: LLMToolCall[]
   error?: string
+  code?: LLMFailureCode
 }
 
 export interface ILLMProvider {
   /** 非流式生成 */
   generate(
     model: ResolvedModelProfile,
-    messages: Array<{ role: string; content: string }>,
+    messages: ProviderInputMessage[],
     opts: LLMGenerateOptions
   ): Promise<LLMResponse>
 
   /** 流式生成 */
   generateStream(
     model: ResolvedModelProfile,
-    messages: Array<{ role: string; content: string }>,
+    messages: ProviderInputMessage[],
     opts: LLMStreamOptions
   ): Promise<void>
 
@@ -75,7 +81,6 @@ export interface ILLMProvider {
 
 /**
  * 错误契约（2026-09-28 加协议前码化，源自 deepseek-harness 的教训）：
- * **失败一律抛带 `status` 的 `HttpError`**（或等价携带 HTTP 状态的对象），调用方与
- * retry-handler 只按 status/code 判定，**绝不解析 message 文本** —— 否则每加一个协议
- * 就要重写一份文本正则。新写 provider 时对照本契约。
+ * HTTP 可重试错误携带 `status`，网络异常沿用重试器的既有判定。
+ * 本地预算拒绝经 `code` 传到调用方，按当前请求内容决定是否重新规划。
  */

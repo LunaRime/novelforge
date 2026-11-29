@@ -1,6 +1,7 @@
 import { app, BrowserWindow, Menu, dialog, nativeTheme, screen, shell, session } from 'electron'
 import { t } from '../src/shared/locale'
 import { registerIPCHandlers } from './ipc-handlers'
+import { configureModelListingLimits } from './llm/request-budget'
 // L4：registerMCPHandlers 已并入 electron/ipc-handlers.ts 的 registerIPCHandlers()（唯一注册入口）
 import { trustWebContents, untrustWebContents } from './security/ipc-guard'
 // 覆盖层高度常量与 setter 同处一地，避免两处写死的数字错位
@@ -377,6 +378,7 @@ app.whenReady().then(async () => {
   // 公测版（-beta.N）/ 正式版 → 发布日志（INFO 起）
   const logEnv = detectLogEnvironment(Boolean(VITE_DEV_SERVER_URL), app.getVersion())
   installGlobalErrorHandlers(logEnv, app.getVersion())
+  configureModelListingLimits(path.join(app.getPath('userData'), 'model-request-limits-v2'))
   registerIPCHandlers()
   createWindow()
   logger.info('Main', t('log.main.startupDone').replace('{env}', t(logEnv === LogEnvironment.Dev ? 'log.envDev' : 'log.envRelease')))

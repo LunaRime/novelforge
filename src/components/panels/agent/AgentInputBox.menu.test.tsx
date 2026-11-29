@@ -11,9 +11,11 @@ import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
 import { createRoot } from 'react-dom/client'
 import { act } from 'react'
 
-vi.mock('../../../services/agent/intent-router', () => ({
+vi.mock(import('../../../services/agent/intent-router'), async (importOriginal) => ({
+  ...await importOriginal(),
   getAllSlashCommands: () => [
     { name: 'clear', displayName: '清空对话', description: '清空当前对话', source: 'builtin_command' },
+    { name: 'compact', displayName: '压缩会话', description: '压缩旧回合', source: 'builtin_command', takesArgs: true },
     { name: 'novel-writing', displayName: '小说创作', description: '写小说', source: 'skill' },
   ],
   searchSlashCommands: () => [],
@@ -53,5 +55,29 @@ describe('AgentInputBox + 菜单', () => {
     const clearRow = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('/clear'))
     act(() => { clearRow!.click() })
     expect(sendMessage).toHaveBeenCalledWith('/clear')
+  })
+
+  it('生成中从命令菜单提交 /compact 时发送命令而非停止回复', () => {
+    const sendMessage = vi.fn()
+    const cancelGeneration = vi.fn()
+    useAgentStore.setState({ sendMessage, cancelGeneration, generating: true })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    try {
+      act(() => root.render(<AgentInputBox />))
+      const plus = container.querySelector<HTMLButtonElement>(`button[title="${t('tip.addContext')}"]`)!
+      act(() => plus.click())
+      const findButton = (text: string) => [...container.querySelectorAll('button')].find(b => b.textContent?.includes(text))!
+      act(() => findButton('工作流命令').click())
+      act(() => findButton('/compact').click())
+      const submit = container.querySelector<HTMLButtonElement>(`button[aria-label="${t('agent.sendMsg')}"]`)!
+      act(() => submit.click())
+      expect(sendMessage).toHaveBeenCalledWith('/compact ')
+      expect(cancelGeneration).not.toHaveBeenCalled()
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+    }
   })
 })

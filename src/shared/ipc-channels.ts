@@ -11,6 +11,8 @@ import type { CharacterMergeIdentity, MergeStats } from '../services/character-c
 // 双向都是 `import type`，编译后互相擦除，不构成运行时环。
 import type { ModelOverrides } from './provider-accounts'
 import type { ThinkingLevel } from './thinking-level'
+import type { ConversationPilotFork, ConversationPilotRead, ConversationPilotWrite, ConversationPilotWriteResult } from './conversation-pilot'
+import type { VerifiedModelRequestLimits } from './llm-request-budget'
 
 // ===== 全局配置 =====
 export interface ConfigChannels {
@@ -465,7 +467,7 @@ export interface FileChannels {
   }
   'fs:agent-archive-list': {
     args: [];
-    return: { id: string; title: string; updatedAt: number }[];
+    return: { id: string; title: string; updatedAt: number; ledger?: boolean }[];
   },
   'fs:agent-archive-read': {
     args: [id: string];
@@ -479,7 +481,7 @@ export interface FileChannels {
     args: [id: string];
     return: { success: boolean };
   },
-  /** 被压缩对话的原文分卷（B 档第二轮）：与会话 JSON 同目录、`.originals.json` 后缀 */
+  /** 被压缩对话的原文分卷；试点从账本读取，旧档使用 `.originals.json`。 */
   'fs:agent-archive-original-read': {
     args: [id: string];
     return: { success: boolean; content?: string | null };
@@ -492,10 +494,34 @@ export interface FileChannels {
     args: [id: string];
     return: { success: boolean };
   },
-  /** Agent 长工具结果落盘（P0-1 写盘引用）：主进程 sha1-12 哈希命名 + wx 防重；返回落盘绝对路径 */
+  'fs:agent-ledger-read': {
+    args: [id: string]
+    return: ConversationPilotRead
+  }
+  'fs:agent-ledger-activate': {
+    args: [id: string, expectedArchive?: string]
+    return: ConversationPilotRead
+  }
+  'fs:agent-ledger-write': {
+    args: [request: ConversationPilotWrite]
+    return: ConversationPilotWriteResult
+  }
+  'fs:agent-ledger-fork': {
+    args: [request: ConversationPilotFork]
+    return: ConversationPilotRead
+  }
+  'fs:agent-ledger-export': {
+    args: [id: string, targetDirectory: string]
+    return: { success: boolean; path?: string }
+  }
+  /** Agent 工具结果按 SHA-256 落盘；有会话时返回绑定来源的持久引用。 */
   'fs:agent-result-write': {
-    args: [content: string];
-    return: { success: boolean; path?: string; error?: string };
+    args: [content: string, conversationId?: string, expectedProjectPath?: string | null];
+    return: import('./agent-result-reference').AgentResultWriteReceipt;
+  },
+  'fs:agent-result-read': {
+    args: [uri: string, conversationId: string, options: ReadFileRangeOptions];
+    return: { success: boolean; content: string; totalChars?: number; beyond?: boolean; error?: string };
   },
   /**
    * 工作流任务输出落盘（M2，CC 对比 §三.4）——渲染层在既有 100ms 共享 flush 点把步骤流式
@@ -674,8 +700,8 @@ export interface LLMChannels {
 
 export interface LLMStreamEvents {
   'llm:stream-chunk': { requestId: string; chunk: string }
-  'llm:stream-done': { requestId: string; fullText: string; usage?: TokenUsage }
-  'llm:stream-error': { requestId: string; error: string }
+  'llm:stream-done': { requestId: string; fullText: string; usage?: TokenUsage; toolCalls?: LLMToolCall[] }
+  'llm:stream-error': { requestId: string; error: string; code?: LLMFailureCode }
 }
 
 // ===== 公共数据类型 =====
@@ -716,9 +742,41 @@ export interface FileNode {
   children?: FileNode[]
 }
 
+export interface LLMImageInput {
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp'
+  /** 用户已选择的内联图片，适配器无需访问本地路径或下载外部 URL。 */
+  base64: string
+}
+
+export interface LLMToolCall {
+  id: string
+  name: string
+  arguments: Record<string, unknown>
+  /** 某些 Gemini 模型要求续行时原样带回调用签名。 */
+  thoughtSignature?: string
+}
+
+export interface LLMToolDefinition {
+  name: string
+  description?: string
+  parameters?: Record<string, unknown>
+}
+
+export type LLMInputMessage = {
+  role: 'system' | 'user' | 'assistant'
+  content: string
+  images?: LLMImageInput[]
+  toolCalls?: LLMToolCall[]
+} | {
+  role: 'tool'
+  content: string
+  toolCallId: string
+}
+
 export interface LLMRequest {
   modelId: string
-  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>
+  messages: LLMInputMessage[]
+  tools?: LLMToolDefinition[]
   temperature?: number
   maxTokens?: number
   stream?: boolean
@@ -727,11 +785,15 @@ export interface LLMRequest {
   priority?: number
 }
 
+export type LLMFailureCode = 'context_budget_exceeded' | 'invalid_request_input'
+
 export interface LLMResponse {
   success: boolean
   content: string
   usage?: TokenUsage
+  toolCalls?: LLMToolCall[]
   error?: string
+  code?: LLMFailureCode
 }
 
 export interface TokenUsage {
@@ -767,6 +829,8 @@ export interface LLMModelCandidate {
    */
   name?: string
   contextWindow?: number
+  /** 目录单独声明的输入容量，不能当作输入加输出的总窗口使用。 */
+  maxInputTokens?: number
   maxTokens?: number
   /** 输入类型（v3 §3.2）：端点/内置目录没给 → 保持 undefined（采纳时按继承链回落） */
   inputTypes?: Array<'text' | 'image'>
@@ -799,6 +863,12 @@ export interface ModelProfile {
    * 旧配置缺本字段时由 `normalizeModelProfile`（llm-constants）补齐。
    */
   contextWindow: number
+  /** 与总窗口、输出限制独立的端点输入上限。 */
+  maxInputTokens?: number
+  /** 旧配置缺窗口或来自默认值时保留来源，供预算按未知窗口处理。 */
+  contextWindowSource?: 'fallback'
+  /** 主进程按当前端点和凭据回传的临时能力，仅用于规划请求。 */
+  verifiedRequestLimits?: VerifiedModelRequestLimits
   purposes: Array<'generation' | 'refinement' | 'summary' | 'embedding'>
 }
 

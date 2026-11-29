@@ -13,12 +13,15 @@ import { runAgentLoop, type AgentEngineCallbacks, type ToolCallInfo } from '../s
 import { registerBuiltinTools } from '../services/agent/tools'
 import { skillRegistry } from '../services/agent/skill-registry'
 import { serializeArchive, parseArchive } from '../services/agent/archive-codec'
+import { computePrefixFingerprint } from '../shared/agent-record-fingerprint'
 import {
   getLastPrefixText, updatePrefixBaseline, peekPrefixChange, resetPrefixBaseline,
 } from '../services/agent/prefix-baseline'
 import { t } from '../shared/locale'
 import type { AgentConversation } from './agent-store'
-import type { ModelProfile } from '../shared/ipc-channels'
+import type { LLMImageInput, ModelProfile } from '../shared/ipc-channels'
+import type { ConversationPilotFork, ConversationPilotRead, ConversationPilotWrite, ConversationPilotWriteResult } from '../shared/conversation-pilot'
+import { providerTextInput } from '../shared/llm-text-input'
 
 // ===== 意图预路由 mock（A3）：writing-intent / workflow-starter / agent-engine =====
 // locale 不 mock（A4 起真实键已齐备）——意图层断言直接用真实 t() 文案
@@ -50,16 +53,69 @@ vi.mock('../services/agent/agent-engine', async (importOriginal) => {
 
 // mock IPC（fs:agent-archive-* + fs:read-file 通道）
 const archiveFiles = new Map<string, string>()
+type ActivePilot = Extract<ConversationPilotRead, { status: 'active' }>
+const ledgerFiles = new Map<string, ActivePilot>()
+const ledgerDeleted = new Set<string>()
+let ledgerWriteOverride: ((write: ConversationPilotWrite) => ConversationPilotWriteResult | undefined) | undefined
+let ledgerForkFailure = false
+let rejectArchiveWrite: ((snapshot: string) => boolean) | undefined
 /** 分卷原文仿真（convId → JSON 文本）；供「分卷真的被释放」的断言 */
 const originals = new Map<string, string>()
+let originalWriteSucceeds = true
 let deleteCalls: string[] = []
 const mockInvoke = vi.fn(async (ch: string, ...args: unknown[]) => {
   switch (ch) {
     case 'fs:agent-archive-list':
-      return [...archiveFiles.keys()].map(id => ({ id, title: '会话', updatedAt: 1 }))
+      return [...new Set([...archiveFiles.keys(), ...ledgerFiles.keys()])].filter(id => !ledgerDeleted.has(id))
+        .map(id => ({ id, title: '会话', updatedAt: 1, ledger: ledgerFiles.has(id) }))
+    case 'fs:agent-ledger-read':
+      return ledgerFiles.get(String(args[0])) ?? { status: 'legacy' }
+    case 'fs:agent-ledger-activate': {
+      const id = String(args[0])
+      const archive = archiveFiles.get(id)
+      if (!archive) return { status: 'unavailable' }
+      const entry: ActivePilot = {
+        status: 'active', archive, originals: originals.get(id) ?? null,
+        source: { conversationId: id, branchId: id, projectId: null, kind: 'chat', revision: 1, eventWatermark: 1 },
+      }
+      ledgerFiles.set(id, entry)
+      return entry
+    }
+    case 'fs:agent-ledger-write': {
+      const write = args[0] as ConversationPilotWrite
+      const override = ledgerWriteOverride?.(write)
+      if (override) return override
+      const previous = ledgerFiles.get(write.source.conversationId)
+      if (!previous || previous.source.revision !== write.source.revision) return { status: 'conflict' }
+      const source = { ...write.source, revision: write.source.revision + 1, eventWatermark: write.source.eventWatermark + 1 }
+      if (write.archive === null) {
+        ledgerFiles.delete(write.source.conversationId)
+        ledgerDeleted.add(write.source.conversationId)
+      }
+      else ledgerFiles.set(write.source.conversationId, { status: 'active', source, archive: write.archive,
+        originals: write.originals === undefined ? previous.originals : write.originals })
+      return { status: 'saved', source }
+    }
+    case 'fs:agent-ledger-fork': {
+      if (ledgerForkFailure) return { status: 'unavailable' }
+      const request = args[0] as ConversationPilotFork
+      const entry = ledgerFiles.get(request.source.conversationId)
+      if (!entry || entry.source.revision !== request.source.revision) return { status: 'unavailable' }
+      const conversation = parseArchive(entry.archive)!
+      const child: ActivePilot = { ...entry, archive: serializeArchive({ ...conversation, id: request.childId,
+        title: request.title, messages: request.through === null ? conversation.messages : conversation.messages.slice(0, request.through + 1) }),
+      source: { ...entry.source, conversationId: request.childId, branchId: request.childId } }
+      ledgerFiles.set(request.childId, child)
+      return child
+    }
+    case 'dialog:select-folder':
+      return '/tmp/exports'
+    case 'fs:agent-ledger-export':
+      return { success: true, path: '/tmp/exports/separate-directory' }
     case 'fs:agent-archive-read':
       return archiveFiles.get(String(args[0])) ?? null
     case 'fs:agent-archive-write': {
+      if (rejectArchiveWrite?.(String(args[1]))) return { success: false }
       archiveFiles.set(String(args[0]), String(args[1]))
       return { success: true }
     }
@@ -75,11 +131,13 @@ const mockInvoke = vi.fn(async (ch: string, ...args: unknown[]) => {
       return configResponse
     // 分卷存储仿真（评审 Minor 7：不仿真就读不出「删了」与「从没写过」的区别）
     case 'fs:agent-archive-original-write': {
+      if (!originalWriteSucceeds) return { success: false }
       originals.set(String(args[0]), String(args[1]))
       return { success: true }
     }
     case 'fs:agent-archive-original-read':
-      return { success: true, content: originals.get(String(args[0])) ?? null }
+      return { success: true, content: ledgerFiles.has(String(args[0]))
+        ? ledgerFiles.get(String(args[0]))!.originals : originals.get(String(args[0])) ?? null }
     case 'fs:agent-archive-original-delete':
       originals.delete(String(args[0]))
       return { success: true }
@@ -102,13 +160,19 @@ const dsmlSample = [
 
 beforeEach(() => {
   archiveFiles.clear()
+  ledgerFiles.clear()
+  ledgerDeleted.clear()
+  ledgerForkFailure = false
+  ledgerWriteOverride = undefined
+  rejectArchiveWrite = undefined
   originals.clear()
+  originalWriteSucceeds = true
   configResponse = null
   deleteCalls = []
   // 测试卫生：mockInvoke 是模块级 vi.fn —— 不清历史时，后文用 .find() 扫「config:set」的断言
   // 会被**前序用例**的调用满足（假通过）。全局 beforeEach 清一次即可（用例内断言都在动作之后）。
   mockInvoke.mockClear()
-  useAgentStore.setState({ conversations: [], activeConversationId: null })
+  useAgentStore.setState({ conversations: [], activeConversationId: null, manualCompaction: null, ledgerSessions: new Map() })
   // 全局思考等级随用例复位（默认档 High）——避免前序用例改档后污染路由断言
   useThinkingStore.setState({ level: 'high' })
   // 项目快照 fixture：createConversation 读取 currentProject 写入 projectPath/projectName
@@ -137,6 +201,327 @@ beforeEach(() => {
     },
   })
   Object.defineProperty(window, 'novelforgeAPI', { value: { invoke: mockInvoke }, configurable: true })
+})
+
+describe('会话账本试点', () => {
+  const ledgerWrites = () => mockInvoke.mock.calls.filter(([channel]) => channel === 'fs:agent-ledger-write')
+    .map(([, args]) => args as ConversationPilotWrite)
+
+  it('主动启用后从 SQLite 恢复并继续保存，兼容归档保留在启用时版本', async () => {
+    const store = useAgentStore.getState()
+    const conversation = store.createConversation({ title: '原归档' })
+    await store.sendMessage('/ledger --enable')
+    const frozen = archiveFiles.get(conversation.id)
+    expect(mockInvoke.mock.calls.findIndex(([channel]) => channel === 'fs:agent-ledger-activate'))
+      .toBeGreaterThan(mockInvoke.mock.calls.findIndex(([channel]) => channel === 'fs:agent-archive-write'))
+    expect(ledgerFiles.has(conversation.id)).toBe(true)
+
+    useAgentStore.setState({ conversations: [], activeConversationId: null, ledgerSessions: new Map() })
+    await store.restoreArchives()
+    store.renameConversation(conversation.id, 'SQLite 新标题')
+    expect(await store.persistCurrent(conversation.id)).toBe(true)
+    expect(parseArchive(ledgerFiles.get(conversation.id)!.archive)?.title).toBe('SQLite 新标题')
+    expect(archiveFiles.get(conversation.id)).toBe(frozen)
+  })
+
+  it('锁库时重试原操作，遇到旧版本保留当前编辑并停止提交', async () => {
+    const store = useAgentStore.getState()
+    const conversation = store.createConversation()
+    await store.sendMessage('/ledger --enable')
+    ledgerWriteOverride = () => ({ status: 'unavailable' })
+    store.renameConversation(conversation.id, '待重试标题')
+    expect(await store.persistCurrent(conversation.id)).toBe(false)
+    const original = ledgerWrites()[0]
+
+    ledgerWriteOverride = undefined
+    await store.sendMessage('/ledger --retry')
+    expect(ledgerWrites().at(-1)).toEqual(original)
+
+    const saved = ledgerFiles.get(conversation.id)!
+    ledgerFiles.set(conversation.id, { ...saved, source: { ...saved.source, revision: saved.source.revision + 1 } })
+    store.renameConversation(conversation.id, '本窗口的修改')
+    expect(await store.persistCurrent(conversation.id)).toBe(false)
+    const writesAfterConflict = ledgerWrites().length
+    await store.sendMessage('/ledger --retry')
+    expect(ledgerWrites()).toHaveLength(writesAfterConflict)
+    expect(store.getActiveConversation()?.title).toBe('本窗口的修改')
+    expect(ledgerFiles.get(conversation.id)?.archive).toBe(saved.archive)
+  })
+
+  it('重启后按原操作号恢复待保存的编辑，确认写入后才显示新内容', async () => {
+    const store = useAgentStore.getState()
+    const conversation = store.createConversation({ title: '已保存标题' })
+    await store.sendMessage('/ledger --enable')
+    const saved = ledgerFiles.get(conversation.id)!
+    const pendingWrite = { source: saved.source, operationId: 'restart-retry',
+      archive: serializeArchive({ ...conversation, title: '等待对账' }) }
+    ledgerFiles.set(conversation.id, { ...saved, pendingWrite })
+    useAgentStore.setState({ conversations: [], activeConversationId: null, ledgerSessions: new Map() })
+    await store.restoreArchives()
+    store.selectConversation(conversation.id)
+    expect(store.getActiveConversation()?.title).toBe('已保存标题')
+    await store.sendMessage('/ledger --retry')
+    expect(ledgerWrites()).toEqual([pendingWrite])
+    expect(store.getActiveConversation()?.title).toBe('等待对账')
+  })
+
+  it('重启重放已提交的旧回执时保留更新的归档和水位', async () => {
+    const store = useAgentStore.getState()
+    const conversation = store.createConversation({ title: '当前标题' })
+    await store.sendMessage('/ledger --enable')
+    const saved = ledgerFiles.get(conversation.id)!
+    const old = { source: saved.source, operationId: 'old-operation', archive: serializeArchive({ ...conversation, title: '已过去的标题' }) }
+    const latest = { ...saved.source, revision: saved.source.revision + 2, eventWatermark: saved.source.eventWatermark + 2 }
+    ledgerFiles.set(conversation.id, { ...saved, source: latest, pendingWrite: old })
+    ledgerWriteOverride = () => ({ status: 'saved', source: { ...latest, revision: latest.revision - 1 } })
+    useAgentStore.setState({ conversations: [], activeConversationId: null, ledgerSessions: new Map() })
+    await store.restoreArchives()
+    store.selectConversation(conversation.id)
+    await store.sendMessage('/ledger --retry')
+    expect(ledgerWrites()).toEqual([old])
+    expect(store.getActiveConversation()?.title).toBe('当前标题')
+    expect(useAgentStore.getState().ledgerSessions.get(conversation.id)?.source).toEqual(latest)
+  })
+
+  it('启用前拒绝过期的兼容归档，保留另一窗口的更新', async () => {
+    const store = useAgentStore.getState()
+    const conversation = store.createConversation({ title: '当前标题' })
+    await store.persistCurrent(conversation.id)
+    archiveFiles.set(conversation.id, serializeArchive({ ...conversation, title: '另一窗口更新' }))
+    await store.sendMessage('/ledger --enable')
+    expect(mockInvoke.mock.calls.some(([channel]) => channel === 'fs:agent-ledger-activate')).toBe(false)
+    expect(parseArchive(archiveFiles.get(conversation.id)!)?.title).toBe('另一窗口更新')
+  })
+
+  it('分叉失败后重试同一条操作，成功后才激活；删除使用账本墓碑并保留兼容归档', async () => {
+    const store = useAgentStore.getState()
+    const conversation = store.createConversation()
+    const messages: AgentConversation['messages'] = [{ id: 'same', role: 'user', content: '旧消息', createdAt: 1 },
+      { id: 'same', role: 'assistant', content: '实际的分叉点', createdAt: 2 },
+      { id: 'later', role: 'user', content: '分叉点之后的消息', createdAt: 3 }]
+    useAgentStore.setState({ conversations: [{ ...conversation, messages }] })
+    await store.persistCurrent(conversation.id)
+    await store.sendMessage('/ledger --enable')
+    ledgerForkFailure = true
+    const childId = store.forkFromMessage('same', messages[1])
+    expect(store.getActiveConversation()?.id).toBe(conversation.id)
+    await vi.waitFor(() => expect(useAgentStore.getState().ledgerSessions.get(conversation.id)?.pendingFork).toBeDefined())
+    ledgerForkFailure = false
+    await store.sendMessage('/ledger --retry')
+    expect(store.getActiveConversation()?.id).toBe(childId)
+    expect(store.getActiveConversation()?.messages).toEqual(messages.slice(0, 2))
+    const forks = mockInvoke.mock.calls.filter(([channel]) => channel === 'fs:agent-ledger-fork')
+    expect(forks).toHaveLength(2)
+    expect(forks[1]).toEqual(forks[0])
+    await store.sendMessage('/ledger --export')
+    expect(mockInvoke).toHaveBeenCalledWith('fs:agent-ledger-export', childId, '/tmp/exports')
+    store.deleteConversation(conversation.id)
+    await vi.waitFor(() => expect(useAgentStore.getState().conversations.some(item => item.id === conversation.id)).toBe(false))
+    expect(ledgerWrites().at(-1)?.archive).toBeNull()
+    expect(archiveFiles.has(conversation.id)).toBe(true)
+    expect(deleteCalls).not.toContain(conversation.id)
+  })
+})
+
+describe('/compact 命令会话', () => {
+  const shortSummary = (['ccr.summarySectionFacts', 'ccr.summarySectionInstructions', 'ccr.summarySectionTasks', 'ccr.summarySectionDecisions'] as const)
+    .map(key => t(key)).join('\n\n')
+
+  const seed = async (turns = 4, images?: LLMImageInput[]) => {
+    const messages: AgentConversation['messages'] = [{ id: 'system', role: 'system', content: '规则', createdAt: 0 }]
+    for (let turn = 0; turn < turns; turn++) {
+      messages.push(
+        { id: `u${turn}`, role: 'user', content: '这里是一段等待压缩的用户任务。'.repeat(24), createdAt: turn,
+          ...(turn === 0 && images ? { images } : {}) },
+        { id: `a${turn}`, role: 'assistant', content: '这里是一段已经结束的模型回复。'.repeat(24), createdAt: turn },
+      )
+    }
+    const conv: AgentConversation = { id: crypto.randomUUID(), title: '压缩测试', messages, createdAt: 0, updatedAt: 0, modelId: null }
+    useAgentStore.setState({ conversations: [conv], activeConversationId: conv.id, generating: false })
+    await useAgentStore.getState().persistCurrent(conv.id)
+    const generate = vi.fn(async () => ({ success: true, content: shortSummary }))
+    useLLMStore.setState({ defaultModelId: 'compact-model', generate })
+    return { conv, generate }
+  }
+
+  it('试点预览保持无写入，失败后按原事务重试摘要、分卷和候选，恢复时无需重跑模型', async () => {
+    const { conv, generate } = await seed(4, [{ mimeType: 'image/png',
+      base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aVfoAAAAASUVORK5CYII=' }])
+    const store = useAgentStore.getState()
+    generate.mockResolvedValueOnce({ success: true, content: `${shortSummary}\n\n[可复用事实]\n- 事务候选` })
+    await store.sendMessage('/ledger --enable')
+    const frozen = archiveFiles.get(conv.id)
+    await store.sendMessage('/compact --preview')
+    const getWrites = () => mockInvoke.mock.calls.filter(([channel]) => channel === 'fs:agent-ledger-write')
+      .map(([, request]) => request as ConversationPilotWrite)
+    expect(getWrites()).toHaveLength(0)
+    expect(useAgentStore.getState().manualCompaction?.stage).toBe('preview')
+    ledgerWriteOverride = () => ({ status: 'unavailable' })
+    await store.applyManualCompaction()
+    expect(store.getActiveConversation()?.messages).toEqual(conv.messages)
+    expect(getWrites()[0].checkpoint?.facts).toEqual(['事务候选'])
+    expect(JSON.parse(getWrites()[0].originals!).batches['1']).toEqual(conv.messages.slice(1, 5))
+    ledgerWriteOverride = undefined
+    await store.sendMessage('/ledger --retry')
+    expect(getWrites()[1]).toEqual(getWrites()[0])
+    const checkpoint = getWrites()[0].checkpoint!
+    expect(store.getActiveConversation()?.compressed?.[0].manualCheckpoint?.id).toBe(checkpoint.id)
+
+    useAgentStore.setState({ conversations: [], activeConversationId: null, ledgerSessions: new Map() })
+    await store.restoreArchives()
+    store.selectConversation(conv.id)
+    await store.sendMessage(`/compact --restore ${checkpoint.id}`)
+    expect(store.getActiveConversation()?.messages).toEqual(conv.messages)
+    expect(getWrites().at(-1)?.originals).toBeNull()
+    expect(generate).toHaveBeenCalledOnce()
+    expect(JSON.stringify(generate.mock.calls)).toContain(t('agent.historyImageOmitted'))
+    expect(mockInvoke.mock.calls.some(([channel]) => channel === 'fs:agent-archive-original-write')).toBe(false)
+    expect(archiveFiles.get(conv.id)).toBe(frozen)
+  })
+
+  it('重启净化后的手动压缩先保存清理后的源视图，再以新水位提交检查点', async () => {
+    const { conv } = await seed()
+    const store = useAgentStore.getState()
+    await store.sendMessage('/ledger --enable')
+    const prior = ledgerFiles.get(conv.id)!
+    ledgerFiles.set(conv.id, { ...prior, archive: serializeArchive({ ...conv, messages: [...conv.messages,
+      { id: 'empty-stream', role: 'assistant', content: '', createdAt: 9, streaming: true }] }) })
+    useAgentStore.setState({ conversations: [], activeConversationId: null, ledgerSessions: new Map() })
+    await store.restoreArchives()
+    store.selectConversation(conv.id)
+    expect(store.getActiveConversation()?.messages.some(message => message.id === 'empty-stream')).toBe(false)
+    await store.sendMessage('/compact')
+    const writes = mockInvoke.mock.calls.filter(([channel]) => channel === 'fs:agent-ledger-write')
+      .map(([, request]) => request as ConversationPilotWrite)
+    expect(writes).toHaveLength(2)
+    expect(writes[0].checkpoint).toBeUndefined()
+    expect(parseArchive(writes[0].archive!)?.messages).toEqual(conv.messages)
+    expect(writes[1].source.revision).toBe(writes[0].source.revision + 1)
+    expect(writes[1].checkpoint).toBeDefined()
+    expect(store.getActiveConversation()?.compressed).toHaveLength(1)
+  })
+
+  it('预览不写分卷，确认复用候选，重开后恢复原文且不调用模型', async () => {
+    const { conv, generate } = await seed()
+    await useAgentStore.getState().sendMessage('/compact --preview --focus "人物设定"')
+    expect(useAgentStore.getState().manualCompaction?.stage).toBe('preview')
+    expect(useAgentStore.getState().getActiveConversation()?.messages).toEqual(conv.messages)
+    expect(originals.has(conv.id)).toBe(false)
+    expect(JSON.parse(archiveFiles.get(conv.id)!).compressed).toBeUndefined()
+    await useAgentStore.getState().sendMessage('/compact --focus "人物设定" --preview')
+    expect(generate).toHaveBeenCalledOnce()
+
+    await useAgentStore.getState().applyManualCompaction()
+    const saved = parseArchive(archiveFiles.get(conv.id)!)!
+    expect(saved.compressed?.[0].manualCheckpoint?.id).toBeTruthy()
+    expect(saved.messages.map(m => m.id)).toEqual(['system', 'u2', 'a2', 'u3', 'a3'])
+    expect(generate).toHaveBeenCalledOnce()
+    useAgentStore.setState({ conversations: [saved], manualCompaction: null })
+    await useAgentStore.getState().sendMessage(`/compact --restore ${saved.compressed![0].manualCheckpoint!.id}`)
+    expect(useAgentStore.getState().getActiveConversation()?.messages.map(m => m.id)).toEqual(conv.messages.map(m => m.id))
+    expect(parseArchive(archiveFiles.get(conv.id)!)?.compressed).toEqual([])
+    expect(generate).toHaveBeenCalledOnce()
+  })
+
+  it('无可压回合、无效参数或目标放不下时零模型调用', async () => {
+    const { generate } = await seed(2)
+    await useAgentStore.getState().sendMessage('/compact')
+    expect(useAgentStore.getState().manualCompaction).toMatchObject({ stage: 'notice' })
+    await useAgentStore.getState().sendMessage('/compact --unsupported')
+    expect(useAgentStore.getState().manualCompaction).toMatchObject({ stage: 'error' })
+    expect(generate).not.toHaveBeenCalled()
+    const larger = await seed()
+    await useAgentStore.getState().sendMessage('/compact --target 1')
+    expect(useAgentStore.getState().manualCompaction).toMatchObject({ stage: 'error', message: t('ccr.commandTargetTooSmall') })
+    expect(larger.generate).not.toHaveBeenCalled()
+  })
+
+  it.each(['原文失败', '会话归档失败'])('%s 时保留当前历史', async failure => {
+    const { conv } = await seed()
+    if (failure === '原文失败') originalWriteSucceeds = false
+    else rejectArchiveWrite = snapshot => JSON.parse(snapshot).compressed?.length > 0
+    await useAgentStore.getState().sendMessage('/compact')
+    expect(useAgentStore.getState().manualCompaction).toMatchObject({ stage: 'error' })
+    expect(useAgentStore.getState().getActiveConversation()?.messages).toEqual(conv.messages)
+    expect(JSON.parse(archiveFiles.get(conv.id)!).compressed).toBeUndefined()
+  })
+
+  it('当前生成时排队并防重复，生成结束后只生成一份预览', async () => {
+    const { generate } = await seed()
+    useAgentStore.setState({ generating: true })
+    await useAgentStore.getState().sendMessage('/compact --preview')
+    await useAgentStore.getState().sendMessage('/compact --preview')
+    expect(useAgentStore.getState().manualCompaction?.stage).toBe('queued')
+    expect(generate).not.toHaveBeenCalled()
+    useAgentStore.setState({ generating: false })
+    await vi.waitFor(() => expect(useAgentStore.getState().manualCompaction?.stage).toBe('preview'))
+    expect(generate).toHaveBeenCalledOnce()
+  })
+
+  it('取消生成中的候选后丢弃迟到摘要和分卷写入', async () => {
+    const { conv } = await seed()
+    let finish!: (response: { success: boolean; content: string }) => void
+    const generate = vi.fn(() => new Promise<{ success: boolean; content: string }>(resolve => { finish = resolve }))
+    useLLMStore.setState({ generate })
+    const running = useAgentStore.getState().sendMessage('/compact')
+    await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce())
+    useAgentStore.getState().cancelManualCompaction()
+    finish({ success: true, content: shortSummary })
+    await running
+    expect(useAgentStore.getState().manualCompaction).toBeNull()
+    expect(useAgentStore.getState().getActiveConversation()?.messages).toEqual(conv.messages)
+    expect(originals.has(conv.id)).toBe(false)
+  })
+
+  it('等待压缩摘要时更换聊天模型会丢弃旧候选并显示本地化错误', async () => {
+    const { conv } = await seed()
+    const store = useAgentStore.getState()
+    await store.sendMessage('/ledger --enable')
+    const frozen = archiveFiles.get(conv.id)
+    let finish!: (response: { success: boolean; content: string }) => void
+    const generate = vi.fn(() => new Promise<{ success: boolean; content: string }>(resolve => { finish = resolve }))
+    useLLMStore.setState({ generate })
+
+    const preview = store.sendMessage('/compact --preview')
+    await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce())
+    store.setModelId('alternate-model')
+    finish({ success: true, content: shortSummary })
+    await preview
+
+    expect(useAgentStore.getState().manualCompaction).toMatchObject({ stage: 'error', message: t('ccr.regenerateSourceChanged') })
+    expect(store.getActiveConversation()?.compressed ?? []).toEqual([])
+    expect(store.getActiveConversation()?.messages).toEqual(conv.messages)
+    expect(mockInvoke.mock.calls.some(([channel, request]) => channel === 'fs:agent-ledger-write'
+      && Boolean((request as ConversationPilotWrite).checkpoint))).toBe(false)
+    expect(archiveFiles.get(conv.id)).toBe(frozen)
+  })
+
+  it('候选缺少必需分节时可以预览，应用保持原历史', async () => {
+    const { conv } = await seed()
+    const generate = vi.fn(async () => ({ success: true, content: '缺少分节的模型摘要' }))
+    useLLMStore.setState({ generate })
+    await useAgentStore.getState().sendMessage('/compact --preview')
+    expect(useAgentStore.getState().manualCompaction).toMatchObject({
+      stage: 'preview', details: { blockingError: t('ccr.commandInvalidSummary') },
+    })
+    await useAgentStore.getState().applyManualCompaction()
+    expect(useAgentStore.getState().getActiveConversation()?.messages).toEqual(conv.messages)
+    expect(originals.has(conv.id)).toBe(false)
+  })
+
+  it('分卷内容损坏时拒绝恢复并保留已保存的检查点', async () => {
+    const { conv, generate } = await seed()
+    await useAgentStore.getState().sendMessage('/compact')
+    const saved = useAgentStore.getState().getActiveConversation()!
+    const batch = saved.compressed![0]
+    const archive = JSON.parse(originals.get(conv.id)!)
+    archive.batches[String(batch.batch)][0].content = '已经损坏的原文'
+    originals.set(conv.id, JSON.stringify(archive))
+    await useAgentStore.getState().sendMessage(`/compact --restore ${batch.manualCheckpoint!.id}`)
+    expect(useAgentStore.getState().manualCompaction).toMatchObject({ stage: 'error', message: t('ccr.regenerateNoOriginal') })
+    expect(useAgentStore.getState().getActiveConversation()).toBe(saved)
+    expect(generate).toHaveBeenCalledOnce()
+  })
 })
 
 describe('agent-store 持久化', () => {
@@ -174,7 +559,295 @@ describe('agent-store 持久化', () => {
   })
 })
 
+describe('自动压缩的首轮请求预算', () => {
+  const user = '同一条只发送一次的本轮任务'
+  const model: ModelProfile = {
+    id: 'wire-budget', name: '实际文本预算', provider: 'openai', protocol: 'openai', modelName: 'wire-budget',
+    baseUrl: 'https://example.test', purposes: ['generation'], contextWindow: 128_000, maxTokens: 4096,
+  }
+  const history = Array.from({ length: 8 }, (_, index) => ({
+    id: `closed-${index}`, role: index % 2 === 0 ? 'user' as const : 'assistant' as const,
+    content: `旧回合 ${index} ${'material '.repeat(260)}`, createdAt: index,
+  }))
+  const generate = vi.fn(async () => ({ success: true, content: '这轮生成的新压缩摘要' }))
+
+  const seed = (messages: AgentConversation['messages'], maxInputTokens?: number) => {
+    const conv = useAgentStore.getState().createConversation({ title: '自动压缩' })
+    useAgentStore.setState({ conversations: [{ ...conv, messages }], generating: false })
+    useLLMStore.setState({ defaultModelId: model.id, models: [{ ...model, maxInputTokens }], generate })
+    vi.mocked(runAgentLoop).mockClear()
+    return conv.id
+  }
+
+  const measure = (system: string, old: AgentConversation['messages'] = []) =>
+    new TextEncoder().encode(JSON.stringify(providerTextInput('openai', [
+      { role: 'system', content: system },
+      ...old.map(({ role, content }) => ({ role, content })),
+      { role: 'user', content: user },
+    ]))).byteLength
+
+  beforeEach(() => {
+    generate.mockClear()
+    vi.mocked(detectWritingIntent).mockReturnValue({ kind: 'none' })
+  })
+
+  afterEach(() => { useLLMStore.setState({ models: [] }) })
+
+  it('本轮用户消息仅出现在当前输入，历史口径不重复计算', async () => {
+    seed([])
+    await useAgentStore.getState().sendMessage(user)
+    expect(vi.mocked(runAgentLoop).mock.lastCall?.slice(1, 3)).toEqual([[], user])
+  })
+
+  it('上下文明细保留本轮最近一次模型回报的输入，缓存命中包含在输入总数内', async () => {
+    const id = seed([])
+    const stream = vi.spyOn(useLLMStore.getState(), 'generateStream')
+      .mockImplementationOnce(async (_messages, callbacks) => {
+        callbacks.onDone?.('第一段', { promptTokens: 160, completionTokens: 8, totalTokens: 168 })
+        return 'usage-first'
+      }).mockImplementationOnce(async (_messages, callbacks) => {
+        callbacks.onDone?.('第二段', { promptTokens: 200, completionTokens: 10, totalTokens: 210, cachedTokens: 40 })
+        return 'usage-second'
+      })
+    try {
+      vi.mocked(runAgentLoop).mockImplementationOnce(async (system, _history, input, mid, generate, callbacks) => {
+        const request = [{ role: 'system' as const, content: system }, { role: 'user' as const, content: input }]
+        await generate(request, mid)
+        await generate(request, mid)
+        callbacks.onDone('本轮完成', [], [])
+      })
+      await useAgentStore.getState().sendMessage(user)
+      expect(useAgentStore.getState().sendObservations[id]?.providerInput)
+        .toEqual({ modelId: model.id, promptTokens: 200, cachedTokens: 40 })
+    } finally { stream.mockRestore() }
+  })
+
+  it('恢复后仅将来源会话的有效结果引用放回模型上下文', async () => {
+    const id = seed([])
+    const original = useAgentStore.getState().getActiveConversation()!
+    const own = `agent-result://${'a'.repeat(64)}`
+    const foreign = `agent-result://${'b'.repeat(64)}`
+    const archive = { ...original, messages: [{
+      id: 'returned-tool', role: 'assistant', content: '', createdAt: 1,
+      toolCalls: [
+        { id: 'read-1', toolName: 'read_architecture', status: 'completed', arguments: {}, resultReference: { uri: own, conversationId: id } },
+        { id: 'read-2', toolName: 'read_architecture', status: 'completed', arguments: {}, resultReference: { uri: foreign, conversationId: 'other-chat' } },
+      ],
+    }] }
+    await useAgentStore.getState().persistCurrent(id)
+    archiveFiles.set(id, JSON.stringify(archive))
+    useAgentStore.setState({ conversations: [], activeConversationId: null })
+    await useAgentStore.getState().restoreArchives()
+    useAgentStore.getState().selectConversation(id)
+    await useAgentStore.getState().sendMessage(user)
+
+    const historyContent = vi.mocked(runAgentLoop).mock.lastCall?.[1].map(message => message.content).join('\n')
+    expect(historyContent).toContain(own)
+    expect(historyContent).not.toContain(foreign)
+    expect(generate).not.toHaveBeenCalled()
+  })
+
+  it('软阈值没有摘要调用，硬阈值压缩后同一轮使用新摘要并保留最近完整回合', async () => {
+    seed(history)
+    await useAgentStore.getState().sendMessage(user)
+    const system = vi.mocked(runAgentLoop).mock.lastCall![0]
+    const fullInput = measure(system, history)
+    seed(history, Math.ceil(fullInput / 0.78))
+    await useAgentStore.getState().sendMessage(user)
+    expect(generate).not.toHaveBeenCalled()
+
+    const convId = seed(history, Math.ceil(fullInput / 0.9))
+    generate.mockResolvedValueOnce({ success: true, content: '这轮生成的新压缩摘要\n\n[可复用事实]\n- 兼容归档候选' })
+    const afterFirstCompaction = vi.fn()
+    vi.mocked(runAgentLoop).mockImplementationOnce(async (...[, , , , , callbacks, , , deps]) => {
+      afterFirstCompaction(await deps?.compactHistory?.({
+        actualExtraInput: 100, projectedExtraInput: fullInput, requiredExtraInput: 100,
+      }))
+      callbacks.onDone('工具完成', [], [])
+    })
+    await useAgentStore.getState().sendMessage(user)
+    const compressed = useAgentStore.getState().conversations.find(conversation => conversation.id === convId)!
+    expect(generate).toHaveBeenCalledOnce()
+    expect(afterFirstCompaction).toHaveBeenCalledWith(null)
+    expect(compressed.compressed).toHaveLength(1)
+    expect(compressed.messages.slice(0, -2).map(message => message.id)).toEqual(history.slice(-4).map(message => message.id))
+    const actual = vi.mocked(runAgentLoop).mock.lastCall!
+    expect(actual[0]).toContain('这轮生成的新压缩摘要')
+    expect(actual[1].map(message => message.content)).toEqual(history.slice(-4).map(message => message.content))
+    expect(actual[2]).toBe(user)
+    expect(await useAgentStore.getState().persistCurrent(convId)).toBe(true)
+    expect(parseArchive(archiveFiles.get(convId)!)?.compressed?.[0].pendingExperience)
+      .toMatchObject({ conversationId: convId, facts: ['兼容归档候选'] })
+    expect(mockInvoke).not.toHaveBeenCalledWith('memory:write', 'shared.md', expect.anything())
+  })
+
+  it('工具闭合后的预测压力生成归档摘要并返回被替换的发送历史', async () => {
+    seed(history)
+    await useAgentStore.getState().sendMessage(user)
+    const system = vi.mocked(runAgentLoop).mock.lastCall![0]
+    const fullInput = measure(system, history)
+    const limit = Math.ceil(fullInput / 0.78)
+    const id = seed(history, limit)
+    const onCompacted = vi.fn()
+    vi.mocked(runAgentLoop).mockImplementationOnce(async (...[, sent, , , , callbacks, , , deps]) => {
+      expect(generate).not.toHaveBeenCalled()
+      const patch = await deps?.compactHistory?.({
+        projectedExtraInput: limit - fullInput + 2000, actualExtraInput: 200, requiredExtraInput: 200,
+      })
+      onCompacted(patch, sent)
+      callbacks.onDone('工具完成', [], [])
+    })
+    await useAgentStore.getState().sendMessage(user)
+
+    expect(generate).toHaveBeenCalledOnce()
+    const [patch, sent] = onCompacted.mock.lastCall!
+    expect(patch.systemPrompt).toContain('这轮生成的新压缩摘要')
+    expect(patch.archivedHistory).toEqual(sent.slice(0, 4))
+    const conversation = useAgentStore.getState().getActiveConversation()!
+    expect(conversation.messages.slice(0, -2)).toEqual(history.slice(-4))
+    expect(await readBatchOriginal(id, 1)).toEqual(history.slice(0, 4))
+  })
+
+  it('试点自动压缩先确认原文和事实候选，再把已确认的摘要发送到模型', async () => {
+    seed(history)
+    await useAgentStore.getState().sendMessage(user)
+    const system = vi.mocked(runAgentLoop).mock.lastCall![0]
+    const id = seed(history, Math.ceil(measure(system, history) / 0.9))
+    const store = useAgentStore.getState()
+    await store.persistCurrent(id)
+    await store.sendMessage('/ledger --enable')
+    const frozen = archiveFiles.get(id)
+    generate.mockResolvedValueOnce({ success: true, content: '试点自动摘要\n\n[可复用事实]\n- 自动候选' })
+    vi.mocked(runAgentLoop).mockImplementationOnce(async (...[systemPrompt, , , , , callbacks]) => {
+      expect(systemPrompt).toContain('试点自动摘要')
+      expect(parseArchive(ledgerFiles.get(id)!.archive)?.rollingSummary).toContain('试点自动摘要')
+      callbacks.onDone('本轮回复', [], [])
+    })
+    await store.sendMessage(user)
+    expect(await store.persistCurrent(id)).toBe(true)
+    const writes = mockInvoke.mock.calls.filter(([channel]) => channel === 'fs:agent-ledger-write').map(([, args]) => args as ConversationPilotWrite)
+    const compaction = writes.find(write => write.checkpoint)
+    expect(compaction?.checkpoint?.facts).toEqual(['自动候选'])
+    expect(JSON.parse(compaction?.originals ?? '{}').batches?.['1']).toEqual(history.slice(0, 4))
+    expect(parseArchive(ledgerFiles.get(id)!.archive)?.messages.at(-1)?.content).toBe('本轮回复')
+    expect(mockInvoke.mock.calls.some(([channel]) => channel === 'fs:agent-archive-original-write')).toBe(false)
+    expect(archiveFiles.get(id)).toBe(frozen)
+  })
+
+  it('试点在已保存轮次之后安排空闲计算，空闲候选不请求摘要也不写账本', async () => {
+    seed(history)
+    await useAgentStore.getState().sendMessage(user)
+    const system = vi.mocked(runAgentLoop).mock.lastCall![0]
+    const id = seed(history, Math.ceil(measure(system, history) / 0.78))
+    const store = useAgentStore.getState()
+    await store.persistCurrent(id)
+    await store.sendMessage('/ledger --enable')
+    const schedule = vi.fn<(callback: IdleRequestCallback) => number>(() => 1)
+    vi.stubGlobal('requestIdleCallback', schedule)
+    try {
+      vi.mocked(runAgentLoop).mockImplementationOnce(async (...[, , , , , callbacks]) => callbacks.onDone('空闲快照', [], []))
+      await store.sendMessage(user)
+      await vi.waitFor(() => expect(schedule).toHaveBeenCalledOnce())
+      const confirmed = ledgerFiles.get(id)
+      schedule.mock.calls[0][0]({ didTimeout: false, timeRemaining: () => 50 })
+      expect(ledgerFiles.get(id)).toBe(confirmed)
+      expect(generate).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('试点取消后忽略晚到的回复，并保存终止状态', async () => {
+    const id = seed([])
+    const store = useAgentStore.getState()
+    await store.sendMessage('/ledger --enable')
+    let finish!: () => void
+    const deferred = new Promise<void>(resolve => { finish = resolve })
+    vi.mocked(runAgentLoop).mockImplementationOnce(async (...[, , , , , callbacks]) => {
+      await deferred
+      callbacks.onDone('取消后迟到', [], [])
+    })
+    const sending = store.sendMessage(user)
+    await vi.waitFor(() => expect(runAgentLoop).toHaveBeenCalledOnce())
+    await store.cancelGeneration()
+    finish()
+    await sending
+    await store.persistCurrent(id)
+    const messages = parseArchive(ledgerFiles.get(id)!.archive)?.messages
+    expect(messages?.at(-1)?.content).toContain(t('agent.stoppedGenerating'))
+    expect(messages?.at(-1)?.content).not.toContain('取消后迟到')
+  })
+
+  it('系统提示和当前任务超过硬上限时提示缺口，不调用摘要或聊天模型', async () => {
+    seed([])
+    await useAgentStore.getState().sendMessage(user)
+    const system = vi.mocked(runAgentLoop).mock.lastCall![0]
+    seed([], measure(system) - 1)
+    await useAgentStore.getState().sendMessage(user)
+    expect(generate).not.toHaveBeenCalled()
+    expect(runAgentLoop).not.toHaveBeenCalled()
+    expect(useAgentStore.getState().getActiveConversation()?.messages.at(-1)?.error?.message).toContain(t('error.llmContextBudgetExceeded'))
+  })
+
+  it('摘要失败且超窗时保留写入回执和最近两个完整回合', async () => {
+    seed(history)
+    await useAgentStore.getState().sendMessage(user)
+    const system = vi.mocked(runAgentLoop).mock.lastCall![0]
+    const withReceipt: AgentConversation['messages'] = history.map((message, index) => index === 1
+      ? { ...message, toolCalls: [{ id: 'write', toolName: 'write_file', arguments: {}, status: 'completed' }] }
+      : message)
+    generate.mockResolvedValueOnce({ success: false, content: '' })
+    seed(withReceipt, measure(system, history.slice(2)))
+    await useAgentStore.getState().sendMessage(user)
+
+    const conversation = useAgentStore.getState().getActiveConversation()!
+    expect(generate).toHaveBeenCalledOnce()
+    expect(runAgentLoop).not.toHaveBeenCalled()
+    expect(conversation.messages.slice(0, -2)).toEqual(withReceipt)
+    expect(conversation.messages.at(-1)?.error?.message).toContain(t('error.llmContextBudgetExceeded'))
+  })
+})
+
 describe('CCR 压缩集成', () => {
+  it.each(['原文写盘失败', '摘要生成期间修改相同 ID 的消息'])('%s 时保留历史和原摘要', async reason => {
+    const conv = useAgentStore.getState().createConversation({ title: '压缩回归' })
+    const messages = Array.from({ length: 12 }, (_, i) => ({
+      id: `source${i}`,
+      role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+      content: '这里是待压缩的历史正文。'.repeat(100),
+      createdAt: i,
+    }))
+    const changeContent = reason === '摘要生成期间修改相同 ID 的消息'
+    const edited = { ...messages[0], content: '这是同一个消息 ID 对应的最新正文。' }
+    originalWriteSucceeds = changeContent
+    useAgentStore.setState(state => ({
+      conversations: state.conversations.map(c => c.id === conv.id
+        ? { ...c, messages, rollingSummary: '已确认的旧摘要' }
+        : c),
+    }))
+    const generate = vi.fn(async () => {
+      if (changeContent) {
+        useAgentStore.setState(state => ({
+          conversations: state.conversations.map(c => c.id === conv.id
+            ? { ...c, messages: c.messages.map(m => m.id === edited.id ? edited : m) }
+            : c),
+        }))
+      }
+      return { success: true, content: '待提交的新摘要', usage: undefined }
+    })
+    useLLMStore.setState({ defaultModelId: 'test-model', generate: generate as never })
+
+    await useAgentStore.getState().sendMessage('新问题')
+
+    const after = useAgentStore.getState().conversations.find(c => c.id === conv.id)!
+    expect(generate).toHaveBeenCalled()
+    expect(after.messages.slice(0, messages.length)).toEqual(changeContent ? [edited, ...messages.slice(1)] : messages)
+    expect(after.rollingSummary).toBe('已确认的旧摘要')
+    expect(after.compressed ?? []).toHaveLength(0)
+    expect(originals.has(conv.id)).toBe(false)
+    expect(useAgentStore.getState().generating).toBe(false)
+  })
+
   it('历史超预算时最旧批移入 compressed 且 rollingSummary 迭代更新', async () => {
     // 构造超预算会话（12 条 × 每条 cl100k 800 / 启发式 1750 tokens——repeat(30) 在 cl100k 下仅 240/条，
     // 12 条 2880 < 4000 不触发压缩，故用 repeat(100)，两种 tokenizer 路径均稳定超 4000 预算）
@@ -210,13 +883,14 @@ describe('CCR 压缩集成', () => {
       conversations: state.conversations.map(c => c.id === conv.id ? { ...c, messages: longMsgs } : c),
     }))
     useLLMStore.setState({ defaultModelId: 'test-model' })
-    // 摘要比原文还长 → 降幅为负 → degraded → 必须保持原样
-    const generateMock = vi.fn(async () => ({ success: true, content: '超长摘要'.repeat(5000), usage: undefined }))
+    // 保证摘要长于原文。用空格分段，避免分词器在单个超长连续词上耗时。
+    const generateMock = vi.fn(async () => ({ success: true, content: '超长摘要 '.repeat(5000), usage: undefined }))
     useLLMStore.setState({ generate: generateMock as never })
 
     await useAgentStore.getState().sendMessage('新消息')
 
     const after = useAgentStore.getState().conversations.find(c => c.id === conv.id)!
+    expect(generateMock).toHaveBeenCalled()
     expect(after.compressed ?? []).toHaveLength(0)          // 未产生压缩批次
     expect(after.messages.length).toBeGreaterThanOrEqual(longMsgs.length)   // 历史未被替换
   })
@@ -436,7 +1110,10 @@ describe('压缩产物失效语义（B 档第二轮 T4）', () => {
     useAgentStore.setState(state => ({
       conversations: state.conversations.map(c => c.id === conv.id ? {
         ...c,
-        messages: [{ id: 'm-live', role: 'user' as const, content: '当前历史', createdAt: 9 }],
+        messages: [
+          { id: 'm-live', role: 'user' as const, content: '当前历史', createdAt: 9 },
+          { id: 'm-next', role: 'assistant' as const, content: '后续回复', createdAt: 10 },
+        ],
         rollingSummary: '旧摘要',
         compressed: [{
           batch: 1, original: [], summary: '批摘要', compressedAt: 1, originalTokens: 100,
@@ -460,6 +1137,23 @@ describe('压缩产物失效语义（B 档第二轮 T4）', () => {
     const conv = useAgentStore.getState().conversations[0]
     expect(conv.compressed?.[0].invalidated).toBeFalsy()
     expect(conv.rollingSummaryInvalidated).toBeFalsy()
+  })
+
+  it('回退一条会话只使该会话的摘要和观测失效', () => {
+    const otherId = withBatch()
+    const activeId = withBatch()
+    const observation = { historySentTokens: 1, panelHistoryTokens: 2, at: 0 }
+    useAgentStore.setState({ sendObservations: { [otherId]: observation, [activeId]: observation } })
+
+    expect(useAgentStore.getState().rewindToMessage('m-live')).toBe(true)
+
+    const state = useAgentStore.getState()
+    const active = state.conversations.find(c => c.id === activeId)!
+    const other = state.conversations.find(c => c.id === otherId)!
+    expect(active.rollingSummaryInvalidated).toBe(true)
+    expect(other.rollingSummaryInvalidated).toBeFalsy()
+    expect(other.compressed?.[0].invalidated).toBeFalsy()
+    expect(state.sendObservations).toEqual({ [otherId]: observation })
   })
 
   it('无压缩产物的会话不受影响（幂等且安全）', () => {
@@ -622,6 +1316,24 @@ describe('sendMessage 意图预路由', () => {
     expect(mockRunAgentLoop).toHaveBeenCalledTimes(1)
     expect(mockRunAgentLoop.mock.calls[0][2]).toBe('创建角色：苏晚晴\n\n创建角色苏晚晴')
     expect(useAgentStore.getState().generating).toBe(false)
+  })
+
+  it('带图的角色请求绕过文字预路由，发送并归档同一份图片', async () => {
+    const store = useAgentStore.getState()
+    useLLMStore.setState({ defaultModelId: 'vision', models: [{
+      id: 'vision', name: 'vision', modelName: 'vision', protocol: 'openai', provider: 'custom',
+      baseUrl: 'https://example.test', maxTokens: 1024, contextWindow: 128000, inputTypes: ['text', 'image'],
+      purposes: ['generation'],
+    }] })
+    const conv = store.createConversation({ title: '图片测试' })
+    mockDetect.mockReturnValue({ kind: 'ambiguous', hint: 'character' })
+    const images: LLMImageInput[] = [{ mimeType: 'image/png',
+      base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aVfoAAAAASUVORK5CYII=' }]
+    await store.sendMessage('创建角色', images)
+    expect(mockRunAgentLoop, JSON.stringify(store.getActiveConversation()?.messages.at(-1)?.error)).toHaveBeenCalledOnce()
+    expect(mockRunAgentLoop.mock.lastCall?.[7]).toMatchObject({ userImages: images })
+    await store.persistCurrent(conv.id)
+    expect(parseArchive(archiveFiles.get(conv.id)!)?.messages[0]).toMatchObject({ role: 'user', content: '创建角色', images })
   })
 
   it('M8：character 增强全文作首条消息 → 标题截取增强句首（「更新角色：苏晚晴」而非吞全文）', async () => {
@@ -1315,7 +2027,7 @@ describe('压缩保留偏好（§7.1-C2）', () => {
     // P0-1：观测如实分列（实发 < 面板，两者都非零）
     const obs = useAgentStore.getState().sendObservations[conv.id]
     expect(obs).toBeTruthy()
-    expect(obs.panelHistoryTokens).toBeGreaterThan(obs.historySentTokens)
+    expect(obs.panelHistoryTokens).toBeGreaterThan(obs.historySentTokens ?? 0)
     expect(obs.historySentTokens).toBeGreaterThan(0)
   })
 
@@ -1332,6 +2044,39 @@ describe('压缩保留偏好（§7.1-C2）', () => {
     expect(await readBatchOriginal(conv.id, 1)).toBeNull()
     expect(await readBatchOriginal(conv.id, 2)).toBeNull()
     expect(await readBatchOriginal(conv.id, 3)).not.toBeNull()   // 保留集不受影响
+  })
+
+  it('自动清理保留手动检查点和恢复它所需的后续分卷', async () => {
+    const conv = await seed(6, 40, 2)
+    useAgentStore.setState(state => ({
+      conversations: state.conversations.map(c => c.id === conv.id ? {
+        ...c, compressed: c.compressed?.map(batch => batch.batch === 2 ? {
+          ...batch, manualCheckpoint: { id: 'manual', nextMessageId: c.messages[0].id, originalHash: 'hash' },
+        } : batch),
+      } : c),
+    }))
+    configResponse = { compaction: { historyMaxTokens: 1000, keepBatches: 1 } }
+    await useAgentStore.getState().sendMessage('新消息')
+    const after = useAgentStore.getState().conversations.find(c => c.id === conv.id)!
+    expect(after.compressed?.map(batch => batch.batch)).toEqual([2, 3])
+    expect(await readBatchOriginal(conv.id, 2)).not.toBeNull()
+  })
+
+  it('精简后的归档写失败时保留旧批次引用与分卷', async () => {
+    const conv = await seed(6, 40, 2)
+    configResponse = { compaction: { historyMaxTokens: 1000, keepBatches: 1 } }
+    rejectArchiveWrite = snapshot => {
+      const batches = JSON.parse(snapshot).compressed as Array<{ batch: number }> | undefined
+      return batches?.length === 1 && batches[0].batch === 3
+    }
+
+    await useAgentStore.getState().sendMessage('新消息')
+
+    const after = useAgentStore.getState().conversations.find(c => c.id === conv.id)!
+    expect(after.compressed?.map(batch => batch.batch)).toEqual([1, 2, 3])
+    expect(await readBatchOriginal(conv.id, 1)).not.toBeNull()
+    expect(await readBatchOriginal(conv.id, 2)).not.toBeNull()
+    expect(await readBatchOriginal(conv.id, 3)).not.toBeNull()
   })
 
   it('keepBatches 缺省 0 → 不裁剪（维持「原文永不删」）', async () => {
@@ -1644,6 +2389,71 @@ describe('P1-3：regenerateBatchSummary', () => {
     expect(err).toContain('LLM 挂了')
     expect(renderLogMock).toHaveBeenCalledWith('error', 'Agent', expect.stringContaining('LLM 挂了'))
   })
+
+  it('旧会话重生成将事实候选随批次归档，保留项目记忆文件原样', async () => {
+    const conv = await seedBatches()
+    const raw = [{ id: 'o1', role: 'assistant' as const, content: '带产物卡的第1批原文', createdAt: 1,
+      artifacts: [{ path: '/project/note.md', id: '/project/note.md', type: 'document.changed' as const }] }]
+    expect(await writeBatchOriginal(conv.id, 1, raw)).toBe(true)
+    useLLMStore.setState({ generate: vi.fn(async () => ({
+      success: true, content: '重生成摘要\n\n[可复用事实]\n- 作品候选\n- 作品候选',
+    })) as never })
+    expect(await useAgentStore.getState().regenerateBatchSummary(1)).toBeNull()
+    await vi.waitFor(() => {
+      const stored = parseArchive(archiveFiles.get(conv.id)!)
+      expect(stored?.compressed?.[0]).toMatchObject({ pendingExperience: {
+        conversationId: conv.id, originalHash: computePrefixFingerprint(JSON.stringify(raw)), facts: ['作品候选'],
+      } })
+    })
+    expect(mockInvoke).not.toHaveBeenCalledWith('memory:read', 'shared.md')
+    expect(mockInvoke).not.toHaveBeenCalledWith('memory:write', 'shared.md', expect.anything())
+  })
+
+  it('旧会话归档写入失败时保留原摘要和候选状态', async () => {
+    const conv = await seedBatches()
+    expect(await useAgentStore.getState().persistCurrent(conv.id)).toBe(true)
+    const previous = archiveFiles.get(conv.id)
+    rejectArchiveWrite = snapshot => snapshot.includes('失败候选')
+    useLLMStore.setState({ generate: vi.fn(async () => ({
+      success: true, content: '重生成摘要\n\n[可复用事实]\n- 失败候选',
+    })) as never })
+    expect(await useAgentStore.getState().regenerateBatchSummary(1)).toBe(t('ccr.commandArchiveFailed'))
+    expect(archiveFiles.get(conv.id)).toBe(previous)
+    expect(useAgentStore.getState().getActiveConversation()?.compressed?.[0]).toMatchObject({ summary: '旧摘要1' })
+  })
+
+  it.each(['删除来源批次', '切换项目会话', '更换默认模型', '修改相同 ID 的正文'] as const)(
+    '等待模型时%s，迟到摘要不得成为当前摘要',
+    async change => {
+      const conv = await seedBatches()
+      const generate = vi.fn(async () => {
+        if (change === '删除来源批次') {
+          await useAgentStore.getState().removeCompaction(1)
+        } else if (change === '切换项目会话') {
+          useProjectStore.setState(state => ({ projectSession: state.projectSession + 1 }))
+        } else if (change === '更换默认模型') {
+          useLLMStore.setState({ defaultModelId: 'new-model' })
+        } else {
+          useAgentStore.setState(state => ({
+            conversations: state.conversations.map(c => c.id === conv.id
+              ? { ...c, messages: c.messages.map(m => ({ ...m, content: '相同 ID 的新正文' })) }
+              : c),
+          }))
+        }
+        return { success: true, content: '迟到摘要', usage: undefined }
+      })
+      useLLMStore.setState({ generate: generate as never })
+
+      const result = await useAgentStore.getState().regenerateBatchSummary(1)
+
+      expect(generate).toHaveBeenCalledOnce()
+      expect(result).toBe(t('ccr.regenerateSourceChanged'))
+      const after = useAgentStore.getState().conversations.find(c => c.id === conv.id)!
+      expect(after.rollingSummary).toBe('链式旧摘要')
+      expect(after.compressed?.some(batch => batch.summary === '迟到摘要')).toBe(false)
+      if (change === '删除来源批次') expect(after.rollingSummaryInvalidated).toBe(true)
+    },
+  )
 
   it('分卷不可用（recoverable=false）→ 可读错误，不产生状态变化', async () => {
     const conv = useAgentStore.getState().createConversation({ title: 'T' })

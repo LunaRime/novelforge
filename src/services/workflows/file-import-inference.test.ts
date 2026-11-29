@@ -9,7 +9,7 @@ vi.mock('../ipc-client', () => ({ ipc: { invoke: h.invoke, on: (channel: string,
   h.events.set(channel, callback)
   return () => h.events.delete(channel)
 } } }))
-vi.mock('../../stores/llm-store', () => ({ useLLMStore: { getState: () => ({ getModelForPurpose: () => 'model' }) } }))
+vi.mock('../../stores/llm-store', () => ({ useLLMStore: { getState: () => ({ models: [], getModelForPurpose: () => 'model' }) } }))
 
 const chapters = [{ title: 'World', content: 'published $& text' }]
 const revisions = [{ chapterId: 'chapter', revision: 'published' }]

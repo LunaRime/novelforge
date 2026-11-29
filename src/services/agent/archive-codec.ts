@@ -1,5 +1,6 @@
 import { decodeArchivedMessageEvents, decodeArchivedEvents } from './archive-events'
 import type { AgentMessage, AgentConversation, RewoundBranch } from '../../shared/agent-conversation'
+import { normalizeLegacyCompactionFacts, type LegacyCompactionExperience } from '../../shared/conversation-pilot'
 import { toolRegistry } from './tool-registry'
 import { estimateTokens } from './token-budget'
 import { sanitizeMessageList } from './conversation-recovery'
@@ -21,24 +22,44 @@ export interface CompressedBatch {
   originalCount?: number
   /** 原文可在分卷中恢复（展开原文 / 重生成摘要的前提） */
   recoverable?: boolean
-  /** 真实降幅（面板展示；旧档案无此字段时回落到 originalTokens - estimateTokens(summary)） */
+  /** 同口径计算的历史占用变化；旧归档可能没有这些读数。 */
   beforeTokens?: number
   afterTokens?: number
   changeTokens?: number
-  /** 产物依赖的历史指纹（历史变更后失配 → invalidated） */
+  /** 生成摘要所用批次的消息指纹。旧归档可能保存压缩后剩余消息的 ID 指纹，仅供诊断。 */
   dependencyHash?: string
   invalidated?: boolean
+  /** 旧会话尚待移交账本的事实候选，随批次和摘要一起落盘。 */
+  pendingExperience?: LegacyCompactionExperience
+  /** 显式压缩的稳定标识和原文恢复锚点，不依赖可能复用的旧批号。 */
+  manualCheckpoint?: { id: string; nextMessageId: string; nextMessageOccurrence?: number; originalHash: string }
   /** P1-2：保真检查结果（实体保留率；旧档案无此字段） */
   fidelity?: { extracted: number; retained: number; ratio: number }
 }
 
+/** 候选与产生它的会话和原文绑定，分叉复制或原文改动后无法沿用。 */
+export function legacyCompactionExperience(conversationId: string, originalHash: string, facts: readonly string[]): LegacyCompactionExperience | undefined {
+  if (!facts.length) return undefined
+  const normalized = normalizeLegacyCompactionFacts(facts)
+  return normalized.length ? { conversationId, originalHash, facts: normalized } : undefined
+}
+
 /**
- * 会话依赖指纹（B7）：压缩产物（摘要/批次）是基于**当时的非 system 历史**生成的。
- * 历史变更（rewind / 恢复原文 / 编辑消息）后重算比对，失配即标 `invalidated` —— 失效产物**不注入**上下文。
+ * 以消息顺序、身份、角色和正文计算压缩依赖指纹。系统消息由请求侧组装，属于独立输入。
  */
 export function computeConversationDependencyHash(conv: { messages: AgentMessage[] }): string {
-  const ids = conv.messages.filter(m => m.role !== 'system').map(m => m.id)
-  return computePrefixFingerprint(ids.join('|'))
+  const history = conv.messages.filter(m => m.role !== 'system').map(m => m.images?.length
+    ? [m.id, m.role, m.content, m.images] : [m.id, m.role, m.content])
+  return history.length > 0 ? computePrefixFingerprint(JSON.stringify(history)) : ''
+}
+
+/** 旧归档没有持久 revision。在当前渲染进程中记录此次压缩依赖的会话快照。 */
+export function captureCompactionSource(source: AgentConversation): (live: AgentConversation | undefined) => boolean {
+  const { id, messages, compressed, rollingSummary, rollingSummaryInvalidated, modelId } = source
+  const historyHash = computeConversationDependencyHash(source)
+  return live => live?.id === id && live.messages === messages && live.compressed === compressed
+    && live.rollingSummary === rollingSummary && live.rollingSummaryInvalidated === rollingSummaryInvalidated
+    && live.modelId === modelId && computeConversationDependencyHash(live) === historyHash
 }
 
 /** 副作用回执（B5）：随压缩保留，供后续轮次核对"这批做过什么" */
@@ -93,6 +114,14 @@ export function extractSideEffectReceipts(messages: AgentMessage[]): SideEffectR
     bytes += size
   }
   return capped
+}
+
+/** 把可核对的工具回执放在摘要开头，避免注入长度裁剪时先丢回执。 */
+export function prependCompactionReceipts(batch: AgentMessage[], summary: string): string {
+  const receipts = extractSideEffectReceipts(batch)
+  return receipts.length > 0
+    ? `${t('ccr.receiptsHeader')}\n${receipts.map(r => `- ${r.tool} → ${r.target} (${r.outcome})`).join('\n')}\n\n${summary}`
+    : summary
 }
 
 /**

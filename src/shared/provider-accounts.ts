@@ -46,7 +46,7 @@ export function effectiveCatalogFor(account: { provider: string; modelNames?: st
 /** 新建派生条目时，逐模型设置的初值（由调用方按预设给出） */
 export type NewModelDefaults = Pick<
   ModelProfile,
-  'maxTokens' | 'contextWindow' | 'purposes'
+  'maxTokens' | 'contextWindow' | 'contextWindowSource' | 'purposes'
 >
 
 /**
@@ -114,7 +114,10 @@ function mergeOverride(
   if (!override) return entry
   const next: ModelProfile = { ...entry }
   if (override.name !== undefined) next.name = override.name
-  if (override.contextWindow !== undefined) next.contextWindow = override.contextWindow ?? defaults.contextWindow
+  if (override.contextWindow !== undefined) {
+    next.contextWindow = override.contextWindow ?? defaults.contextWindow
+    next.contextWindowSource = override.contextWindow === null ? defaults.contextWindowSource : undefined
+  }
   if (override.maxTokens !== undefined) next.maxTokens = override.maxTokens ?? defaults.maxTokens
   if (override.inputTypes !== undefined) next.inputTypes = [...override.inputTypes]
   return next

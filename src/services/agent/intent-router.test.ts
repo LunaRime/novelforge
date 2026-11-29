@@ -1,7 +1,13 @@
 import { installRendererAgentPorts } from '../agent-adapters/renderer-agent-ports'
 import { describe, it, expect, beforeEach } from 'vitest'
-import { parseMentions, mentionsToToolCalls, getAllMentionTargets, searchProjectFiles, searchMentionTargets } from './intent-router'
+import { isContextCommand, parseSlashCommand, searchSlashCommands, parseMentions, mentionsToToolCalls, getAllMentionTargets, searchProjectFiles, searchMentionTargets } from './intent-router'
 import { useProjectStore } from '../../stores/project-store'
+
+it('/context 是可自动补全的内置命令，同前缀的普通文本保持独立', () => {
+  expect(searchSlashCommands('context').find(command => command.name === 'context')?.source).toBe('builtin_command')
+  expect(parseSlashCommand('/context').command?.name).toBe('context')
+  expect(isContextCommand('/context-more')).toBe(false)
+})
 
 describe('parseMentions', () => {
   it('解析纯 @ 提及', () => {

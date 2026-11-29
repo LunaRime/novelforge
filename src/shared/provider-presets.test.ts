@@ -72,6 +72,7 @@ describe('新增模型默认窗口（DEFAULT_CONTEXT_WINDOW_TOKENS）', () => {
     const out = presetModelDefaults('no-such-provider', 'no-such-model')
     expect(out.purposes).toEqual(['generation'])
     expect(out.contextWindow).toBe(1_000_000)
+    expect(out.contextWindowSource).toBe('fallback')
     expect(out.maxTokens).toBe(131_072)
     expect(out.contextWindow).not.toBe(out.maxTokens) // 旧行为的回归标志：曾拿输出上限当窗口
   })
@@ -88,6 +89,7 @@ describe('新增模型默认窗口（DEFAULT_CONTEXT_WINDOW_TOKENS）', () => {
     const literal = presetModelDefaults('deepseek', 'deepseek-flash')
     expect(literal.maxTokens).toBe(131_072)
     expect(literal.contextWindow).toBe(1_000_000)
+    expect(literal.contextWindowSource).toBeUndefined()
 
     // ② 生成表补缺：找「NF 手写未收录、但 pi-ai 给了 contextWindow」的模型 → 取生成表值
     let found: { provider: string; id: string; contextWindow: number } | undefined

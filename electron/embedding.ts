@@ -8,16 +8,18 @@
  * 本模块仅保留 Embedding API 调用和文本分块功能
  */
 
+import { createHash } from 'node:crypto'
 import { t } from '../src/shared/locale'
 import type { LLMProtocol } from '../src/shared/llm-protocols'
 import { buildOpenAIUrl } from './llm/url-utils'
 import { fetchWithTimeout } from './net/fetch-with-timeout'
+import { createCredentialCacheFingerprint } from './credentials/cache-fingerprint'
 
-/** ⚠️ P2 修复：查询向量 LRU 缓存——RAG 是每次章节写作/对话的必经路径，同一查询重复向量化
- *  （此前每次检索都发一次 Embedding API 请求，无缓存） */
+/** 单文本请求缓存，写入超过容量时淘汰最早插入的条目。 */
 const queryCache = new Map<string, { vector: number[]; ts: number }>()
 const QUERY_CACHE_MAX = 500
 const QUERY_CACHE_TTL = 30 * 60 * 1000 // 30 分钟
+const fingerprintQueryCredential = createCredentialCacheFingerprint()
 
 // fetch 超时统一由 net/fetch-with-timeout 的默认值（10s）承担 —— 2026-09-25 移出本文件
 
@@ -94,7 +96,7 @@ export async function embedGemini(
   return data.embeddings.map((e) => e.values)
 }
 
-/** 统一的 Embedding 调用接口（单文本查询走 LRU 缓存——RAG 热路径） */
+/** 统一的 Embedding 调用接口，单文本请求可复用相同来源的缓存。 */
 export async function generateEmbeddings(
   texts: string[],
   protocol: LLMProtocol,
@@ -110,7 +112,11 @@ export async function generateEmbeddings(
 
   // ⚠️ P2 修复：单文本（查询向量）走缓存——同一查询重复向量化此前每次都发 API 请求
   if (texts.length === 1) {
-    const key = texts[0]
+    // 同维向量也可能来自不同模型。缓存键由带盐凭据指纹和请求内容摘要组成。
+    const requestHash = createHash('sha256')
+      .update(JSON.stringify([protocol, model.baseUrl, model.modelName || '', texts[0]]))
+      .digest('hex')
+    const key = `${await fingerprintQueryCredential(model.apiKey)}-${requestHash}`
     const hit = queryCache.get(key)
     if (hit && Date.now() - hit.ts < QUERY_CACHE_TTL) {
       return [hit.vector]

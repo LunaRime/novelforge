@@ -3,8 +3,8 @@ import type { RuntimeEvent } from '../core'
 import type { ArchivedArtifactCard } from './archived-artifact'
 import type { CompressedBatch } from '../services/agent/archive-codec'
 import type { SubAgentSession } from '../services/agent/subagent/types'
+import type { LLMImageInput } from './ipc-channels'
 
-/** 对话模式：Planning（深度推理）/ Fast（快速执行） */
 /** 思考等级（6 级）：quick → swift → balanced → reflective → deep → max */
 export type AgentMode = 'quick' | 'swift' | 'balanced' | 'reflective' | 'deep' | 'max'
 
@@ -13,6 +13,8 @@ export interface AgentMessage {
   id: string
   role: 'user' | 'assistant' | 'system'
   content: string
+  /** 用户发送的原始图片与消息一起进入归档、分卷及恢复。 */
+  images?: LLMImageInput[]
   createdAt: number
   /** 是否正在流式生成中 */
   streaming?: boolean
@@ -35,16 +37,18 @@ export interface RewoundBranch {
 }
 
 /**
- * 本轮**实发口径**观测（P0-1 面板闭环）：预算条明细里「面板 X · 实发 Y」的数据源。
+ * 保存发送前的历史估算和本轮最近一次模型回报，供上下文明细显示。
  * 仅内存态（不随 archive 落盘——体积与恢复语义都不值得），切换会话 / 历史变更时清空。
  */
 export interface SendObservation {
-  /** 实发历史 token（发送前按预算裁剪后的真实值） */
-  historySentTokens: number
-  /** 同一时刻面板口径的历史 token（裁剪前全量；与实发不等时 UI 分列展示） */
-  panelHistoryTokens: number
+  /** 发送前裁剪后的历史 token 估算。 */
+  historySentTokens?: number
+  /** 同一时刻裁剪前全量历史的估算，供比较发送范围。 */
+  panelHistoryTokens?: number
   /** 前缀记账（与上轮比较；无上轮基线时缺省——首轮不渲染该行） */
   prefix?: { changed: boolean; sharedChars: number }
+  /** 厂商回报的整份输入，缓存命中属于输入的一部分。 */
+  providerInput?: { modelId: string; promptTokens: number; cachedTokens?: number }
   at: number
 }
 
@@ -66,7 +70,7 @@ export interface AgentConversation {
   modelId: string | null
   /** 角色试演：绑定的角色名（Agent 以该角色身份回复；无此字段为普通会话） */
   roleplayCharacter?: string
-  /** CCR：已压缩批次（保留 2-3 代原文，供压缩卡片展开恢复） */
+  /** 压缩批次。默认保留全部，数量上限由用户的保留偏好决定。 */
   compressed?: CompressedBatch[]
   /** CCR：滚动摘要（M1，注入 system 尾部标注节） */
   rollingSummary?: string
