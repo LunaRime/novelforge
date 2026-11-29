@@ -112,22 +112,49 @@ function gatewayAddress() {
   } catch { /* 未设置或格式无效。 */ }
 }
 
-async function responseProblem(response) {
+function classifyMachineError(envelope) {
+  const error = envelope?.error ?? envelope
+  const values = [error?.code, error?.type, error?.status,
+    ...(Array.isArray(error?.details) ? error.details.map(detail => detail?.reason) : [])]
+  const codes = values.filter(value => typeof value === 'string').map(value => value.toLowerCase().replace(/[-. ]+/g, '_'))
+  if (codes.some(code => /insufficient_quota|quota_(exceeded|exhausted|insufficient)|insufficient_balance|balance_(insufficient|not_enough)|arrear|billing_(not_active|hard_limit)/.test(code))) return 'quota-or-balance'
+  if (codes.some(code => /model_(not_found|not_exist|unavailable|not_supported)|unsupported_model/.test(code))) return 'model-unavailable'
+  if (codes.some(code => /rate_limit|resource_exhausted/.test(code))) return 'rate-limit-or-quota'
+  if (codes.some(code => /invalid_api_key|unauthenticated|authentication|access_denied|permission_denied/.test(code))) return 'authentication-or-access'
+}
+
+export async function responseProblem(response) {
   if (response.ok) return undefined
-  if (response.status === 401 || response.status === 403) return 'authentication-or-access'
-  if (response.status === 429) return 'rate-limit-or-quota'
   if (response.headers.get('content-type')?.includes('text/html')) return 'html-intermediary-error'
-  // 只读取首个错误块来归类。输出固定类别，避免把厂商回显的请求和凭据写入验收报告。
+  // 错误码可能跨多个传输分片。仅读取有界诊断，报告只输出固定类别。
   const reader = response.clone().body?.getReader()
-  const value = reader && (await reader.read()).value
-  if (reader) void reader.cancel().catch(() => {})
-  const diagnostic = value ? new TextDecoder().decode(value.subarray(0, 16384)) : ''
+  let diagnostic = ''
+  if (reader) {
+    const decoder = new TextDecoder()
+    let remaining = 16384
+    try {
+      while (remaining > 0) {
+        const { done, value } = await reader.read()
+        if (done) break
+        diagnostic += decoder.decode(value.subarray(0, remaining), { stream: true })
+        remaining -= value.byteLength
+      }
+      diagnostic += decoder.decode()
+    } finally { void reader.cancel().catch(() => {}) }
+  }
+  try {
+    const classified = classifyMachineError(JSON.parse(diagnostic))
+    if (classified) return classified
+  } catch { /* 部分网关返回纯文字错误。 */ }
+  if (/insufficient.quota|arrear|insufficient.balance|余额不足|额度不足|额度.{0,6}用尽/i.test(diagnostic)) return 'quota-or-balance'
   if (/enable_thinking|thinking_budget/i.test(diagnostic)) return 'thinking-option'
   if (/stream_options|include_usage/i.test(diagnostic)) return 'stream-usage-option'
   if (/max_completion_tokens|max_tokens/i.test(diagnostic)) return 'output-limit-option'
   if (/unsupported.model|model.not.found|model.not.exist|not.support.*model|模型.{0,8}(不可用|不存在|不支持)/i.test(diagnostic)) return 'model-unavailable'
-  if (/insufficient.quota|arrear|balance|余额不足|额度不足/i.test(diagnostic)) return 'quota-or-balance'
   if (/ip.allow|access.denied|invalid.api.key|authentication/i.test(diagnostic)) return 'authentication-or-access'
+  if (response.status === 401) return 'authentication-or-access'
+  if (response.status === 403) return 'http-forbidden'
+  if (response.status === 429) return 'rate-limit-or-quota'
   if (response.status >= 500) return 'upstream-or-service-error'
   if (response.status === 404) return 'endpoint-not-found'
   if (response.status === 400) return 'unclassified-bad-request'
@@ -227,9 +254,11 @@ async function verify() {
   return results.every(result => result.passed && result.requests === 1) ? 0 : 1
 }
 
-try {
-  process.exitCode = await verify()
-} catch {
-  console.error('厂商用量验收未完成。')
-  process.exitCode = 1
+if (import.meta.main) {
+  try {
+    process.exitCode = await verify()
+  } catch {
+    console.error('厂商用量验收未完成。')
+    process.exitCode = 1
+  }
 }
