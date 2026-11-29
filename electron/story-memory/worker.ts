@@ -44,6 +44,8 @@ async function reconcileSources(repo: StoryMemoryRepository, reader: MemorySourc
   for (const entity of reader.characterIdentities?.() ?? []) {
     repo.upsertEntity(storyBranchId, entity.uid, 'character', entity.name, entity.aliases)
   }
+  // 只清理到期的已归档副本，真实正文及会话回执仍由原存储保留。
+  repo.worksets().expire(Date.now() - 30 * 24 * 60 * 60 * 1_000)
 }
 
 type GenerateMemory = (messages: ReturnType<typeof extractionMessages>) => Promise<string | null>

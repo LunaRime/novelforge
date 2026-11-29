@@ -79,7 +79,9 @@ it('SQLite 正式稿事务登记来源，草稿合并隔离，改名、写入中
       draftId: id, chapterNumber: number, projectPath: root, expectedContent: content, wordCount: 4,
     })
 
-    const reader = captureSqliteMemorySource()!
+    expect(captureSqliteMemorySource()).toBeNull()
+    expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='memory_story_source_outbox'").get()).toBeUndefined()
+    const reader = captureSqliteMemorySource(true)!
     enableWorksets(root, reader.scope().projectId)
     expect(await reader.listChanges(0, 10)).toEqual([])
     expect(commitDatabaseDraft({ draftId: 1, content: '正式候选乙', wordCount: 3, actor: 'user' }).success).toBe(true)

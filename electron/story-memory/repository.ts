@@ -274,6 +274,7 @@ export class StoryMemoryRepository {
         AND h.source_id=v.source_id AND h.revision_id=v.revision_id
         WHERE v.branch_id=? AND v.version_id=? AND v.status='disputed'`).get(branch, candidateId)
       if (!candidate) return false
+      if (choice === 'keep-current' && this.conflictAlternatives(branch, candidateId).length === 0) return false
       if (choice === 'accept-candidate') {
         const proposed = this.getFact(candidateId)
         if (!proposed) return false
@@ -363,6 +364,15 @@ export class StoryMemoryRepository {
   conflictCandidate(branch: string, id: string): StoryMemoryFactView | null {
     const item = this.getFact(id)
     return item?.status === 'disputed' && item.source.storyBranchId === branch ? item : null
+  }
+
+  conflictAlternatives(branch: string, id: string): StoryMemoryFactView[] {
+    const rows = this.db.prepare(`${SELECT_FACT}
+      JOIN source_heads h ON h.branch_id=s.branch_id AND h.source_id=s.source_id AND h.revision_id=s.revision_id
+      WHERE v.branch_id=? AND v.status='active' AND v.version_id IN (
+        SELECT current_id FROM memory_conflicts WHERE candidate_id=? AND resolution IS NULL
+      ) LIMIT 30`).all(branch, id) as unknown as FactRow[]
+    return rows.map(row => this.factView(row))
   }
 
   /** 导出当前分支的事实版本、证据和裁决。旧文件候选仍带独立标记。 */

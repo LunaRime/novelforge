@@ -8,6 +8,7 @@ import { openFileDraftRevisions } from './file-draft-revisions'
 import { recordFileMemoryChapter } from './memory-source-file'
 import { withMemorySourceOutbox } from './memory-source-journal'
 import { projectEditorDraftWorkset } from '../story-memory/draft-worksets'
+import { storyMemoryExists } from '../story-memory/project'
 import { logger } from '../utils/logger'
 
 /** The retained database owns revision associations and receipts. Its legacy chapter rows are frozen. */
@@ -47,7 +48,7 @@ export function createFileDraftLifecycle(db: ChapterIndexDatabase, repo: FileCha
     db.prepare(`INSERT INTO file_draft_states (project_id, chapter_id, status, revision) VALUES (?, ?, ?, ?)
       ON CONFLICT(project_id, chapter_id) DO UPDATE SET status = excluded.status, revision = excluded.revision`)
       .run(projectId, intent.chapter.id, intent.chapter.status, receipt.revision)
-    if (intent.kind === 'finalize' || intent.kind === 'archive') {
+    if ((intent.kind === 'finalize' || intent.kind === 'archive') && enabledProjectPath && storyMemoryExists(enabledProjectPath)) {
       withMemorySourceOutbox(db, () => recordFileMemoryChapter(db, intent.chapter, receipt.revision))
     }
   }

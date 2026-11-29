@@ -62,6 +62,10 @@ describe('小说记忆层级 SQLite 投影', () => {
     expect(JSON.stringify(hierarchy.read('main', 'book'))).not.toMatch(/私有|未揭露|另一剧情分支/u)
     expect(hierarchy.read('alternate', 'book')).toBeNull()
     expect(hierarchy.list('main', 'arc:1', 1)).toEqual([{ key: 'book', kind: 'book', sourceWatermark: 12 }])
+    expect(hierarchy.recent('main', 1)).toMatchObject([
+      { kind: 'arc', key: 'arc:1' }, { kind: 'book', entries: expect.arrayContaining([expect.objectContaining({ text: '迟揭露' })]) },
+      { kind: 'volume', entries: [expect.objectContaining({ text: '公开 2' })] },
+    ])
   })
 
   it('源修订后旧投影立即失效，过期刷新不能覆盖新水位', () => {

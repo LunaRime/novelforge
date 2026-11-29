@@ -187,17 +187,22 @@ function StoryMemoryLedgerEntry({ fileToken, disabled }: Omit<Props, 'scopeKey'>
             {view.conflicts.length > 0 && <section className="space-y-2">
               <h3 className="font-medium">{t('memoryLedger.conflicts')}</h3>
               {view.conflicts.map(({ candidate, current }) => <div key={`${candidate.versionId}:${current.versionId}`} className="space-y-2 rounded border border-[var(--color-border)] p-3">
-                <FactEvidence fact={current} label={t('memoryLedger.currentFact')} />
+                <FactEvidence fact={current} label={t(current.status === 'active' ? 'memoryLedger.currentFact' : 'memoryLedger.historicalFact')} />
                 <FactEvidence fact={candidate} label={t('memoryLedger.candidateFact')} />
                 <div className="flex flex-wrap gap-2">
-                  <Button type="button" size="sm" variant="outline" disabled={controlsDisabled} onClick={() => void resolve(candidate.versionId, 'keep-current')}>{t('memoryLedger.keepCurrent')}</Button>
+                  <Button type="button" size="sm" variant="outline" disabled={controlsDisabled || current.status !== 'active'} onClick={() => void resolve(candidate.versionId, 'keep-current')}>{t('memoryLedger.keepCurrent')}</Button>
                   <Button type="button" size="sm" disabled={controlsDisabled} onClick={() => void resolve(candidate.versionId, 'accept-candidate')}>{t('memoryLedger.acceptCandidate')}</Button>
                 </div>
               </div>)}
             </section>}
             {view.hierarchy.length > 0 && <section className="space-y-2">
               <h3 className="font-medium">{t('memoryLedger.checkpoints')}</h3>
-              <ul className="list-inside list-disc">{view.hierarchy.map(item => <li key={`${item.kind}:${item.key}`}>{t(hierarchyLabels[item.kind])} <span className="break-all">{item.key}</span></li>)}</ul>
+              <ul className="space-y-1">{view.hierarchy.map(item => <li key={`${item.kind}:${item.key}`}>
+                <details>
+                  <summary className="cursor-pointer break-all">{t(hierarchyLabels[item.kind])} {item.key}</summary>
+                  <ul className="list-inside list-disc break-words pl-3">{item.entries?.map((entry, index) => <li key={index}>{entry.text}</li>)}</ul>
+                </details>
+              </li>)}</ul>
             </section>}
             {view.legacy.length > 0 && <section className="space-y-2">
               <h3 className="font-medium">{t('memoryLedger.legacyCandidates')}</h3>

@@ -2,6 +2,7 @@ import { fileRevision, type Chapter, type FileChapterStore, type StoredChapter }
 import type Database from 'better-sqlite3'
 import { MemorySourceJournal, matchesMemorySourceRevision, type MemorySourceChange, type MemorySourceDescriptor } from './memory-source-journal'
 import { MAIN_STORY_BRANCH, readMemoryCharacterIdentities, validateReconcileRange, type MemorySourceReader } from './memory-source-reader'
+import { storyMemoryExists } from '../story-memory/project'
 
 type FileSourceSession = {
   projectPath: string
@@ -20,9 +21,9 @@ export function registerFileMemorySourceSession(senderId: number, session: FileS
   else sessions.delete(senderId)
 }
 
-export function captureFileMemorySource(senderId: number, token?: string): MemorySourceReader | null {
+export function captureFileMemorySource(senderId: number, token?: string, create = false): MemorySourceReader | null {
   const session = sessions.get(senderId)
-  if (!session || (token !== undefined && token !== session.token)) return null
+  if (!session || (token !== undefined && token !== session.token) || (!create && !storyMemoryExists(session.projectPath))) return null
   return createFileMemorySource({ ...session, assertCurrent() {
     if (sessions.get(senderId) !== session) throw new Error('File memory source connection changed')
     session.assertCurrent()

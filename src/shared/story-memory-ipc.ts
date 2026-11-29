@@ -11,7 +11,7 @@ export interface StoryMemoryStatusView {
   facts: StoryMemoryFactView[]
   conflicts: { candidate: StoryMemoryFactView; current: StoryMemoryFactView }[]
   legacy: { id: string; name: string }[]
-  hierarchy: { kind: 'arc' | 'volume' | 'book'; key: string }[]
+  hierarchy: { kind: 'arc' | 'volume' | 'book'; key: string; entries?: { text: string }[] }[]
 }
 
 export type StoryMemoryRunResult = { status: 'disabled' | 'idle' | 'committed' | 'failed' | 'obsolete' | 'unavailable' | 'model-required' | 'busy' }

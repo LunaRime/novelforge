@@ -151,3 +151,16 @@ it('人工采纳冲突候选后撤回旧事实及其依赖，保留证据和裁�
     expect.objectContaining({ key: 'clue.followup', status: 'stale' }),
   ]))
 })
+
+it('冲突的原事实被撤回时仍可采纳新证据，不能选择已失效的版本', () => {
+  const { repo } = fixture()
+  repo.recordSource(source(1))
+  repo.publish(repo.claim('main', 20)!, text, [fact()], 21)
+  repo.recordSource(source(2, { sourceId: 'c2', storySeq: 2 }))
+  repo.publish(repo.claim('main', 30)!, text, [fact({ value: '林昭' })], 31)
+  const [{ candidate }] = repo.listConflicts('main', 20)
+  repo.recordSource(source(3, { kind: 'withdrawn' }))
+  expect(repo.listConflicts('main', 20)[0].current.status).toBe('stale')
+  expect(repo.resolveConflict('main', candidate.versionId, 'keep-current', 40)).toBe(false)
+  expect(repo.resolveConflict('main', candidate.versionId, 'accept-candidate', 41)).toBe(true)
+})

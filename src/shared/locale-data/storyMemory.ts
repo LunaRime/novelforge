@@ -28,6 +28,7 @@ export const storyMemoryTexts = {
   'memoryLedger.source': { 'zh-CN': '来源 {source}，版本 {revision}，原文位置 {start}–{end}', 'en-US': 'Source {source}, revision {revision}, text offsets {start}–{end}', 'ru-RU': 'Источник {source}, версия {revision}, позиции в тексте {start}–{end}' },
   'memoryLedger.conflicts': { 'zh-CN': '待裁决冲突', 'en-US': 'Conflicts to review', 'ru-RU': 'Противоречия на проверке' },
   'memoryLedger.currentFact': { 'zh-CN': '当前事实', 'en-US': 'Current fact', 'ru-RU': 'Текущий факт' },
+  'memoryLedger.historicalFact': { 'zh-CN': '历史证据', 'en-US': 'Historical evidence', 'ru-RU': 'Историческая цитата' },
   'memoryLedger.candidateFact': { 'zh-CN': '候选事实', 'en-US': 'Candidate fact', 'ru-RU': 'Предлагаемый факт' },
   'memoryLedger.keepCurrent': { 'zh-CN': '保留当前事实', 'en-US': 'Keep current fact', 'ru-RU': 'Сохранить текущий факт' },
   'memoryLedger.acceptCandidate': { 'zh-CN': '采纳候选事实', 'en-US': 'Accept candidate', 'ru-RU': 'Принять предлагаемый факт' },

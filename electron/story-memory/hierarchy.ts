@@ -111,6 +111,20 @@ export class MemoryHierarchy {
       ORDER BY p.summary_key LIMIT ?`).all(branch, afterKey, Math.min(limit, 200)) as unknown as MemoryHierarchyListEntry[]
   }
 
+  /** 每一层各自保留最近的快照，大作品的剧情弧不会挤掉卷和全书。 */
+  recent(branch: string, perKind: number): StoryMemorySummary[] {
+    return this.db.prepare(`SELECT snapshot FROM (
+      SELECT snapshot, summary_kind, row_number() OVER (
+        PARTITION BY summary_kind ORDER BY CAST(substr(summary_key,
+          CASE WHEN summary_kind='arc' THEN instr(summary_key,':') ELSE instr(summary_key,'-') END + 1
+        ) AS INTEGER) DESC, summary_key DESC
+      ) AS position FROM memory_hierarchy_projections p WHERE p.branch_id=?
+      AND p.source_watermark=coalesce((SELECT max(source_seq) FROM source_commit_receipts WHERE branch_id=p.branch_id),0)
+      AND p.fact_generation=coalesce((SELECT generation FROM memory_hierarchy_generations WHERE branch_id=p.branch_id),0)
+    ) WHERE position<=? ORDER BY summary_kind,position`).all(branch, perKind)
+      .map(row => JSON.parse(String(row.snapshot)) as StoryMemorySummary)
+  }
+
   invalidate(branch: string): void {
     this.db.prepare('DELETE FROM memory_hierarchy_projections WHERE branch_id=?').run(branch)
   }
