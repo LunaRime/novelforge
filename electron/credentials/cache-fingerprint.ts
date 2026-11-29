@@ -3,7 +3,7 @@ import { createHmac, randomBytes, scrypt } from 'node:crypto'
 const MAX_CACHED_FINGERPRINTS = 128
 
 /** 同一缓存域中复用派生结果，避免每次生成或列举同账户模型时重复执行密钥派生。 */
-export function createCredentialCacheFingerprint(salt = randomBytes(32)) {
+export function createCredentialCacheFingerprint(salt: Uint8Array = randomBytes(32)) {
   const lookupSecret = randomBytes(32)
   const fingerprints = new Map<string, Promise<string>>()
   return (credential: string): Promise<string> => {
