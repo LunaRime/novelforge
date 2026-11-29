@@ -116,11 +116,12 @@ function classifyMachineError(envelope) {
   const error = envelope?.error ?? envelope
   const values = [error?.code, error?.type, error?.status,
     ...(Array.isArray(error?.details) ? error.details.map(detail => detail?.reason) : [])]
-  const codes = values.filter(value => typeof value === 'string').map(value => value.toLowerCase().replace(/[-. ]+/g, '_'))
-  if (codes.some(code => /insufficient_quota|quota_(exceeded|exhausted|insufficient)|insufficient_balance|balance_(insufficient|not_enough)|arrear|billing_(not_active|hard_limit)/.test(code))) return 'quota-or-balance'
+  const codes = values.filter(value => typeof value === 'string')
+    .map(value => value.replace(/([a-z\d])([A-Z])/g, '$1_$2').replace(/[-. ]+/g, '_').toLowerCase())
+  if (codes.some(code => /insufficient_quota|quota_(exceeded|exhausted|insufficient)|allocation_quota_free_tier_only|insufficient_balance|balance_(insufficient|not_enough)|arrear|billing_(not_active|hard_limit)/.test(code))) return 'quota-or-balance'
   if (codes.some(code => /model_(not_found|not_exist|unavailable|not_supported)|unsupported_model/.test(code))) return 'model-unavailable'
-  if (codes.some(code => /rate_limit|resource_exhausted/.test(code))) return 'rate-limit-or-quota'
-  if (codes.some(code => /invalid_api_key|unauthenticated|authentication|access_denied|permission_denied/.test(code))) return 'authentication-or-access'
+  if (codes.some(code => /rate_(limit|quota)|resource_exhausted|throttling_(allocation_quota|burst_rate|concurrency)/.test(code))) return 'rate-limit-or-quota'
+  if (codes.some(code => /invalid_api_key|unauthenticated|authentication/.test(code))) return 'authentication-or-access'
 }
 
 export async function responseProblem(response) {
@@ -146,12 +147,12 @@ export async function responseProblem(response) {
     const classified = classifyMachineError(JSON.parse(diagnostic))
     if (classified) return classified
   } catch { /* 部分网关返回纯文字错误。 */ }
-  if (/insufficient.quota|arrear|insufficient.balance|余额不足|额度不足|额度.{0,6}用尽/i.test(diagnostic)) return 'quota-or-balance'
+  if (/insufficient.quota|arrear|insufficient.balance|(?:free tier|free (?:allocated )?quota).{0,60}(?:exhausted|exceeded)|余额不足|额度不足|额度.{0,6}用尽/i.test(diagnostic)) return 'quota-or-balance'
   if (/enable_thinking|thinking_budget/i.test(diagnostic)) return 'thinking-option'
   if (/stream_options|include_usage/i.test(diagnostic)) return 'stream-usage-option'
   if (/max_completion_tokens|max_tokens/i.test(diagnostic)) return 'output-limit-option'
   if (/unsupported.model|model.not.found|model.not.exist|not.support.*model|模型.{0,8}(不可用|不存在|不支持)/i.test(diagnostic)) return 'model-unavailable'
-  if (/ip.allow|access.denied|invalid.api.key|authentication/i.test(diagnostic)) return 'authentication-or-access'
+  if (/ip.allow|invalid.api.key|authentication/i.test(diagnostic)) return 'authentication-or-access'
   if (response.status === 401) return 'authentication-or-access'
   if (response.status === 403) return 'http-forbidden'
   if (response.status === 429) return 'rate-limit-or-quota'
