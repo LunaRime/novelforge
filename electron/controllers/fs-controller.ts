@@ -14,6 +14,8 @@ import { PendingPilotWrites } from '../agent-context/pending-pilot-write'
 import { capturePilotProject, isCurrentPilotProject, PILOT_PROJECT_ID_FILE, pilotProjectIdentity } from '../agent-context/pilot-project'
 import type { PilotLegacyToolResultReference } from '../agent-context/pilot-tool-references'
 import { reconcileToolResult } from '../agent-context/tool-result-reconciliation'
+import { projectConversationWorkset } from '../story-memory/conversation-worksets'
+import { withEnabledStoryMemory } from '../story-memory/project'
 import { NOVELFORGE_HOME } from '../utils/config-utils'
 import { getCurrentProjectPath } from '../database'
 import {
@@ -100,6 +102,25 @@ function isFrozenArchive(id: string): boolean {
 function readPilot(id: string): ConversationPilotRead {
   const state: ConversationPilotRead = conversationLedger()?.readPilot(id) ?? { status: 'legacy' }
   return state.status === 'legacy' && isFrozenArchive(id) ? { status: 'unavailable' } : state
+}
+
+function updatePilotWorkset(project: ReturnType<typeof capturePilotProject>,
+  source: Parameters<typeof projectConversationWorkset>[1]['source'], readState: () => Parameters<typeof projectConversationWorkset>[1] | undefined) {
+  const { projectId, conversationId } = source
+  if (!project.root || !projectId || !isCurrentPilotProject(project)) return
+  try {
+    if (pilotProjectIdentity(project) !== projectId) return
+    const ledger = conversationLedger()
+    if (!ledger) return
+    return withEnabledStoryMemory(project.root, projectId, memory => {
+      const state = readState()
+      return state && projectConversationWorkset(memory.worksets(), state,
+        hash => Buffer.isBuffer(ledger.readPilotToolResult(conversationId, projectId, hash)), Date.now())
+    }) ?? undefined
+  } catch {
+    // 正式的聊天保存回执不依赖派生工作集。下次读取可按已确认的视图补写。
+    logger.warn('StoryMemory', '会话临时工作集暂未更新')
+  }
 }
 
 function verifyLedgerToolResult(projectPath: string | null) {
@@ -673,7 +694,8 @@ export function registerFSController() {
         if (state.status !== 'active' || !isCurrentPilotProject(project)
           || (state.source.projectId !== null && pilotProjectIdentity(project) !== state.source.projectId)) return state
         const pendingWrite = pendingPilotWrites.read(state.source)
-        return pendingWrite ? { ...state, pendingWrite } : state
+        const workset = updatePilotWorkset(project, state.source, () => state)
+        return { ...state, ...(pendingWrite && { pendingWrite }), ...(workset && { workset }) }
       })
     } catch {
       return { status: 'unavailable' }
@@ -740,6 +762,12 @@ export function registerFSController() {
         if (result.status === 'saved') {
           // 清理失败时仍交付已提交回执，重启后可用同一操作 ID 对账。
           try { pendingPilotWrites.clear(request) } catch { logger.warn('AgentLedger', '已提交的待重试记录未能清理') }
+          updatePilotWorkset(project, result.source, () => {
+            // 保存回执可能是重放。只投影账本真正可见的同一水位，忽略请求携带的未核验视图。
+            const current = readPilot(source.conversationId)
+            if (current.status === 'active' && current.source.revision === result.source.revision) return current
+            if (current.status === 'deleted' && request.archive === null) return { source: result.source, archive: null }
+          })
         }
         return result
       })
