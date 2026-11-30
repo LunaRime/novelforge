@@ -5,7 +5,7 @@ import { captureAgentProject, getAgentRuntimePorts, type AgentRuntimePorts } fro
 
 import { estimateTokens } from './token-budget'
 import { t } from '../../shared/locale'
-import type { EvidencePurpose } from '../../shared/evidence-retrieval'
+import type { EvidenceExcerpt, EvidencePurpose } from '../../shared/evidence-retrieval'
 
 // ===== 类型定义 =====
 
@@ -16,6 +16,8 @@ export interface RAGInjectionConfig {
   maxChunks: number
   /** RAG 内容的最大 token 数 */
   maxTokens: number
+  /** 带费用上限的写作流程仅使用词法证据，避免产生未记账的向量调用。 */
+  semantic?: boolean
   /** 最低相似度阈值（低于此值的结果被丢弃） */
   similarityThreshold: number
   /** 章节范围过滤（可选） */
@@ -33,6 +35,7 @@ export interface RAGChunk {
 
 export interface RAGInjectionResult {
   chunks: RAGChunk[]
+  evidence?: EvidenceExcerpt[]
   /** 格式化后可直接注入提示词的上下文文本 */
   formattedContext: string
   /** 格式化后上下文的 token 数 */
@@ -75,12 +78,12 @@ export async function retrieveContextForQuery(
     const verified = await runtime.io.invoke('retrieval-v2:query', {
       query: userQuery, purpose, acceptedThroughSeq: preceding,
       mode: config.chapterScope ? 'local' : 'both', localChapters: config.chapterScope ? preceding - config.chapterScope[0] + 1 : 10,
-      semantic: vectorConfig.canUseEmbeddingAPI(),
+      semantic: config.semantic !== false && vectorConfig.canUseEmbeddingAPI(),
       maxHits: config.maxChunks, maxEvidenceTokens: config.maxTokens,
     }).catch(() => null)
     if (!source.isCurrent() || !verified?.hits?.length) return null
     return { chunks: verified.hits.map(hit => ({ text: hit.text, score: hit.fusionScore, fileName: hit.title, docId: hit.sourceId })),
-      formattedContext: verified.context, tokenCount: verified.tokenCount }
+      evidence: verified.hits, formattedContext: verified.context, tokenCount: verified.tokenCount }
   }
 
   // 无明确创作时点的知识库查询沿用原适配器。

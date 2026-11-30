@@ -12,6 +12,8 @@ import type { skillRegistry } from './skill-registry'
 export interface AgentRuntimePorts {
   /** 发起工具调用时绑定的会话，工具参数不能覆盖。 */
   resultConversationId?: string
+  /** 当前已落盘用户消息身份，由聊天入口提供。 */
+  workflowTurnId?: string
   tools: Pick<ReturnType<typeof createToolRegistry>, 'get' | 'listAll' | 'generateToolPrompt'>
   skills?: Pick<typeof skillRegistry, 'get' | 'listAll'>
   io: Pick<typeof ipc, 'invoke'> & {
@@ -29,7 +31,7 @@ export interface AgentRuntimePorts {
     openFile(tab: EditorTab): void
   }
   workflows: {
-    start(request: import('../../core').WorkflowStartRequest): Promise<import('../../core').WorkflowReceipt>
+    start(request: import('../../core').WorkflowStartRequest, turnId?: string): Promise<import('../../core').WorkflowReceipt>
     snapshot(): { currentRun: WorkflowRun | null; activeRuns: WorkflowRun[]; hasActiveRun(): boolean }
     openOutput(): void
   }

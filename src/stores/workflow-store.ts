@@ -34,7 +34,10 @@ const runtime = createWorkflowRuntime({
         return null
       }
     },
-    write: data => { void ipc.invoke('db:checkpoint-save', data).catch(() => {}) },
+    write: async data => {
+      const result = await ipc.invoke('db:checkpoint-save', data)
+      if (!result?.success) throw new Error(result?.error ?? 'workflow-checkpoint-save-failed')
+    },
     clear: explicit => {
       if (explicit) {
         try { localStorage.removeItem(CHECKPOINT_KEY) } catch { /* storage may be disabled */ }

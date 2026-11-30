@@ -11,6 +11,7 @@ import { robustParseJSON, stripThinkingTags } from '../workflow-utils'
 import { retrieveContextForQuery, DEFAULT_RAG_CONFIG } from '../../agent/rag-context-provider'
 import { structureForCache, calculateCost, type CacheScope } from '../../llm/prompt-cache'
 import { renderLog } from '../../render-logger'
+import { reserveWritingCall } from '../writing-call-budget'
 
 export interface CommandExecuteParams {
   step: Partial<WorkflowStep> & { [extra: string]: unknown }
@@ -66,13 +67,13 @@ export abstract class BaseWorkflowCommand<TResult = string> {
     prompt: string,
     systemPrompt: string,
     callbacks: StepCallbacks,
-    options?: { responseFormat?: { type: string }; thinking?: boolean; cacheScope?: CacheScope; staticContext?: string; purpose?: CallPurpose; temperature?: number },
+    options?: { responseFormat?: { type: string }; thinking?: boolean; cacheScope?: CacheScope; staticContext?: string; purpose?: CallPurpose; temperature?: number; modelId?: string; writingStage?: 'draft' | 'review' | 'rewrite' },
     context?: WorkflowContext
   ): Promise<string> {
     const llmStore = useLLMStore.getState()
 
     // 同一个路由模型用于实际发送、请求预算校验和费用记录。
-    const modelId = llmStore.getModelForPurpose(options?.purpose ?? 'default')
+    const modelId = options?.modelId ?? llmStore.getModelForPurpose(options?.purpose ?? 'default')
     if (!modelId) throw new Error(t('error.noDefaultModel'))
     const model = llmStore.models.find(m => m.id === modelId)
     const startTime = Date.now()
@@ -93,6 +94,8 @@ export abstract class BaseWorkflowCommand<TResult = string> {
 
     callbacks.setProgress(10)
 
+    const cachedMessages = structureForCache(systemPrompt, options?.staticContext ?? '', prompt)
+    const budget = await reserveWritingCall(context, model, cachedMessages, options?.writingStage)
     return new Promise((resolve, reject) => {
       let fullContent = ''
       let streamRequestId = ''
@@ -160,7 +163,6 @@ export abstract class BaseWorkflowCommand<TResult = string> {
       // 缓存优化：将稳定内容前置以最大化 API 缓存命中（命中与否由 API 返回的 cachedTokens 判定）
       // staticContext（架构/世界观等）放入 system 前缀：同项目连续调用前缀稳定命中，
       // 且静态上下文在 system 中模型遵从度更高（降低幻觉）
-      const cachedMessages = structureForCache(systemPrompt, options?.staticContext ?? '', prompt)
       llmStore.generateStream(
         cachedMessages,
         {
@@ -174,6 +176,7 @@ export abstract class BaseWorkflowCommand<TResult = string> {
           },
           onDone: (text, usage) => {
             cleanup()
+            budget?.settle(usage)
             // 费用追踪（真实缓存命中 = API 返回 cachedTokens > 0，非"启用了缓存机制"）
             if (usage && model) {
               const cacheHit = (usage.cachedTokens ?? 0) > 0
@@ -220,7 +223,7 @@ export abstract class BaseWorkflowCommand<TResult = string> {
           }
         },
         modelId,
-        { ...options, temperature }
+        { ...options, temperature, ...(budget?.maxTokens !== undefined && { maxTokens: budget.maxTokens }) }
       ).then(reqId => {
         streamRequestId = reqId
         // 如果在 generateStream 返回前已经取消
@@ -245,7 +248,7 @@ export abstract class BaseWorkflowCommand<TResult = string> {
   protected async callLLMWithBuilder(
     builder: BasePromptBuilder,
     callbacks: StepCallbacks,
-    options?: { responseFormat?: { type: string }; thinking?: boolean; staticContext?: string; purpose?: CallPurpose },
+    options?: { responseFormat?: { type: string }; thinking?: boolean; staticContext?: string; purpose?: CallPurpose; writingStage?: 'draft' | 'review' | 'rewrite' },
     context?: WorkflowContext
   ): Promise<string> {
     return this.callLLM(builder.build(), builder.getSystemRole(), callbacks, options, context)

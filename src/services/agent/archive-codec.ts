@@ -93,6 +93,18 @@ export function extractSideEffectReceipts(messages: AgentMessage[]): SideEffectR
       const tool = toolRegistry.get(tc.toolName)
       if (tool?.isReadOnly !== false) continue
 
+      // 工作流回执指向任务面板。压缩多章请求时保留每个实际启动的 runId。
+      if (tc.toolName === 'start_workflow' && tc.status === 'completed') {
+        const runs = (m.artifacts ?? []).flatMap(artifact => artifact.type === 'workflow.progressed'
+          && /^[a-f0-9-]{1,64}$/i.test(artifact.runId) ? [artifact.runId] : [])
+        if (runs.length > 0) {
+          for (const runId of runs) byKey.set(`workflow:${runId}`, {
+            tool: tc.toolName, target: runId, outcome: 'ok', artifactPaths: [],
+          })
+          continue
+        }
+      }
+
       const args = (tc.arguments ?? {}) as Record<string, unknown>
       const target = String(args.file_path ?? args.path ?? tc.toolName)
       const artifactPaths = (m.artifacts ?? [])

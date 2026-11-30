@@ -8,9 +8,9 @@ describe('book-pipeline-workflow', () => {
     expect(plan.filter(p => p.phase === 'write').map(p => p.chapterNumber)).toEqual([1,2,3])
   })
 
-  it('skips review steps when autoReview is false', () => {
+  it('关闭自审时留下草稿供作者继续，不排定稿', () => {
     const plan = buildBookPipelinePlan({ chapterStart: 4, chapterEnd: 5, autoReview: false })
-    expect(plan.map(p => p.phase)).toEqual(['write','finalize','write','finalize'])
+    expect(plan.map(p => p.phase)).toEqual(['write','write'])
   })
 
   it('builds a workflow with one step per plan entry', () => {

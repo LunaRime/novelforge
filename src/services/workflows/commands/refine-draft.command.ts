@@ -84,7 +84,7 @@ export class RefineDraftCommand extends BaseWorkflowCommand<string> {
       .withUserRefinePrompt(userPromptBlock)
 
     assertProject()
-    const refined = await this.callLLMWithBuilder(promptBuilder, callbacks, { purpose: 'refine_chapter' })
+    const refined = await this.callLLMWithBuilder(promptBuilder, callbacks, { purpose: 'refine_chapter', writingStage: 'rewrite' }, context)
 
     const cleanRefined = this.stripThinkingTags(refined)
 

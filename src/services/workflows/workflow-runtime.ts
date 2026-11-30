@@ -1,3 +1,4 @@
+import { WorkflowWaitingForAuthor } from './workflow-waiting'
 import { createStore } from 'zustand/vanilla'
 import { getCurrentLocale, t } from '../../shared/locale'
 import { randomUUID } from '../../utils/id'
@@ -17,7 +18,7 @@ export interface WorkflowRuntimePorts {
   }
   checkpoint: {
     read(isCurrent: () => boolean): Promise<unknown>
-    write(data: CheckpointData): void
+    write(data: CheckpointData): void | Promise<void>
     clear(explicit?: boolean): void
   }
   output: {
@@ -65,7 +66,7 @@ interface WorkflowState {
 
   // ===== Actions =====
   /** 启动一个工作流（可并发），返回 runId */
-  startWorkflow: (definition: WorkflowDefinition, stepByStep?: boolean, options?: { headless?: boolean; onStarted?: (runId: string) => void }) => Promise<string>
+  startWorkflow: (definition: WorkflowDefinition, stepByStep?: boolean, options?: { headless?: boolean; onStarted?: (runId: string) => void; operationId?: string }) => Promise<string>
   /** 步进模式下确认继续执行下一步（需指定 runId） */
   confirmContinue: (runId?: string) => void
   /** 取消工作流（传 runId 取消指定，不传取消全部） */
@@ -91,10 +92,13 @@ export function createWorkflowRuntime(ports: WorkflowRuntimePorts) {
   const runScopes = new Map<string, WorkflowProject>()
   const sameProject = (a: WorkflowProject, b: WorkflowProject) => a.id === b.id && a.path === b.path && a.session === b.session
 
-  function saveCheckpoint(state: WorkflowState, origin?: WorkflowProject): void {
+  function saveCheckpoint(state: WorkflowState, origin?: WorkflowProject, required = false): void | Promise<void> {
     try {
       const current = ports.project.current()
-      if (origin && !sameProject(origin, current)) return
+      if (origin && !sameProject(origin, current)) {
+        if (required) throw new Error('workflow-checkpoint-project-changed')
+        return
+      }
       const active = state.activeRuns.filter(r => {
         const source = runScopes.get(r.id)
         return (!source || sameProject(source, current))
@@ -118,9 +122,25 @@ export function createWorkflowRuntime(ports: WorkflowRuntimePorts) {
             .map(([id, ctx]): [string, Record<string, unknown>] => [id, ctx.data]),
         ),
       }
-      if (active.length > 0) ports.checkpoint.write(data)
+      const settled = state.history.filter(run => run.operationId && runScopes.has(run.id)
+        && sameProject(runScopes.get(run.id)!, current))
+      if (settled.length > 0) {
+        // 回执只需任务状态。长正文和模型输出仍在对应草稿及审查记录中。
+        data.settledRuns = settled.map(run => ({
+          ...run, rehydrateParams: undefined,
+          steps: run.steps.map(step => ({ id: step.id, name: step.name, description: step.description, status: step.status, logs: [] })),
+        }))
+      }
+      if (active.length > 0 || settled.length > 0) {
+        const saved = ports.checkpoint.write(data)
+        if (required) return saved
+        void saved?.catch(() => {})
+      } else if (required) throw new Error('workflow-checkpoint-missing')
       else ports.checkpoint.clear()
-    } catch { /* 持久化不可用（非 Electron / 浏览器模式）时静默 */ }
+    } catch (error) {
+      if (required) throw error
+      // 浏览器预览可能没有项目持久化。
+    }
   }
 
   /** 工作流上下文实例 Map（runId → context） */
@@ -300,15 +320,21 @@ export function createWorkflowRuntime(ports: WorkflowRuntimePorts) {
     },
 
     startWorkflow: async (definition, stepByStep = false, options) => {
+      const existing = options?.operationId && [...get().activeRuns, ...get().history].find(run => run.id === options.operationId)
+      if (existing) {
+        options?.onStarted?.(existing.id)
+        return existing.id
+      }
       const run: WorkflowRun = {
-        id: (ports.id ?? randomUUID)(),
+        id: options?.operationId ?? (ports.id ?? randomUUID)(),
+        operationId: options?.operationId,
         type: definition.type,
         title: definition.title,
         status: 'running',
         currentStepIndex: 0,
         createdAt: new Date().toISOString(),
-        steps: definition.steps.map((s) => ({
-          id: (ports.id ?? randomUUID)(),
+        steps: definition.steps.map((s, index) => ({
+          id: options?.operationId ? `${options.operationId}-${index}` : (ports.id ?? randomUUID)(),
           name: s.name,
           description: s.description,
           status: 'pending',
@@ -335,6 +361,8 @@ export function createWorkflowRuntime(ports: WorkflowRuntimePorts) {
       // 记录 run 可重建参数快照（Task 5 saveCheckpoint 消费；confirmContinue 跨重启重放读 run.rehydrateParams）
       runDefs.set(run.id, { type: run.type, params: definition.rehydrateParams ?? {} })
 
+      // 有稳定操作身份的 Agent 请求先交给检查点保存，聊天压缩后仍从任务回执恢复。
+      if (options?.operationId) saveCheckpoint(get())
       // 启动即回执（D 档 Critical 2）：本函数要等整个 run 结束才 return，
       // 自动化侧不能为此阻塞（否则 tick 会自锁到工作流跑完）
       options?.onStarted?.(run.id)
@@ -414,7 +442,16 @@ export function createWorkflowRuntime(ports: WorkflowRuntimePorts) {
       try {
         const cp = sanitizeCheckpointData(await ports.checkpoint.read(isCurrent))
         if (!isCurrent()) return null
-        if (!cp || cp.activeRuns.length === 0) return cp
+        if (!cp) return null
+        if (cp.settledRuns?.length) {
+          const settled = cp.settledRuns
+          for (const run of settled) runScopes.set(run.id, source)
+          set(state => {
+            const known = new Set([...state.activeRuns, ...state.history].map(run => run.id))
+            return { history: [...state.history, ...settled.filter(run => !known.has(run.id))].slice(0, 50) }
+          })
+        }
+        if (cp.activeRuns.length === 0) return cp
         // Factories capture project state, so validate BEFORE rebuilding after asynchronous IO.
         const rehydrate = await ports.rehydrate()
         if (!isCurrent()) return null
@@ -570,9 +607,10 @@ export function createWorkflowRuntime(ports: WorkflowRuntimePorts) {
     const get = () => store.getState()
 
     // 重建执行上下文（模块级进程内 Map 语义）
-    const context: WorkflowContext = { data: contextData, cancelled: false }
-    activeContexts.set(run.id, context)
     const origin = runScopes.get(run.id) ?? { ...ports.project.current() }
+    const context: WorkflowContext = { data: contextData, cancelled: false, runId: run.id,
+      persist: async () => { await saveCheckpoint(get(), origin, true) } }
+    activeContexts.set(run.id, context)
 
     // I-1（跨任务硬约束）：进入执行循环前把 run 状态对齐为 running——保证完成判定
     // finalRun.status==='running' 成立。对 startWorkflow 正常路径无害（其开始已 set running）；
@@ -644,6 +682,25 @@ export function createWorkflowRuntime(ports: WorkflowRuntimePorts) {
       } catch (error) {
         if (context.cancelled) break
         const errorMsg = error instanceof Error ? error.message : String(error)
+        if (error instanceof WorkflowWaitingForAuthor) {
+          flushAppendTextNow(`${run.id}:${i}`)
+          updateStepById(set, run.id, i, { status: 'pending', result: errorMsg })
+          const continued = new Promise<void>(resolve => { continueResolveRefs.set(run.id, resolve) })
+          set(state => {
+            const activeRuns = state.activeRuns.map(item => item.id === run.id ? { ...item, status: 'waiting' as const } : item)
+            // 恢复重新执行当前核对步骤，不能越过仍待作者处置的稿件。
+            const waitingRuns = { ...state.waitingRuns, [run.id]: { waitingForConfirm: true, waitingAfterStepIndex: i - 1 } }
+            return { activeRuns, waitingRuns, ...computeCompat(activeRuns, waitingRuns) }
+          })
+          get().addLog('info', errorMsg)
+          saveCheckpoint(get(), origin)
+          await continued
+          if (context.cancelled) break
+          updateRunById(set, run.id, { status: 'running' })
+          updateStepById(set, run.id, i, { result: undefined })
+          i--
+          continue
+        }
         updateStepById(set, run.id, i, {
           status: 'failed',
           error: errorMsg,

@@ -58,6 +58,7 @@ export interface FinalizeOnlyParams {
   chapterTitle: string
   draftPath: string
   draftContent: string
+  finalizationProof?: import('../../shared/writing-review-ipc').WritingFinalizationProof
 }
 
 // ==========================================
@@ -102,15 +103,16 @@ export function createChapterWorkflow(chapterInfo: ChapterInfo): WorkflowDefinit
         executor: async (step, context, callbacks) => {
           try {
             const { SelfReviewCommand } = await import('./commands/self-review.command')
-            const latest = await ipc.invoke('db:draft-get-latest', chapterInfo.chapterNumber) as { id?: number } | null
-            if (!latest?.id) {
+            const draftId = context.data.draftId
+            if (typeof draftId !== 'number' || typeof context.data.draftContent !== 'string') {
               callbacks.log(t('log.selfReviewSkipped'))
               return
             }
             const cmd = new SelfReviewCommand({
               chapterNumber: chapterInfo.chapterNumber,
               chapterTitle: chapterInfo.title,
-              draftId: latest.id,
+              draftId,
+              expectedContent: context.data.draftContent,
             })
             await cmd.execute({ step, context, callbacks })
           } catch (e) {
@@ -227,6 +229,7 @@ export function createFinalizeWorkflow(params: FinalizeOnlyParams): WorkflowDefi
             draftContent: params.draftContent,
             chapterNumber: params.chapterNumber,
             chapterInfo,
+            finalizationProof: params.finalizationProof,
           })
           return cmd.execute({ step, context, callbacks })
         },

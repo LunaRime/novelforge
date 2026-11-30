@@ -139,7 +139,7 @@ interface LLMState {
     messages: LLMRequest['messages'],
     callbacks: StreamCallbacks,
     modelId?: string,
-    options?: { responseFormat?: { type: string }; thinking?: boolean; priority?: number; temperature?: number; tools?: LLMRequest['tools'] }
+    options?: { responseFormat?: { type: string }; thinking?: boolean; priority?: number; temperature?: number; tools?: LLMRequest['tools']; maxTokens?: number }
   ) => Promise<string>
   /** 取消生成 */
   cancelGeneration: (requestId: string) => Promise<void>
@@ -421,7 +421,7 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
     }
 
     // 子 Agent 和工作流在同一次模型选择中完成预检。即使预检通过，主进程仍按实发封套终检。
-    const budgetError = preflightTextRequest(models.find(model => model.id === mid), messages, undefined, options?.tools)
+    const budgetError = preflightTextRequest(models.find(model => model.id === mid), messages, options?.maxTokens, options?.tools)
     if (budgetError) {
       callbacks.onError?.(budgetError.message, budgetError.code)
       return ''
@@ -471,6 +471,7 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
       messages,
       ...(options?.tools?.length ? { tools: options.tools } : {}),
       stream: true,
+      ...(options?.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
       temperature: resolveRequestTemperature(options),
       responseFormat: options?.responseFormat as { type: 'json_object' | 'text' } | undefined,
       thinking: options?.thinking,

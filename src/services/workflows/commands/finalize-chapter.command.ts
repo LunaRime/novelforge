@@ -23,12 +23,15 @@ import { buildNamePositions, hasProximity, closestNamePair, hasDialogueMarker } 
 import { captureCharacterSource, commitCharacterEdits, isCharacterSourceCurrent, readCharacterEdits } from '../../characters/character-edits-adapter'
 import { createCharacterCardMerger } from '../../character-card-merge'
 import type { CharacterEdit } from '../../../core'
+import type { WritingFinalizationProof } from '../../../shared/writing-review-ipc'
+import { WorkflowWaitingForAuthor } from '../workflow-waiting'
 
 export interface FinalizeChapterParams {
   draftPath: string
   draftContent: string
   chapterNumber: number
   chapterInfo: ChapterInfo
+  finalizationProof?: WritingFinalizationProof
 }
 
 // ===== 工具函数：流式调用大模型并返回完整文本 =====
@@ -639,23 +642,45 @@ export class FinalizeChapterCommand extends BaseWorkflowCommand<void> {
 
     callbacks.log(t('log.finalize.start'))
 
-    // Compare the saved body and finalize that exact draft in a single transaction.
+    // 提交只认已保存的目标稿件和同版本授权。
     const { parseDraftMeta } = await import('../chapter-workflow')
     const dbDraft = await parseDraftMeta(this.params.draftPath)
     assertProject()
     if (!dbDraft || dbDraft.chapterNumber !== this.params.chapterNumber) throw new Error(t('error.draftStateFlow'))
     if (context.cancelled) throw new Error(t('error.workflowCancelled'))
+    let proof = this.params.finalizationProof
+    if (!proof) {
+      // 作者可以在编辑器签收后继续 Agent 发起的任务。始终回到同一份底稿。
+      const current = await ipc.invoke('db:draft-get-full', dbDraft.id)
+      assertProject()
+      if (!current || current.content !== refinedDraftText) throw new Error(t('tool.draftConflict'))
+      if (current.status === 'finalized') return
+      const state = await ipc.invoke('db:writing-review', { projectPath: project.path, writeToken: project.writeToken, draftId: dbDraft.id }, { kind: 'read' })
+      assertProject()
+      if (state.report && state.authorizationId && state.snapshot.content === refinedDraftText) {
+        proof = { reportId: state.report.id, authorizationId: state.authorizationId }
+      }
+    }
+    if (context.cancelled) throw new Error(t('error.workflowCancelled'))
+    if (!proof) throw new WorkflowWaitingForAuthor(t('writingReview.waiting'))
 
     const novelWordCount = computeTextStats(refinedDraftText).novelWordCount
+    const steps = buildFinalizePostProcessSteps(project, this.params.chapterNumber, this.params.chapterInfo.title, refinedDraftText)
+    let preparedPostProcess = false
     context.finalCommitStarted = true
     try {
       const result = await ipc.invoke('db:draft-finalize', {
         projectPath: project.path, writeToken: project.writeToken, draftId: dbDraft.id,
         chapterNumber: this.params.chapterNumber, expectedContent: refinedDraftText, wordCount: novelWordCount,
+        review: proof,
+        postProcess: steps.map(({ key, label, critical }) => ({ key, label, critical })),
       })
       if (result.conflict) throw new Error(t('tool.draftConflict'))
       if (result.error === 'draft-finalized-readonly') throw new Error(t('tool.draftReadonly'))
+      if (result.error === 'writing-review-required') throw new WorkflowWaitingForAuthor(t('writingReview.waiting'))
       assertDraftWrite(result)
+      if (result.alreadyFinalized) return
+      preparedPostProcess = !!result.postProcessRunId
     } finally {
       context.finalCommitStarted = false
     }
@@ -691,14 +716,8 @@ export class FinalizeChapterCommand extends BaseWorkflowCommand<void> {
 
     const scope = getChapterFinalizeScope(this.params.chapterNumber)
     const sourceLabel = t('inject.finalize.sourceLabel').replace('{chapter}', String(this.params.chapterNumber))
-    const steps = buildFinalizePostProcessSteps(
-      project,
-      this.params.chapterNumber,
-      this.params.chapterInfo.title,
-      refinedDraftText,
-    )
-
-    await runPostProcessPipeline(project.path, scope, sourceLabel, steps, callbacks, { assertCurrent: assertProject })
+    await runPostProcessPipeline(project.path, scope, sourceLabel, steps, callbacks,
+      { assertCurrent: assertProject, onlyFailed: preparedPostProcess })
     assertProject()
 
     callbacks.log(t('log.finalize.allDone').replace('{chapter}', String(this.params.chapterNumber)))

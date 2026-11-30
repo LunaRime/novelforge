@@ -1,6 +1,8 @@
 import { expect, it, vi } from 'vitest'
 import { createWorkflowRuntime, type WorkflowRuntimePorts } from './workflow-runtime'
 import type { CheckpointData, WorkflowDefinition } from '../../shared/workflow-types'
+import { WorkflowWaitingForAuthor } from './workflow-waiting'
+import { selectCompressionBatch } from '../agent/archive-codec'
 
 function fixture(label: string) {
   let checkpoint: CheckpointData | null = null
@@ -111,4 +113,67 @@ it('reports cancellation as requested until the specific executor settles', asyn
   expect(runtime.store.getState().history[0]).toMatchObject({ id: '1', cancellation: 'cancelled', status: 'failed' })
   expect(runtime.ports.output.delete).toHaveBeenCalledOnce()
   expect(runtime.listener).not.toHaveBeenCalled()
+})
+
+it('同一聊天操作重复启动只共享一个 runId，检查点保留该身份', async () => {
+  const runtime = fixture('writing')
+  const options = { operationId: 'inspect-same-draft', onStarted: vi.fn() }
+  const running = runtime.store.getState().startWorkflow(runtime.definition, true, options)
+  await vi.waitFor(() => expect(runtime.checkpoint()?.activeRuns[0].id).toBe(options.operationId))
+  await expect(runtime.store.getState().startWorkflow(runtime.definition, true, options)).resolves.toBe(options.operationId)
+  expect(runtime.store.getState().activeRuns).toHaveLength(1)
+  await vi.waitFor(() => expect(runtime.store.getState().waitingRuns[options.operationId]).toBeDefined())
+  runtime.store.getState().confirmContinue(options.operationId)
+  await expect(running).resolves.toBe(options.operationId)
+  expect(runtime.step).toHaveBeenCalledOnce()
+  expect(options.onStarted.mock.calls).toEqual([[options.operationId], [options.operationId]])
+
+  const reopened = createWorkflowRuntime(runtime.ports)
+  await reopened.store.getState().restoreCheckpoint()
+  await expect(reopened.store.getState().startWorkflow(runtime.definition, false, options)).resolves.toBe(options.operationId)
+  expect(reopened.store.getState().history[0]).toMatchObject({ id: options.operationId, status: 'completed' })
+  expect(runtime.step).toHaveBeenCalledOnce()
+})
+
+it('恢复待作者任务只重试当前步骤，保留此前草稿回执', async () => {
+  const original = fixture('receipt')
+  const previous = vi.fn(async (_step, context) => {
+    context.data.draftId = 41
+  })
+  let approved = false
+  const finalize = vi.fn(async (_step, context) => {
+    expect(context.data.draftId).toBe(41)
+    if (!approved) throw new WorkflowWaitingForAuthor('等待作者')
+    return '已提交草稿 41'
+  })
+  const definition: WorkflowDefinition = {
+    ...original.definition,
+    steps: [{ name: '保存草稿', description: '', executor: previous },
+      { name: '定稿', description: '', executor: finalize }],
+  }
+  const pending = original.store.getState().startWorkflow(definition, false, { operationId: 'same-run' })
+  await vi.waitFor(() => expect(original.checkpoint()?.waitingRuns['same-run']?.waitingAfterStepIndex).toBe(0))
+  const checkpoint = original.checkpoint()
+  const conversation = [
+    { id: 'initial-message', role: 'user' as const, content: '写完当前章节，等待授权。', createdAt: 1 },
+    { id: 'latest-message', role: 'user' as const, content: '继续。', createdAt: 2 },
+  ]
+  const compressed = selectCompressionBatch(conversation, 1)
+  expect(compressed.batch.map(message => message.id)).toEqual(['initial-message'])
+  expect(compressed.rest.map(message => message.id)).toEqual(['latest-message'])
+  original.store.getState().cancelWorkflow('same-run')
+  await pending
+  finalize.mockClear()
+
+  const restored = createWorkflowRuntime({ ...original.ports,
+    checkpoint: { ...original.ports.checkpoint, read: async () => checkpoint },
+    rehydrate: async () => () => definition,
+  })
+  await restored.store.getState().restoreCheckpoint()
+  expect(restored.store.getState().activeRuns[0]).toMatchObject({ id: 'same-run', status: 'waiting' })
+  approved = true
+  restored.store.getState().confirmContinue('same-run')
+  await vi.waitFor(() => expect(restored.store.getState().history[0]).toMatchObject({ id: 'same-run', status: 'completed' }))
+  expect(previous).toHaveBeenCalledOnce()
+  expect(finalize).toHaveBeenCalledOnce()
 })
