@@ -119,6 +119,7 @@ function scopeFilter(scope: RetrievalScope, options: VectorSearchOptions, eligib
     `branchKey = '${identityKey(scope.projectId, scope.storyBranchId)}'`,
     `sourceEventSeq <= ${scope.sourceWatermark}`,
     `storyFromSeq <= ${through}`,
+    `(storySeq IS NULL OR storySeq <= ${through})`,
     `(storyToSeq IS NULL OR storyToSeq > ${through})`,
     `(revealedAtSeq IS NULL OR revealedAtSeq <= ${through})`,
     scope.povId ? `(povKey IS NULL OR povKey = '${identityKey(scope.povId)}')` : 'povKey IS NULL',

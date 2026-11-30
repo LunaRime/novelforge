@@ -90,6 +90,7 @@ describe('原生 LanceDB 向量索引', () => {
     index = await openVectorIndex(directory, embedding)
     await index.add([
       chunk('earlier', 'same', { storySeq: 1, storyFromSeq: 3 }),
+      chunk('future-location', 'same', { storySeq: 6, storyFromSeq: 3 }),
       chunk('setting', 'oblique', { storySeq: undefined, storyFromSeq: 0 }),
     ])
     expect((await index.search('same', scope, { limit: 1, minimumStorySeq: 3 })).hits.map(row => row.chunkId))
