@@ -122,9 +122,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
           searchQuery += ` ${this.chapterInfo.knowledgeQueryHint.trim()}`
           callbacks.log(t('log.generateDraft.kbHint').replace('{keyword}', this.chapterInfo.knowledgeQueryHint.trim()))
         }
-        // ⚠️ M 级修复：统一走 retrieveContextForQuery——章节范围过滤（±10 章防未来剧情泄露
-        //    ——此前裸 kb:search 会命中已定稿的未来章节，与 future_blueprints 指令直接冲突）、
-        //    0.6 相似度阈值（低相关片段不再诱导硬关联）、800 token 预算
+        // 写稿证据按目标章之前的时点检索，保留远期伏笔并逐条复验原文，组包上限为 800 token。
         const { retrieveContextForQuery } = await import('../../agent/rag-context-provider')
         const rag = await retrieveContextForQuery(searchQuery, undefined, this.chapterInfo.chapterNumber)
         filteredContext = rag && rag.formattedContext

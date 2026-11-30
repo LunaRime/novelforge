@@ -19,6 +19,7 @@ vi.mock('../../services/render-logger', () => ({ renderLog: vi.fn() }))
 vi.mock('../ui/Confirm', () => ({ confirm: h.confirm }))
 vi.mock('../ui/Toast', () => ({ toast: { success: h.success, error: h.error, warning: h.warning } }))
 vi.mock('../dialogs/ChapterExportDialog', () => ({ default: () => null }))
+vi.mock('./EvidenceIndexPanel', () => ({ default: () => null }))
 vi.mock('../ui/Dialog', () => ({
   Dialog: ({ open, onOpenChange, children }: { open: boolean; onOpenChange(v: boolean): void; children: ReactNode }) => {
     h.close = onOpenChange; return open ? <section data-summary>{children}</section> : null

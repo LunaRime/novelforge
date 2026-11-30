@@ -1,6 +1,7 @@
 import { t } from '../../shared/locale'
 import type { FileContinuationSource } from '../../shared/ipc-channels'
 import { useLLMStore } from '../../stores/llm-store'
+import { useVectorConfigStore } from '../../stores/vector-config-store'
 import { ipc } from '../ipc-client'
 import { requestStreamText } from '../llm/request-stream-text'
 import { appendOutputLanguage } from '../prompt-templates'
@@ -22,7 +23,11 @@ export async function generateFileChapterContinuation({ token, source, number, t
   // 会话令牌和版本仅用于本地读取和提交，模型只接收创作所需的内容。
   const { previous, settings, blueprint, contextRevision } = await ipc.invoke('project:file-editor-continuation-context', token, number, source)
   signal.throwIfAborted()
-  const storyEvidence = await ipc.invoke('memory-v2:context', number - 1, token).catch(() => null)
+  const retrieved = await ipc.invoke('retrieval-v2:query', { query: [title, guidance, blueprint.keyEvents].filter(Boolean).join('\n'),
+    purpose: 'continue', acceptedThroughSeq: number - 1, mode: 'both', maxEvidenceTokens: 800,
+    semantic: useVectorConfigStore.getState().canUseEmbeddingAPI() }, token).catch(() => null)
+  signal.throwIfAborted()
+  const storyEvidence = retrieved?.context || await ipc.invoke('memory-v2:context', number - 1, token).catch(() => null)
   signal.throwIfAborted()
   const content = await requestStreamText({ modelId, stream: true, messages: [
     { role: 'system', content: appendOutputLanguage(t('project.fileEditorContinuationPrompt')) },

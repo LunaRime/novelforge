@@ -49,7 +49,7 @@ export class ReviewChapterCommand extends BaseWorkflowCommand<string> {
         keyEvents: draft.slice(0, 300),
         characters: [],
       })
-      const rag = await retrieveContextForQuery(queryText, undefined, this.params.chapterNumber)
+      const rag = await retrieveContextForQuery(queryText, undefined, this.params.chapterNumber, undefined, 'audit')
       if (rag && rag.formattedContext) {
         contextSummary = rag.formattedContext
       }

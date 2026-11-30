@@ -3,7 +3,7 @@ import { installRendererAgentPorts } from '../agent-adapters/renderer-agent-port
 /**
  * rag-context-provider 注入链测试（P2-3）——此前只有 kb 层的 FTS 豁免断言，
  * 这是上下文链上测试最薄的一段。五条纯函数用例：
- * 0.6 相似度阈值 / FTS 豁免 / ±10 章范围 / 800 token 总预算 / 句子边界截断。
+ * 旧知识库查询保留相似度与截断行为，写稿只接收有来源定位的证据包。
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
@@ -38,15 +38,22 @@ describe('RAG 注入链（P2-3）', () => {
     expect(res?.formattedContext).toContain('精确命中')
   })
 
-  it('章节范围：无显式 scope 时用「当前章 ±10」，走 kb:search-with-scope（下界钳到 1）', async () => {
-    mockInvoke.mockResolvedValue([chunk('x', 0.9)])
-    await retrieveContextForQuery('q', DEFAULT_RAG_CONFIG, 20)
-    expect(mockInvoke).toHaveBeenCalledWith('kb:search-with-scope', 'q', 10, 30, DEFAULT_RAG_CONFIG.maxChunks)
+  it('续写只读取目标章之前的已核验证据，局部与全局并用', async () => {
+    mockInvoke.mockResolvedValue({ hits: [{ text: '前文', title: '渡口', sourceId: 'chapter-1', fusionScore: 0.03 }], context: '已核验前文', tokenCount: 18 })
+    const result = await retrieveContextForQuery('q', DEFAULT_RAG_CONFIG, 20)
+    expect(result?.formattedContext).toBe('已核验前文')
+    expect(mockInvoke).toHaveBeenCalledExactlyOnceWith('retrieval-v2:query', { query: 'q', purpose: 'continue',
+      acceptedThroughSeq: 19, mode: 'both', localChapters: 10, semantic: true, maxHits: DEFAULT_RAG_CONFIG.maxChunks, maxEvidenceTokens: 800 })
 
     mockInvoke.mockClear()
-    mockInvoke.mockResolvedValue([chunk('x', 0.9)])
-    await retrieveContextForQuery('q', DEFAULT_RAG_CONFIG, 1)
-    expect(mockInvoke).toHaveBeenCalledWith('kb:search-with-scope', 'q', 1, 11, DEFAULT_RAG_CONFIG.maxChunks)
+    expect(await retrieveContextForQuery('q', DEFAULT_RAG_CONFIG, 1)).toBeNull()
+    expect(mockInvoke).not.toHaveBeenCalled()
+  })
+
+  it('旧索引缺少稳定定位时保留独立知识库查询入口，写稿不回退到无引用文本', async () => {
+    mockInvoke.mockResolvedValueOnce(null)
+    expect(await retrieveContextForQuery('q', DEFAULT_RAG_CONFIG, 20)).toBeNull()
+    expect(mockInvoke).toHaveBeenCalledTimes(1)
   })
 
   it('800 token 总预算：超预算的 chunk 截断、预算耗尽后 break；无章号时走 kb:search', async () => {
