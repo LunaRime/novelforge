@@ -8,7 +8,9 @@ import time
 from pathlib import Path
 
 MODEL_ID = "Qwen/Qwen2.5-0.5B-Instruct"
+MODEL_REVISION = "7ae557604adf67be50417f59c2c2f167def9a775"
 DATASET = Path("logs/tmp/compaction-training-v1.jsonl")
+DATASET_SHA256 = "fcab9dc90878438de1ce62b65abc6c371a8a462cdf72a315b6b8a334062408a5"
 ARTIFACTS = Path("logs/tmp/compaction-adapter-v1")
 
 
@@ -21,6 +23,8 @@ def sha256(path: Path) -> str:
 
 
 def load_rows(path: Path) -> list[dict]:
+    if sha256(path) != DATASET_SHA256:
+        raise ValueError("只接受已核验的合成数据集")
     rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
     ids = [row["groupId"] for row in rows]
     if len(ids) != len(set(ids)) or len(rows) < 100:
@@ -33,6 +37,25 @@ def load_rows(path: Path) -> list[dict]:
     if sum(row["split"] == "holdout" for row in rows) < 30:
         raise ValueError("冻结留出集不足 30 条")
     return rows
+
+
+def revoked_groups() -> set[str]:
+    path = ARTIFACTS / "revocations.json"
+    if not path.exists():
+        return set()
+    return set(json.loads(path.read_text(encoding="utf-8"))["groups"])
+
+
+def active_rows(path: Path) -> list[dict]:
+    rows = [row for row in load_rows(path) if row["groupId"] not in revoked_groups()]
+    if sum(row["split"] == "holdout" for row in rows) < 30:
+        raise ValueError("撤回后冻结留出集不足 30 条")
+    return rows
+
+
+def active_hash(rows: list[dict]) -> str:
+    encoded = json.dumps(rows, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def prompt_messages(row: dict) -> list[dict]:
@@ -53,7 +76,8 @@ def preview(rows: list[dict], path: Path) -> None:
     # 训练只采用显式生成的合成数据；预览仅输出计数和散列，不暴露原文。
     counts = {split: sum(row["split"] == split for row in rows) for split in ("train", "validation", "holdout")}
     report = {"datasetSha256": sha256(path), "groups": len(rows), "counts": counts,
-              "model": MODEL_ID, "source": "synthetic-only", "estimatedPaidUsd": 0}
+              "model": MODEL_ID, "modelRevision": MODEL_REVISION,
+              "source": "synthetic-only", "estimatedPaidUsd": 0}
     save_json(ARTIFACTS / "preview.json", report)
     print(json.dumps(report, ensure_ascii=False))
 
@@ -62,9 +86,9 @@ def load_model(adapter: bool):
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, trust_remote_code=False)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, revision=MODEL_REVISION, trust_remote_code=False)
     model = AutoModelForCausalLM.from_pretrained(
-        MODEL_ID, torch_dtype=torch.bfloat16 if torch.cuda.is_available() else torch.float32,
+        MODEL_ID, revision=MODEL_REVISION, dtype=torch.bfloat16 if torch.cuda.is_available() else torch.float32,
         device_map="auto", trust_remote_code=False,
     )
     if adapter:
@@ -91,8 +115,8 @@ def train(rows: list[dict], path: Path) -> None:
 
     if not torch.cuda.is_available():
         raise RuntimeError("本地训练要求 CUDA；保留生产基线")
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, trust_remote_code=False)
-    model = AutoModelForCausalLM.from_pretrained(MODEL_ID, torch_dtype=torch.bfloat16, trust_remote_code=False)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, revision=MODEL_REVISION, trust_remote_code=False)
+    model = AutoModelForCausalLM.from_pretrained(MODEL_ID, revision=MODEL_REVISION, dtype=torch.bfloat16, trust_remote_code=False)
     model.config.use_cache = False
     model = get_peft_model(model, LoraConfig(r=8, lora_alpha=16, lora_dropout=0.05,
                                              target_modules=["q_proj", "v_proj"], task_type="CAUSAL_LM"))
@@ -130,7 +154,9 @@ def train(rows: list[dict], path: Path) -> None:
     adapter_path = ARTIFACTS / "adapter"
     model.save_pretrained(adapter_path, safe_serialization=True)
     tokenizer.save_pretrained(adapter_path)
-    manifest = {"status": "candidate", "model": MODEL_ID, "datasetSha256": sha256(path),
+    manifest = {"status": "candidate", "model": MODEL_ID, "modelRevision": MODEL_REVISION,
+                "adapterSha256": sha256(adapter_path / "adapter_model.safetensors"), "datasetSha256": sha256(path),
+                "activeDatasetSha256": active_hash(rows),
                 "trainGroups": sum(r["split"] == "train" for r in rows), "epochs": 1,
                 "loss": result.training_loss, "elapsedSeconds": round(time.monotonic() - started, 2),
                 "peakAllocatedMiB": round((torch.cuda.max_memory_allocated() - before) / 2**20, 1),
@@ -143,7 +169,7 @@ def train(rows: list[dict], path: Path) -> None:
 def evaluate(rows: list[dict], path: Path) -> None:
     manifest_path = ARTIFACTS / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if manifest["status"] == "revoked" or manifest["datasetSha256"] != sha256(path):
+    if manifest["status"] == "revoked" or manifest["datasetSha256"] != sha256(path) or manifest.get("activeDatasetSha256") != active_hash(rows):
         raise ValueError("适配器已撤回或数据版本不符")
     subset = [r for r in rows if r["split"] == "holdout"]
     if any(r["groupId"] in manifest["sourceGroups"] for r in subset):
@@ -163,16 +189,22 @@ def evaluate(rows: list[dict], path: Path) -> None:
     baseline = results["baseline"]
     # 硬约束零倒退；未达到门槛时只保存候选，不改变生产路由。
     promote = candidate["forbiddenRate"] == 0 and candidate["requiredRecall"] >= baseline["requiredRecall"] and candidate["requiredRecall"] >= 0.95
-    save_json(ARTIFACTS / "evaluation.json", {"datasetSha256": sha256(path), "results": results, "eligible": promote})
+    save_json(ARTIFACTS / "evaluation.json", {"datasetSha256": sha256(path),
+                                                "activeDatasetSha256": active_hash(rows),
+                                                "results": results, "eligible": promote})
     manifest["status"] = "eligible" if promote else "rejected"
     save_json(manifest_path, manifest)
     print(json.dumps({"results": results, "eligible": promote}, ensure_ascii=False))
 
 
 def revoke(group: str) -> None:
+    groups = revoked_groups()
+    groups.add(group)
+    save_json(ARTIFACTS / "revocations.json", {"groups": sorted(groups)})
     path = ARTIFACTS / "manifest.json"
     manifest = json.loads(path.read_text(encoding="utf-8"))
-    if group in manifest["sourceGroups"]:
+    # 训练集或冻结评估集发生撤回，都要使旧版评估资格失效。
+    if group in {row["groupId"] for row in load_rows(DATASET)}:
         manifest["status"] = "revoked"
         manifest["revokedGroup"] = group
         save_json(path, manifest)
@@ -192,6 +224,15 @@ def route() -> str:
         return "baseline"
     if manifest.get("datasetSha256") != evaluation.get("datasetSha256"):
         return "baseline"
+    if not isinstance(manifest.get("activeDatasetSha256"), str) or manifest["activeDatasetSha256"] != evaluation.get("activeDatasetSha256"):
+        return "baseline"
+    try:
+        if manifest["activeDatasetSha256"] != active_hash(active_rows(DATASET)):
+            return "baseline"
+    except (OSError, ValueError, KeyError, json.JSONDecodeError):
+        return "baseline"
+    if manifest.get("modelRevision") != MODEL_REVISION or manifest.get("adapterSha256") != sha256(adapter_path):
+        return "baseline"
     return "candidate"
 
 
@@ -207,7 +248,7 @@ def main() -> None:
     elif options.action == "route":
         print(route())
     else:
-        rows = load_rows(DATASET)
+        rows = active_rows(DATASET)
         {"preview": preview, "train": train, "evaluate": evaluate}[options.action](rows, DATASET)
 
 
