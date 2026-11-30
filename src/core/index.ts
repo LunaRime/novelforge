@@ -81,3 +81,5 @@ export { analyzeBlueprintRoles, analyzeBlueprintSnapshot } from './application/b
 export type { BlueprintRoleMismatch, BlueprintVerificationSeverity } from './application/blueprint-verification'
 export { createBinderApplication, BinderRequestCancelled, BinderBusy } from './application/binder'
 export type { BinderScope, BinderChapter, BinderReorderParams, BinderReorderReceipt, BinderPorts } from './ports/binder'
+export { buildDraftReview, verifyWritingFinalization, reviewCoversFullDraft, writingReviewEvidenceManifest, WRITING_REVIEW_POLICY } from './application/writing-review'
+export type { WritingReview, WritingReviewEvidence, WritingDraftIdentity, WritingFinding, WritingAuthorization, ReviewRange } from './application/writing-review'
