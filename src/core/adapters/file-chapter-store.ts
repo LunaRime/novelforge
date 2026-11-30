@@ -155,6 +155,14 @@ export class FileChapterStore implements ChapterRepo {
     }
   }
 
+  /** 后台扫描只观察锁状态，不占用作者的写入锁。遗留锁也按正在写入处理。 */
+  async isCommitLocked(): Promise<boolean> {
+    await this.assertProject()
+    const directory = await this.directory(['.novelforge', 'locks'], false)
+    try { await fs.lstat(join(directory, 'chapter-write.lock')); return true }
+    catch (error) { if (isMissing(error)) return false; throw error }
+  }
+
   async byId(id: string): Promise<StoredChapter | null> {
     assertChapterId(id)
     const scanned = await this.scan()

@@ -44,6 +44,7 @@ export interface VectorIndexChunk extends ChunkIdentity, StoryBranchRef {
 }
 
 export interface VectorSearchOptions {
+  diversifySources?: boolean
   limit: number
   minimumStorySeq?: number
   maximumStorySeq?: number
@@ -68,6 +69,7 @@ export interface VectorIndex {
     degradedReason?: VectorDegradedReason
   }>
   removeSource(source: StoryBranchRef & { sourceId: string }, preserveRevisionId?: string): Promise<void>
+  compact(): Promise<void>
   close(): void
 }
 
@@ -136,7 +138,9 @@ export async function openVectorIndex(
 ): Promise<VectorIndex> {
   const { spaceId, descriptor } = embedding
   if (identifyEmbeddingSpace(descriptor) !== spaceId) throw new Error('Invalid retrieval vector space')
-  const tableName = `vectors_${spaceId.slice('embedding-v1:'.length)}`
+  // 原生引擎还会在表目录内追加数据文件名。缩短路径，表身份仍以完整空间散列核验。
+  const spacePrefix = 'embedding-v1:'.length
+  const tableName = `v_${spaceId.slice(spacePrefix, spacePrefix + 16)}`
   const directory = join(generationDirectory, 'lancedb')
   if (options?.readOnly && !(await stat(directory)).isDirectory()) throw new Error('Missing retrieval vector directory')
   // 原生模块在需要读写向量代际时加载，启动与词法检索无需加载它。
@@ -144,9 +148,10 @@ export async function openVectorIndex(
   const db = await lancedb.connect(directory, { readConsistencyInterval: 0 })
   let table: LanceDB.Table | undefined
   try {
-    table = options?.readOnly
+    // 追平期间会重复打开同一暂存表，沿用 LanceDB 持久化后的 Arrow schema。
+    table = options?.readOnly || (await db.tableNames()).includes(tableName)
       ? await db.openTable(tableName)
-      : await db.createEmptyTable(tableName, buildSchema(descriptor.dimensions, spaceId), { existOk: true })
+      : await db.createEmptyTable(tableName, buildSchema(descriptor.dimensions, spaceId))
     const schema = await table.schema()
     const vector = schema.fields.find(field => field.name === 'vector')?.type as { listSize?: number } | undefined
     if (schema.metadata.get('spaceId') !== spaceId || schema.metadata.get('schemaVersion') !== VECTOR_SCHEMA_VERSION
@@ -227,11 +232,13 @@ export async function openVectorIndex(
         // 默认前置过滤，先缩小授权候选，再执行精确向量 Top K。
         rows = await vectorTable.vectorSearch([...embedded.vector]).column('vector')
           .distanceType(descriptor.distanceMetric).bypassVectorIndex()
-          .where(filter).select(RESULT_COLUMNS).limit(options.limit).toArray() as typeof rows
+          .where(filter).select(RESULT_COLUMNS).limit(options.diversifySources ? Math.min(options.limit * 6, 600) : options.limit)
+          .toArray() as typeof rows
       } catch {
         return { hits: [], degradedReason: 'vector-index-unavailable' }
       }
       const hits: VectorHit[] = []
+      const perSource = new Map<string, number>()
       for (const row of rows) {
         const { chunkId, sourceId, revisionId, _distance } = row
         if (!admitsRetrievalCandidate(capturedScope, {
@@ -239,7 +246,12 @@ export async function openVectorIndex(
           povId: row.povId ?? undefined, channel: 'vector', spaceId,
         }) || (eligible && !eligible.has(rowKey(capturedScope, row)))) continue
         const cosineSimilarity = unitVectorCosine({ unit: LANCE_DISTANCE_UNITS[descriptor.distanceMetric], value: _distance })
-        if (cosineSimilarity !== null) hits.push({ chunkId, sourceId, revisionId, vectorDistance: _distance, cosineSimilarity })
+        const count = perSource.get(sourceId) ?? 0
+        if (cosineSimilarity !== null && (!options.diversifySources || count < 2)) {
+          perSource.set(sourceId, count + 1)
+          hits.push({ chunkId, sourceId, revisionId, vectorDistance: _distance, cosineSimilarity })
+          if (hits.length >= options.limit) break
+        }
       }
       return { hits }
     },
@@ -249,6 +261,11 @@ export async function openVectorIndex(
         const preserve = preserveRevisionId !== undefined ? ` AND revisionKey != '${identityKey(preserveRevisionId)}'` : ''
         await vectorTable.delete(`sourceKey = '${sourceKey}'${preserve}`)
       })
+    },
+    async compact() {
+      if (options?.readOnly) throw new Error('Retrieval vector table is read-only')
+      // 仅压实未发布代际。减少小批写入的碎片，查询仍走同空间精确搜索。
+      await vectorTable.optimize({ cleanupOlderThan: new Date() })
     },
     close() {
       vectorTable.close()

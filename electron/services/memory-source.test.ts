@@ -222,6 +222,28 @@ it('文件项目等待保留库发出完成回执，外部正文变化后拒绝�
     const [withdrawn] = await source.listChanges(accepted.sourceEventSeq, 10)
     expect(withdrawn).toMatchObject({ kind: 'withdrawn', sourceId: accepted.sourceId })
     expect(await source.commitIfCurrent(withdrawn, () => 'withdrawn')).toBe('withdrawn')
+
+    // 暂停后台扫旧章，实际文件编辑器仍可发布新稿与正式回执。
+    let entered!: () => void
+    let proceed!: () => void
+    const enteredScan = new Promise<void>(resolve => { entered = resolve })
+    const releaseScan = new Promise<void>(resolve => { proceed = resolve })
+    const readChapter = repo.readCurrentChapterAt.bind(repo)
+    const holdScan = vi.spyOn(repo, 'readCurrentChapterAt').mockImplementationOnce(async number => {
+      entered()
+      await releaseScan
+      return readChapter(number)
+    })
+    const scan = source.reconcile()
+    try {
+      await enteredScan
+      const next = await lifecycle.commit({ kind: 'create', chapterId: 'ch_12345679', number: 2,
+        title: '下章', content: '码头上还亮着灯。', createdAt: '2026-11-30T08:00:00Z' })
+      await lifecycle.commit({ kind: 'finalize', chapterId: 'ch_12345679', expectedRevision: next.revision })
+      expect(await source.listChanges(withdrawn.sourceEventSeq, 10))
+        .toMatchObject([{ sourceId: 'ch_12345679', kind: 'accepted' }])
+    } finally { proceed(); await scan; holdScan.mockRestore() }
+
     current = false
     await expect(source.commitIfCurrent(withdrawn, vi.fn())).rejects.toThrow('file session changed')
   } finally {

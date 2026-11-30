@@ -3,6 +3,7 @@ import { fileRevision } from '../../src/core'
 import { capturePilotProject, isCurrentPilotProject, pilotProjectIdentity } from '../agent-context/pilot-project'
 import { captureProjectWriteScope } from './project-write-scope'
 import { storyMemoryExists } from '../story-memory/project'
+import { retrievalTrackingExists } from '../retrieval/project'
 import { MemorySourceJournal, matchesMemorySourceRevision, withMemorySourceOutbox, type MemorySourceChange, type MemorySourceDescriptor } from './memory-source-journal'
 import { MAIN_STORY_BRANCH, readMemoryCharacterIdentities, validateReconcileRange, type MemorySourceReader } from './memory-source-reader'
 
@@ -37,7 +38,8 @@ function appendSqliteChapter(db: Database.Database, journal: MemorySourceJournal
 /** 由受信任的普通项目正式稿事务调用，其他来源写入由重开对账补齐。 */
 export function mirrorCurrentSqliteMemoryChapter(chapter: number): void {
   const project = capturePilotProject()
-  if (!project.root || !project.db?.open || project.db.memory || !storyMemoryExists(project.root)) return
+  if (!project.root || !project.db?.open || project.db.memory
+    || (!storyMemoryExists(project.root) && !retrievalTrackingExists(project.root))) return
   const { db } = project
   withMemorySourceOutbox(db, () => {
     const projectId = pilotProjectIdentity(project)
@@ -49,7 +51,7 @@ export function mirrorCurrentSqliteMemoryChapter(chapter: number): void {
 export function captureSqliteMemorySource(create = false): MemorySourceReader | null {
   const project = capturePilotProject()
   if (!project.root || !project.db?.open || project.db.memory) return null
-  if (!create && !storyMemoryExists(project.root)) return null
+  if (!create && !storyMemoryExists(project.root) && !retrievalTrackingExists(project.root)) return null
   const projectId = pilotProjectIdentity(project, create ? project.root : undefined)
   if (!projectId) return null
   const { root: projectPath, db } = project
