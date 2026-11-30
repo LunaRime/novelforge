@@ -13,6 +13,7 @@ import type { ModelOverrides } from './provider-accounts'
 import type { ThinkingLevel } from './thinking-level'
 import type { ConversationPilotFork, ConversationPilotRead, ConversationPilotWrite, ConversationPilotWriteResult } from './conversation-pilot'
 import type { VerifiedModelRequestLimits } from './llm-request-budget'
+import type { WritingFinalizationProof, WritingRangeAction, WritingReviewAction, WritingReviewState } from './writing-review-ipc'
 import type { CompressionLearningEvent, FixedCompressionRuleObservation, FixedCompressionRuleSettings } from '../services/agent/compression-learning'
 
 // ===== 全局配置 =====
@@ -125,7 +126,8 @@ export interface FileContinuationSource { chapterId: string; revision: string; c
 export type FileDraftCommand = { chapterId: string } & (
   | { kind: 'create'; number: number; title: string; content: string; createdAt: string; source?: FileContinuationSource }
   | ({ expectedRevision: string } & (
-    { kind: 'merge'; revisionId: number; proposalHash?: string } | { kind: 'archive' | 'finalize' }
+    { kind: 'merge'; revisionId: number; proposalHash?: string } | { kind: 'archive' }
+    | { kind: 'finalize'; review?: WritingFinalizationProof }
   ))
 )
 
@@ -182,6 +184,7 @@ export interface ProjectChannels {
     return: { status: 'discarded' } | { status: 'staged'; revisionId: number }
       | { status: 'saved'; locator: string; content: string; revision: string; indexed: boolean }
   }
+  'project:file-editor-writing-review': { args: [token: string, chapterId: string, action: WritingReviewAction]; return: WritingReviewState }
   'project:file-editor-commit': {
     args: [token: string, command: FileDraftCommand]
     return: import('../core').FileChapterCommitReceipt
@@ -1002,10 +1005,11 @@ export interface DatabaseChannels {
   'db:character-merge-fields': { args: [name: string, fields: Record<string, string>, target?: CharacterFieldWrite]; return: { success: boolean; error?: string } }
 
   // 4. drafts
-  'db:draft-create': { args: [params: { chapterNumber: number; version: number; source: 'write' | 'rewrite' | 'translation'; content: string; wordCount: number }]; return: { success: boolean; id?: number; error?: string } }
+  'db:draft-create': { args: [params: { chapterNumber: number; version: number; allocateVersion?: boolean; operationId?: string; projectPath?: string; writeToken?: string; source: 'write' | 'rewrite' | 'translation'; content: string; wordCount: number }]; return: { success: boolean; id?: number; version?: number; error?: string } }
   'db:publication-list': { args: []; return: PublicationEntry[] }
   'db:publication-save': { args: [input: { chapterNumber: number; title: string; content: string; terms?: string[] }]; return: { success: boolean; error?: string } }
   'db:publication-delete': { args: [chapterNumber: number]; return: { success: boolean } }
+  'db:draft-creation-receipt': { args: [scope: { projectPath: string; writeToken?: string }, operationId: string]; return: DraftFull | null }
   'db:draft-list': { args: [chapterNumber: number]; return: DraftMeta[] }
   'db:draft-get-meta': { args: [id: number]; return: DraftMeta | null }
   'db:draft-get-full': { args: [id: number]; return: DraftFull | null }
@@ -1015,6 +1019,8 @@ export interface DatabaseChannels {
   'db:draft-get-all-chapter-numbers': { args: []; return: number[] }
   'db:draft-next-version': { args: [chapterNumber: number]; return: number }
   'db:draft-update-status': { args: [id: number, status: string, wordCount?: number]; return: { success: boolean; error?: string } }
+  'db:writing-range': { args: [scope: { projectPath: string; writeToken?: string }, action: WritingRangeAction]; return: string }
+  'db:writing-review': { args: [scope: { projectPath: string; writeToken?: string; draftId: number }, action: WritingReviewAction]; return: WritingReviewState }
   'db:draft-finalize': { args: [input: DraftFinalizationInput & { projectPath: string; writeToken?: string }]; return: DraftFinalizationResult }
   'db:draft-format-underline': {
     args: [input: { projectPath: string; writeToken?: string; draftId: number; expectedContent: string; content: string }]
@@ -1036,7 +1042,8 @@ export interface DatabaseChannels {
   'db:draft-branch-archive': { args: [branchId: number]; return: { success: boolean; error?: string } }
 
   // 5. revisions
-  'db:revision-create': { args: [params: { baseDraftId: number; revisionIndex: number; revisionType: 'refine' | 'review-fix'; userPrompt?: string; reviewSourceId?: number; content: string; wordCount: number }]; return: { success: boolean; id?: number; error?: string } }
+  'db:revision-create': { args: [params: { baseDraftId: number; revisionIndex: number; revisionType: 'refine' | 'review-fix'; userPrompt?: string; reviewSourceId?: number; content: string; wordCount: number; source?: { operationId: string; expectedHash: string; expectedUpdatedAt: number; projectPath: string; writeToken?: string } }]; return: { success: boolean; id?: number; error?: string } }
+  'db:revision-creation-receipt': { args: [scope: { projectPath: string; writeToken?: string }, operationId: string]; return: { id: number; expectedHash: string; expectedUpdatedAt: number } | null }
   'db:revision-list': { args: [baseDraftId: number]; return: RevisionMeta[] }
   'db:revision-get-pending': { args: [baseDraftId: number]; return: RevisionMeta[] }
   'db:revision-get-full': { args: [id: number]; return: RevisionFull | null }

@@ -15,7 +15,8 @@ import { VELA } from '../../services/vela-protocol'
 import { useAutoSave } from '../../hooks/useAutoSave'
 import { useDirtyCheck } from '../../hooks/useDirtyCheck'
 import { toast } from '../ui/Toast'
-import { confirm } from '../ui/Confirm'
+import type { WritingFinalizationProof, WritingReviewAction, WritingReviewState } from '../../shared/writing-review-ipc'
+import WritingReviewDialog from './WritingReviewDialog'
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle,
 } from '../ui/Dialog'
@@ -73,11 +74,18 @@ export default function DraftEditor({ tabId, filePath, content }: Props) {
 
   const activeRuns = useWorkflowStore(s => s.activeRuns)
   const activeChapterRun = activeRuns.find(r =>
-    r.type === 'chapter_creation' && meta && (r.title.includes(`第${meta.chapterNumber}章`) || r.title.includes(`第 ${meta.chapterNumber} 章`))
+    r.type === 'chapter_creation' && r.status === 'running' && meta
+    && (r.rehydrateParams?.chapterNumber === meta.chapterNumber || r.rehydrateParams?.draftPath === filePath
+      || r.title.includes(`第${meta.chapterNumber}章`) || r.title.includes(`第 ${meta.chapterNumber} 章`))
   )
   const isChapterBusy = !!activeChapterRun
 
   const [saving, setSaving] = useState(false)
+  const [writingReview, setWritingReview] = useState<{
+    read(action: WritingReviewAction): Promise<WritingReviewState>
+    evidence: NonNullable<React.ComponentProps<typeof WritingReviewDialog>['evidence']>
+    onFinalize(proof: WritingFinalizationProof, body: string): Promise<unknown>
+  }>()
   const actionOrigin = useRef<HTMLElement | null>(null)
   const [confirmAction, setConfirmAction] = useState<'refine' | 'review' | null>(null)
   const [userRefinePrompt, setUserRefinePrompt] = useState('')
@@ -154,20 +162,24 @@ export default function DraftEditor({ tabId, filePath, content }: Props) {
     }
   }
 
-  /** 定稿 */
+  /** 定稿前将编辑器正文保存并绑定到当前作品连接和稿件。 */
   const doFinalize = useCallback(async () => {
-    if (!meta || isChapterBusy) return
-    const ok = await confirm(
-      t('editor.confirmFinalizeMsg').replace('{n}', String(meta.chapterNumber)),
-      { title: t('dialog.confirmFinalize'), confirmText: t('dialog.confirmFinalize') }
-    )
-    if (!ok) return
+    if (!meta || !currentProject || isChapterBusy || saving) return
+    const expected = currentBodyRef.current
+    if (isDirty) await doSave(expected, { manual: true })
     try {
-      await application.workflow('finalize', filePath, meta, meta.chapterTitle ?? t('editor.unknownTitle'))
+      application.assertCurrent()
+      setWritingReview({
+        read: action => application.writingReview(meta.id, expected, action),
+        evidence: signal => application.writingEvidence(meta.chapterNumber, meta.chapterTitle, signal),
+        onFinalize: (finalizationProof, expectedBody) => application.workflow(
+          'finalize', filePath, meta, meta.chapterTitle ?? t('editor.unknownTitle'), { finalizationProof, expectedBody },
+        ),
+      })
     } catch (e) {
       toast.error(t('error.finalizeFailed').replace('{error}', String(e)))
     }
-  }, [meta, isChapterBusy, filePath, t, application])
+  }, [meta, currentProject, isChapterBusy, saving, isDirty, doSave, filePath, t, application])
 
   /** 修复定稿后处理 */
   const doRepairFinalize = useCallback(async () => {
@@ -368,6 +380,10 @@ export default function DraftEditor({ tabId, filePath, content }: Props) {
           else if (act === 'review') doReview()
         }}
       />
+
+      {writingReview && !isReadonly && (
+        <WritingReviewDialog {...writingReview} onClose={() => setWritingReview(undefined)} />
+      )}
 
       {/* 弹出式三栏合并视图 */}
       <Dialog open={mergeData !== null} onOpenChange={(v) => !v && setMergeData(null)}>

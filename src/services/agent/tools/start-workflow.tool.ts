@@ -53,7 +53,7 @@ return buildRuntimeAgentTool(configuredPorts, {
     const sourceProject = captureAgentProject(ports)
     const startWorkflow = (request: WorkflowStartRequest) => {
       if (!sourceProject.isCurrent()) throw new WorkflowStartError('ERR_GUARD', t('error.noProject'))
-      return ports.workflows.start(request)
+      return ports.workflowTurnId ? ports.workflows.start(request, ports.workflowTurnId) : ports.workflows.start(request)
     }
     const workflow = args.workflow as string
     // null 归一（2026-10-02 复审 M1）：模型对未用的可选参数常发 null——一律视为未传（否则误报「区间无效」）

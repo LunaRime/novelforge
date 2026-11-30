@@ -11,6 +11,7 @@ import { projectEditorDraftWorkset } from '../story-memory/draft-worksets'
 import { storyMemoryExists } from '../story-memory/project'
 import { retrievalTrackingExists } from '../retrieval/project'
 import { logger } from '../utils/logger'
+import { fileWritingEvidenceIsCurrent, writingEvidenceForProof, writingEvidenceHash, writingFinalizationAllowed, writingReviewTransaction } from './writing-review-dossier'
 
 /** The retained database owns revision associations and receipts. Its legacy chapter rows are frozen. */
 export function createFileDraftLifecycle(db: ChapterIndexDatabase, repo: FileChapterStore,
@@ -75,16 +76,10 @@ export function createFileDraftLifecycle(db: ChapterIndexDatabase, repo: FileCha
       prepare(intent, allowNew = true) {
         if (!allowNew) return journal.prepare(intent, allowNew)
         // 同一写事务内校验业务数据并登记意图，避免校验后被另一个连接改写。
-        db.exec('BEGIN IMMEDIATE')
-        try {
+        return writingReviewTransaction(db, () => {
           if (journal.pending()?.operationId !== intent.operationId && !journal.receipt(intent.operationId)) check()
-          const receipt = journal.prepare(intent, allowNew)
-          db.exec('COMMIT')
-          return receipt
-        } catch (error) {
-          db.exec('ROLLBACK')
-          throw error
-        }
+          return journal.prepare(intent, allowNew)
+        })
       },
       finish: (intent, receipt, apply) => journal.finish(intent, receipt, apply),
     }
@@ -284,9 +279,25 @@ export function createFileDraftLifecycle(db: ChapterIndexDatabase, repo: FileCha
         }
       }
       if (kind === 'finalize' && !content.trim()) throw new ChapterError('invalid-chapter', 'Finalization requires saved content')
+      const review = kind === 'finalize' ? command.review : undefined
+      const writingSnapshot = () => ({
+        target: { projectId, branchId: 'main', chapterId, draftId: chapterId, revision: expectedRevision },
+        content, evidenceHash: writingEvidenceHash(db, chapter.number, true),
+      })
+      if (kind === 'finalize') {
+        // 与登记待恢复意图共用同一事务；文件锁保证核对间正文不会被另一条应用写入替换。
+        mergeJournal = guardedJournal(() => {
+          if (!writingFinalizationAllowed(db, writingSnapshot(), review)) throw new ChapterError('conflict', 'writing-review-required')
+        })
+      }
       const status = kind === 'merge' ? 'revised' : kind === 'archive' ? 'archived' : 'finalized'
       return run({ operationId, kind, recordId: associatedId ?? chapter.number, expectedRevision,
-        chapter: { ...chapter, status, content, updatedAt: new Date().toISOString() } }, undefined, mergeJournal)
+        ...(review ? { review } : {}), chapter: { ...chapter, status, content, updatedAt: new Date().toISOString() } }, review && (async () => {
+        const evidence = writingEvidenceForProof(db, writingSnapshot(), review)
+        if (!await fileWritingEvidenceIsCurrent(repo, evidence, chapter.number)) {
+          throw new ChapterError('conflict', 'writing-review-source-changed')
+        }
+      }), mergeJournal)
     },
   }
 }

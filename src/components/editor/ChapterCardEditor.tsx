@@ -5,6 +5,7 @@ import {
   Save, BookOpen, RefreshCw, Sparkles, PenLine, ScanSearch, X, ListChecks
 } from 'lucide-react'
 import { Spinner } from '../ui/Spinner'
+import { ipc } from '../../services/ipc-client'
 import { useProjectStore } from '../../stores/project-store'
 import { useWorkflowStore } from '../../stores/workflow-store'
 import { useVolumeStore } from '../../stores/volume-store'
@@ -17,6 +18,7 @@ import { belongsToWorkflowSource } from '../../services/workflows/workflow-sourc
 import { startWorkflow as startApplicationWorkflow } from '../../services/workflows/start-workflow'
 import { generateVerificationReport, type VerificationReport } from '../../services/blueprint-verification-service'
 import DirectoryConfigDialog from '../dialogs/DirectoryConfigDialog'
+import BookWritingDialog, { type BookWritingSelection } from './BookWritingDialog'
 import BlueprintSortBar from './BlueprintSortBar'
 import { BlueprintDetail, BlueprintList } from './BlueprintViews'
 import { useBlueprintSortStore } from '../../stores/blueprint-sort-store'
@@ -49,6 +51,7 @@ function ChapterCardContent({ source }: { source: ChapterBlueprintScope }) {
   const saveBusy = useRef(false)
   const deleteBusy = useRef(false)
   const blueprintStartBusy = useRef(false)
+  const bookStartBusy = useRef(false)
   const rows = useRef<ChapterBlueprint[]>([])
   const dirtyRows = useRef(new Set<ChapterBlueprint>())
   const active = useCallback(() => {
@@ -56,6 +59,9 @@ function ChapterCardContent({ source }: { source: ChapterBlueprintScope }) {
     try { application.assertCurrent(); return true } catch { return false }
   }, [application])
   const addLog = useWorkflowStore.getState().addLog
+  const activeBookGrant = useWorkflowStore(state => state.activeRuns.find(run =>
+    run.type === 'book_pipeline' && typeof run.rehydrateParams?.automaticGrantId === 'string' && state.isRunCurrent(run.id),
+  )?.rehydrateParams?.automaticGrantId as string | undefined)
   const volumes = useVolumeStore(s => s.volumes)
   const loadVolumes = useVolumeStore(s => s.load)
   const [blueprints, setBlueprints] = useState<ChapterBlueprint[]>([])
@@ -69,6 +75,7 @@ function ChapterCardContent({ source }: { source: ChapterBlueprintScope }) {
   const [dirty, setDirty] = useState(false)
   const [nextWriteChapter, setNextWriteChapter] = useState<number | null>(null)
   const [showBlueprintDialog, setShowBlueprintDialog] = useState(false)
+  const [bookSetup, setBookSetup] = useState<{ automatic: boolean; lastChapter: number }>()
   const [startingBlueprint, setStartingBlueprint] = useState(false)
   const [verificationReport, setVerificationReport] = useState<VerificationReport | null>(null)
   const [verifying, setVerifying] = useState(false)
@@ -305,10 +312,9 @@ function ChapterCardContent({ source }: { source: ChapterBlueprintScope }) {
     }
   }
 
-  /** 整本流水线：逐章 写稿→审查→定稿→KB/记忆（应用级入口，不依赖 Agent） */
-  const handleRunBookPipeline = async () => {
-    if (!active()) return
-    if (useWorkflowStore.getState().isTypeRunning('book_pipeline')) {
+  function openBookWriting(automatic = false) {
+    if (!active() || !currentProject) return
+    if (bookStartBusy.current || useWorkflowStore.getState().isTypeRunning('book_pipeline')) {
       toast.warning(t('chapter.bookPipelineRunning'))
       return
     }
@@ -319,13 +325,35 @@ function ChapterCardContent({ source }: { source: ChapterBlueprintScope }) {
       toast.warning(t('chapter.bookPipelineNoBlueprint'))
       return
     }
+    setBookSetup({ automatic, lastChapter: end })
+  }
+
+  /** 用设置窗口的提交动作授权范围。写稿启动前冻结章节与调用预算。 */
+  async function handleRunBookPipeline(selection: BookWritingSelection): Promise<boolean> {
+    if (!bookSetup || !active() || !currentProject || bookStartBusy.current
+      || useWorkflowStore.getState().isTypeRunning('book_pipeline')) return false
+    const { start, end, maxCalls, maxCostUsd } = selection
+    bookStartBusy.current = true
     try {
-      await startApplicationWorkflow({ workflow: 'generate_book', chapterStart: 1, chapterEnd: end, autoReview: true })
-      if (!active()) return
-      toast.success(t('chapter.bookPipelineStarted').replace('{n}', String(end)))
+      const scope = { projectPath: currentProject.path, writeToken: currentProject.writeToken }
+      const automaticGrantId = bookSetup.automatic
+        ? await ipc.invoke('db:writing-range', scope, { kind: 'grant', start, end }) : undefined
+      if (!active()) return false
+      try {
+        await startApplicationWorkflow({ workflow: 'generate_book', chapterStart: start, chapterEnd: end,
+          autoReview: true, automaticGrantId, maxCalls, maxCostUsd }, { isCallerCurrent: active })
+      } catch (error) {
+        if (automaticGrantId && active()) await ipc.invoke('db:writing-range', scope, { kind: 'revoke', id: automaticGrantId }).catch(() => {})
+        throw error
+      }
+      if (!active()) return false
+      toast.success(t('chapter.bookPipelineStarted').replace('{n}', String(end - start + 1)))
+      return true
     } catch (e) {
-      if (!active()) return
-      toast.error(t('chapter.bookPipelineFailed').replace('{error}', e instanceof Error ? e.message : String(e)))
+      if (active()) toast.error(t('chapter.bookPipelineFailed').replace('{error}', e instanceof Error ? e.message : String(e)))
+      return false
+    } finally {
+      bookStartBusy.current = false
     }
   }
 
@@ -415,12 +443,24 @@ function ChapterCardContent({ source }: { source: ChapterBlueprintScope }) {
             <Button
               variant="outline"
               size="sm"
-              onClick={handleRunBookPipeline}
+              onClick={() => openBookWriting()}
               title={t('chapter.bookPipelineTip')}
             >
               <ListChecks size={12} />
               {t('chapter.bookPipeline')}
             </Button>
+            {activeBookGrant && currentProject ? (
+              <Button variant="outline" size="sm" onClick={() => {
+                const scope = { projectPath: currentProject.path, writeToken: currentProject.writeToken }
+                void ipc.invoke('db:writing-range', scope, { kind: 'revoke', id: activeBookGrant })
+                  .then(() => { if (active()) toast.success(t('writingReview.bookRevoked')) })
+                  .catch(() => { if (active()) toast.error(t('writingReview.failed')) })
+              }}>{t('writingReview.revoke')}</Button>
+            ) : (
+              <Button variant="outline" size="sm" onClick={() => openBookWriting(true)}>
+                {t('writingReview.bookAuto')}
+              </Button>
+            )}
             {/* AI 生成蓝图 → 弹出 DirectoryConfigDialog */}
             <Button
               variant="ai"
@@ -506,6 +546,8 @@ function ChapterCardContent({ source }: { source: ChapterBlueprintScope }) {
           )}
         </div>
       )}
+
+      {bookSetup && <BookWritingDialog {...bookSetup} onClose={() => setBookSetup(undefined)} onStart={handleRunBookPipeline} />}
 
       {/* 蓝图生成配置弹窗 */}
       <DirectoryConfigDialog

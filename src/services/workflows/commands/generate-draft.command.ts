@@ -13,14 +13,16 @@ import {
   DIR_PROMPTS
 } from '../../../shared/project-paths'
 import type { ChapterInfo } from '../chapter-workflow'
+import { workflowDraftReceipt } from '../workflow-draft-receipt'
 
 export class GenerateDraftCommand extends BaseWorkflowCommand {
 
-  constructor(private chapterInfo: ChapterInfo) {
+  constructor(private chapterInfo: ChapterInfo, private stage: 'write' | 'repair' = 'write') {
     super()
   }
 
-  async execute({ context, callbacks }: CommandExecuteParams): Promise<string> {
+  async execute(params: CommandExecuteParams): Promise<string> {
+    const { context, callbacks, step } = params
     const project = useProjectStore.getState().currentProject
     if (!project) throw new Error(t('error.noProject'))
     const assertProject = captureDraftProject(project.path)
@@ -30,6 +32,16 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
     const architecture = await this.readArchitecture(project.path)
     const projectPrompts = await this.readProjectPrompts(project.path)
     const mergedGuidance = [project.novelConfig.globalGuidance || '', projectPrompts].filter(Boolean).join('\n\n')
+    assertProject()
+    const receipt = await workflowDraftReceipt(context, step, this.stage)
+    assertProject()
+    if (context.cancelled) throw new Error(t('error.workflowCancelled'))
+    if (receipt?.saved) {
+      const saved = receipt.saved
+      if (saved.chapterNumber !== this.chapterInfo.chapterNumber || saved.source !== 'write') throw new Error(t('tool.draftConflict'))
+      await this.publishDraft(params, saved.id, saved.version, saved.content, mergedGuidance, assertProject)
+      return saved.content
+    }
 
     const characterState = await this.readCharacterStates(project.path)
     let futureBlueprintsStr = t('inject.noFutureBlueprints')
@@ -124,8 +136,9 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
           callbacks.log(t('log.generateDraft.kbHint').replace('{keyword}', this.chapterInfo.knowledgeQueryHint.trim()))
         }
         // 写稿证据按目标章之前的时点检索，保留远期伏笔并逐条复验原文，组包上限为 800 token。
-        const { retrieveContextForQuery } = await import('../../agent/rag-context-provider')
-        const rag = await retrieveContextForQuery(searchQuery, undefined, this.chapterInfo.chapterNumber)
+        const { retrieveContextForQuery, DEFAULT_RAG_CONFIG } = await import('../../agent/rag-context-provider')
+        const rag = await retrieveContextForQuery(searchQuery, context.writingCallLimits
+          ? { ...DEFAULT_RAG_CONFIG, semantic: false } : undefined, this.chapterInfo.chapterNumber)
         filteredContext = rag && rag.formattedContext
           ? rag.formattedContext
           : t('inject.kbNoContent')
@@ -250,7 +263,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
     const preference = await readWritingExperience('writing', project.path)
     assertProject()
     const systemRole = [promptBuilder.getSystemRole(), preference].filter(Boolean).join('\n\n')
-    const draftText = await this.callLLM(prompt, systemRole, callbacks, { staticContext: architecture, purpose: 'draft_chapter' })
+    const draftText = await this.callLLM(prompt, systemRole, callbacks, { staticContext: architecture, purpose: 'draft_chapter', writingStage: 'draft' }, context)
     const cleanDraftText = this.stripThinkingTags(draftText)
 
     // 落于数据库（wordCount 用统一"有效字数"口径：汉字 + 英文单词，非 length）
@@ -258,9 +271,12 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
     assertProject()
     const nextVersion: number = await ipc.invoke('db:draft-next-version', this.chapterInfo.chapterNumber)
     assertProject()
+    if (context.cancelled) throw new Error(t('error.workflowCancelled'))
     const createResult = await ipc.invoke('db:draft-create', {
+      ...receipt?.scope,
       chapterNumber: this.chapterInfo.chapterNumber,
       version: nextVersion,
+      allocateVersion: true,
       source: 'write',
       content: cleanDraftText,
       wordCount: novelWordCount,
@@ -271,10 +287,22 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
     if (typeof createResult.id !== 'number' || !Number.isSafeInteger(createResult.id) || createResult.id <= 0) {
       throw new Error(t('error.noBaseDraft'))
     }
-    const pseudoPath = draftUri(createResult.id)
+    const committed = receipt ? (await workflowDraftReceipt(context, step, this.stage))?.saved : undefined
+    assertProject()
+    const savedContent = committed?.content ?? cleanDraftText
+    const savedVersion = committed?.version ?? createResult.version ?? nextVersion
+    await this.publishDraft(params, createResult.id, savedVersion, savedContent, mergedGuidance, assertProject)
+    return committed?.content ?? draftText
+  }
 
-    context.data.draft = cleanDraftText
-    context.data.draftContent = cleanDraftText
+  private async publishDraft(
+    { context, callbacks }: CommandExecuteParams, id: number, version: number, content: string,
+    mergedGuidance: string, assertProject: () => void,
+  ): Promise<void> {
+    const pseudoPath = draftUri(id)
+    context.data.draftId = id
+    context.data.draft = content
+    context.data.draftContent = content
     context.data.draftPath = pseudoPath
     context.data.chapterNumber = this.chapterInfo.chapterNumber
     context.data.chapterInfo = this.chapterInfo
@@ -296,17 +324,16 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
         name: t('draft.versionName')
           .replace(/\{chapter\}/g, () => String(this.chapterInfo.chapterNumber))
           .replace(/\{title\}/g, () => this.chapterInfo.title)
-          .replace(/\{version\}/g, () => String(nextVersion)),
+          .replace(/\{version\}/g, () => String(version)),
         type: 'chapter',
         filePath: pseudoPath,
-        content: cleanDraftText,
+        content,
       })
     } catch { /* 忽略 */ }
 
     callbacks.log(t('log.generateDraft.saved')
-      .replace('{version}', String(nextVersion))
-      .replace('{words}', String(novelWordCount)))
-    return draftText
+      .replace('{version}', String(version))
+      .replace('{words}', String(computeTextStats(content).novelWordCount)))
   }
 
   // --- 抽取自原文件的辅助方法 ---

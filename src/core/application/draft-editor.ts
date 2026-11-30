@@ -1,4 +1,6 @@
 import type { WorkflowStartRequest } from './start-workflow'
+type EditorWorkflowProof = { reportId: string; authorizationId: string }
+
 export interface EditorDraftIdentity { id: number; chapterNumber: number; version: number }
 export interface DraftEditorPorts<Meta extends EditorDraftIdentity, Revision> {
   project(): { path: string; session: number } | null
@@ -41,9 +43,13 @@ export function createDraftEditorApplication<Meta extends EditorDraftIdentity, R
     async save(path: string, text: string) {
       await step(() => ports.write(path, text)); assertCurrent(); ports.refresh()
     },
-    async workflow(workflow: 'refine' | 'review' | 'finalize', path: string, meta: Meta, title: string, extras?: { userRefinePrompt?: string; reviewFocus?: string }) {
+    async workflow(workflow: 'refine' | 'review' | 'finalize', path: string, meta: Meta, title: string, extras?: { userRefinePrompt?: string; reviewFocus?: string; finalizationProof?: EditorWorkflowProof; expectedBody?: string }) {
       const body = await step(() => ports.read(path))
-      return step(() => ports.start({ workflow, chapterNumber: meta.chapterNumber, draft: { draftPath: path, draftContent: body, chapterTitle: title, ...extras } }))
+      if (extras?.expectedBody !== undefined && extras.expectedBody !== body) throw new Error(ports.errors.changed)
+      const draft = { draftPath: path, draftContent: body, chapterTitle: title,
+        userRefinePrompt: extras?.userRefinePrompt, reviewFocus: extras?.reviewFocus,
+        ...(extras?.finalizationProof && { finalizationProof: extras.finalizationProof }) }
+      return step(() => ports.start({ workflow, chapterNumber: meta.chapterNumber, draft }))
     },
     async repair(meta: Meta) {
       const guard = await step(() => ports.repairGuard(meta.chapterNumber))

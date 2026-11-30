@@ -12,11 +12,12 @@ import { ipc } from '../ipc-client'
 import { computeTextStats } from '../text-stats'
 import { globalEventBus } from '../../shared/event-bus'
 import { t } from '../../shared/locale'
+import type { WritingReviewAction } from '../../shared/writing-review-ipc'
 export { getChapterFinalizeScope as getDraftFinalizeScope } from '../workflows/workflow-utils'
 
 /** Renderer composition only: existing DB/CAS operations implement the application's IO ports. */
 export function createRendererDraftEditorApplication(project: { path: string } | null, session: number, localize = t) {
-  return createDraftEditorApplication({
+  const application = createDraftEditorApplication({
     project: () => {
       const state = useProjectStore.getState()
       return state.currentProject ? { path: state.currentProject.path, session: state.projectSession } : null
@@ -56,4 +57,31 @@ export function createRendererDraftEditorApplication(project: { path: string } |
       return result.id
     },
   }, project ? { path: project.path, session } : null)
+
+  return {
+    ...application,
+    async writingReview(draftId: number, expectedContent: string, action: WritingReviewAction) {
+      application.assertCurrent()
+      const current = useProjectStore.getState().currentProject!
+      const state = await ipc.invoke('db:writing-review', { projectPath: current.path, writeToken: current.writeToken, draftId }, action)
+      application.assertCurrent()
+      if (state.snapshot.content !== expectedContent) throw new Error(localize('tool.draftConflict'))
+      return state
+    },
+    async writingEvidence(chapterNumber: number, title: string | undefined, signal: AbortSignal) {
+      if (chapterNumber < 2) return []
+      application.assertCurrent()
+      signal.throwIfAborted()
+      const blueprint = await ipc.invoke('db:blueprint-get', chapterNumber)
+      application.assertCurrent()
+      signal.throwIfAborted()
+      const result = await ipc.invoke('retrieval-v2:query', {
+        query: [title, blueprint?.keyEvents].filter(Boolean).join(' '), purpose: 'audit',
+        acceptedThroughSeq: chapterNumber - 1, mode: 'both', maxEvidenceTokens: 300, semantic: false,
+      }).catch(() => null)
+      application.assertCurrent()
+      signal.throwIfAborted()
+      return result?.hits ?? []
+    },
+  }
 }

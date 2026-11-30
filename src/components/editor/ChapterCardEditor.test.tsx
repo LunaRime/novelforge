@@ -17,7 +17,10 @@ vi.mock('../../stores/project-store', async () => {
   const { create } = await import('zustand')
   return { useProjectStore: create(() => ({ currentProject: { id: 'a', path: '/a', novelConfig: { totalChapters: 2 } }, projectSession: 1, refreshFileTree: h.tree })) }
 })
-vi.mock('../../stores/workflow-store', () => ({ useWorkflowStore: { getState: () => ({ addLog: h.log, activeRuns: [], history: [], isTypeRunning: () => false }) } }))
+vi.mock('../../stores/workflow-store', () => {
+  const state = { addLog: h.log, activeRuns: [], history: [], isTypeRunning: () => false }
+  return { useWorkflowStore: Object.assign((select: (value: typeof state) => unknown) => select(state), { getState: () => state }) }
+})
 vi.mock('../../stores/volume-store', () => ({ useVolumeStore: (select: (s: unknown) => unknown) => select({ volumes: [], load: h.volumes }) }))
 vi.mock('../../stores/layout-store', () => ({ useLayoutStore: { getState: () => ({ openChapterCreation: vi.fn() }) } }))
 vi.mock('../../services/workflows/start-workflow', () => ({ startWorkflow: h.start }))

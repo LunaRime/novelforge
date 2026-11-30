@@ -1,13 +1,20 @@
 import { t, type TextKey } from '../../../shared/locale'
 import { BaseWorkflowCommand, CommandExecuteParams } from './base-command'
 import { useProjectStore } from '../../../stores/project-store'
-import { getPromptTemplate } from '../../prompt-templates'
-import { ReviewPromptBuilder } from '../../prompts/prompt-builder'
+import { appendOutputLanguage } from '../../prompt-templates'
+import type { WritingReviewEvidence } from '../../../core'
 import { ipc } from '../../ipc-client'
-import { captureDraftProject } from '../../draft-index'
+import { captureDraftProject, draftIdFromPath } from '../../draft-index'
+import { buildDraftReview } from '../../../core'
+import { useLLMStore } from '../../../stores/llm-store'
 import { persistWorkflowReview } from '../draft-feedback'
+import { WorkflowWaitingForAuthor } from '../workflow-waiting'
 
 
+async function fingerprint(content: string): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content)))
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+}
 export interface ReviewChapterParams {
   draftPath: string
   draftContent: string
@@ -33,6 +40,16 @@ export class ReviewChapterCommand extends BaseWorkflowCommand<string> {
     const draft = this.params.draftContent
     if (!draft) throw new Error(t('error.noDraft'))
 
+    const scope = { projectPath: project.path, writeToken: project.writeToken, draftId: draftIdFromPath(this.params.draftPath) }
+    const reviewState = await ipc.invoke('db:writing-review', scope, { kind: 'read' })
+    assertCurrent()
+    const baseDraft = await ipc.invoke('db:draft-get-full', scope.draftId)
+    assertCurrent()
+    if (!baseDraft || baseDraft.chapterNumber !== this.params.chapterNumber || baseDraft.content !== draft
+      || reviewState.snapshot.content !== draft || reviewState.snapshot.target.revision !== String(baseDraft.updatedAt)) {
+      throw new Error(t('tool.draftConflict'))
+    }
+
     callbacks.log(t('log.review.starting'))
     callbacks.log(t('log.review.loadingSettings'))
 
@@ -40,22 +57,21 @@ export class ReviewChapterCommand extends BaseWorkflowCommand<string> {
     // ⚠️ M 级修复：统一走 retrieveContextForQuery——此前用草稿前 200 字做裸 kb:search
     //   （无范围/阈值）：对话/场景铺垫常命中无关片段 → 审稿者把无关内容当「前文」误报矛盾；
     //   检索 query 改用标题+关键事件+角色组合（buildChapterRAGQuery）
-    let contextSummary = t('inject.review.noContextReference')
+    let evidence: WritingReviewEvidence[] = []
     try {
-      const { retrieveContextForQuery, buildChapterRAGQuery } = await import('../../agent/rag-context-provider')
+      const { retrieveContextForQuery, buildChapterRAGQuery, DEFAULT_RAG_CONFIG } = await import('../../agent/rag-context-provider')
+      const blueprint = await ipc.invoke('db:blueprint-get', this.params.chapterNumber)
       const queryText = buildChapterRAGQuery({
         chapterNumber: this.params.chapterNumber,
-        title: '',
-        keyEvents: draft.slice(0, 300),
-        characters: [],
+        title: blueprint?.title ?? '',
+        keyEvents: blueprint?.keyEvents ?? draft.slice(0, 300),
+        characters: Array.isArray(blueprint?.characters) ? blueprint.characters : [],
       })
-      const rag = await retrieveContextForQuery(queryText, undefined, this.params.chapterNumber, undefined, 'audit')
-      if (rag && rag.formattedContext) {
-        contextSummary = rag.formattedContext
-      }
-    } catch {
-      contextSummary = t('inject.kbSearchUnavailable')
-    }
+      const rag = await retrieveContextForQuery(queryText,
+        { ...DEFAULT_RAG_CONFIG, maxTokens: 450, semantic: !context.writingCallLimits },
+        this.params.chapterNumber, undefined, 'audit')
+      evidence = rag?.evidence ?? []
+    } catch { /* 来源暂不可用时保留本章检查。 */ }
 
     const characterState = await this.readCharacterStates()
     const worldBuilding = await this.readWorldBuilding()
@@ -79,121 +95,53 @@ export class ReviewChapterCommand extends BaseWorkflowCommand<string> {
       }
     } catch { /* 伏笔清单加载失败不阻断 */ }
 
-    const template = getPromptTemplate('consistency_check')
-    if (!template) throw new Error(t('error.templateNotFound').replace('{name}', t('inject.review.templateName')))
-
-    const promptBuilder = new ReviewPromptBuilder(template)
-      .withChapterContent(draft)
-      .withCharacterStates(characterState)
-      .withGlobalSummary(contextSummary)
-      .withWorldBuilding(worldBuilding)
-      .withForeshadowing(foreshadowingList)
-      .withReviewFocus(this.params.reviewFocus || '')
-
-    callbacks.log(t('log.review.calling'))
-
-    // 期望 JSON 格式返回
-    const reviewResultRaw = await this.callLLMWithBuilder(
-      promptBuilder,
-      callbacks,
-      { purpose: 'review_chapter' }
-    )
-
-    assertCurrent()
-    const { parseDraftMeta } = await import('../chapter-workflow')
-    assertCurrent()
-    const baseDraft = await parseDraftMeta(this.params.draftPath)
-    assertCurrent()
-    if (!baseDraft || baseDraft.chapterNumber !== this.params.chapterNumber) throw new Error(t('error.noBaseDraft'))
-    const baseVersion = baseDraft.version
-
-    // 解析审稿结果 — 三层回退策略：
-    //   L1: Markdown 表格解析（优先，匹配 Prompt 要求）
-    //   L2: JSON 解析（LLM 实际经常输出 JSON，即使 Prompt 说不要）
-    //   L3: 原始文本兜底（保留完整输出供 ReviewReport 的旧版解析器处理）
-    const { parseMarkdownTable, robustParseJSON } = await import('../workflow-utils')
-    let parsedResult: { items?: Array<Record<string, string>>; summary?: string; rawResponse?: string } | undefined
-
-    // L1: Markdown 表格
-    const tableRows = parseMarkdownTable(reviewResultRaw)
-    if (tableRows && tableRows.length > 0) {
-      parsedResult = {
-        items: tableRows.map(r => ({
-          category: r.category || '',
-          severity: r.severity || 'pass',
-          quote: r.quote || '',
-          description: r.description || '',
-        })),
-        summary: t('inject.review.summaryDone').replace('{count}', String(tableRows.length)),
-      }
-      callbacks.log(t('log.review.mdParsed').replace('{count}', String(tableRows.length)))
-    } else {
-      // L2: JSON 回退 — 很多 LLM 习惯性输出 JSON 而非 Markdown 表格
-      const jsonParsed = robustParseJSON(reviewResultRaw, false)
-      if (jsonParsed && typeof jsonParsed === 'object') {
-        const obj = jsonParsed as Record<string, unknown>
-        // 兼容多种 JSON 结构：{ items: [...] } / { findings: [...] } / 直接是数组
-        const items = Array.isArray(obj.items) ? obj.items
-          : Array.isArray(obj.findings) ? obj.findings
-          : Array.isArray(obj.issues) ? obj.issues
-          : Array.isArray(jsonParsed) ? jsonParsed
-          : null
-
-        if (items && items.length > 0) {
-          parsedResult = {
-            items: (items as Array<Record<string, unknown>>).map(item => ({
-              category: String(item.category || item.dimension || item.type || t('review.comprehensiveCheck')),
-              severity: String(item.severity || item.level || 'pass'),
-              quote: String(item.quote || item.excerpt || ''),
-              description: String(item.description || item.detail || item.issue || ''),
-            })),
-            summary: String(obj.summary || obj.conclusion || t('inject.review.summaryJsonParsed').replace('{count}', String(items.length))),
-          }
-          callbacks.log(t('log.review.jsonParsed').replace('{count}', String(items.length)))
-        } else if (obj.summary || obj.conclusion) {
-          // 纯文本类型的 JSON 响应（包含 summary 但无结构化 items）
-          parsedResult = {
-            items: [{ category: t('review.comprehensiveCheck'), severity: 'warning', description: String(obj.summary || obj.conclusion) }],
-            summary: String(obj.summary || obj.conclusion),
-          }
-          callbacks.log(t('log.review.jsonPlainText'))
+    const getReviewModel = () => useLLMStore.getState().getModelForPurpose('review_chapter')
+    const modelId = getReviewModel()
+    let budgetPause: WorkflowWaitingForAuthor | undefined
+    const review = await buildDraftReview({
+      reviewId: crypto.randomUUID(),
+      target: reviewState.snapshot.target, content: draft, evidenceHash: reviewState.snapshot.evidenceHash,
+      modelId: modelId ?? '', evidence, fingerprint,
+      isCurrent: () => {
+        assertCurrent()
+        return !budgetPause && getReviewModel() === modelId
+      },
+      inspect: async segment => {
+        if (!modelId) throw new Error(t('error.noDefaultModel'))
+        const request = JSON.stringify({
+          previous: segment.previous, current: segment.text, evidence,
+          characters: characterState.slice(0, 600), world: worldBuilding.slice(0, 600),
+          foreshadowing: foreshadowingList.slice(0, 500), focus: this.params.reviewFocus?.slice(0, 300),
+        })
+        try {
+          return await this.callLLM(request, appendOutputLanguage(t('writingReview.contract')), callbacks,
+            { purpose: 'review_chapter', modelId, writingStage: 'review' }, context)
+        } catch (error) {
+          if (error instanceof WorkflowWaitingForAuthor) budgetPause = error
+          throw error
         }
-      }
+      },
+    })
 
-      // L3: 全部解析策略失败 — 直接传递原始文本给 ReviewReport 的旧版解析器
-      if (!parsedResult) {
-        callbacks.log(t('log.review.unparsable'))
-        // 不包装成 JSON — 直接存原始文本，ReviewReport.parseLegacyReport() 会处理
-        parsedResult = {
-          summary: '',
-          items: [],
-          rawResponse: reviewResultRaw,
-        }
-      }
+    assertCurrent()
+    const latest = await ipc.invoke('db:draft-get-full', baseDraft.id)
+    assertCurrent()
+    if (!latest || latest.content !== draft || latest.updatedAt !== baseDraft.updatedAt || latest.branchId !== baseDraft.branchId) {
+      throw new Error(t('tool.draftConflict'))
     }
-
-    // DB 持久化: 始终保存完整结构化数据 + 原始响应（如有）
-    const dbContent: Record<string, unknown> = {
-      items: parsedResult.items,
-      summary: parsedResult.summary,
-    }
-    if (parsedResult.rawResponse) {
-      dbContent.rawResponse = parsedResult.rawResponse
-    }
-    const { reviewIndex: revIndex } = await persistWorkflowReview({
-      baseDraftId: baseDraft.id,
-      content: JSON.stringify(dbContent, null, 2),
-    }, assertCurrent)
-
-    // Tab 内容: L1/L2 传 JSON 字符串供 ReviewReport 结构化渲染
-    //           L3 传原始文本供 ReviewReport.parseLegacyReport() 旧版解析器处理
-    const reportContent = parsedResult.rawResponse
-      ? parsedResult.rawResponse
-      : JSON.stringify(parsedResult, null, 2)
-
+    await ipc.invoke('db:writing-review', scope, { kind: 'report', report: review })
+    assertCurrent()
+    // 保留旧报告读取形状，在附属数据登记可核验的原文坐标及未完成的检查段。
+    const reportContent = JSON.stringify({
+      items: review.findings.map(finding => ({ ...finding, severity: finding.severity === 'blocking' ? 'warning' : 'suggestion' })),
+      summary: t(review.status === 'incomplete' ? 'writingReview.incomplete'
+        : review.status === 'needs-author' ? 'writingReview.needsAuthor' : 'writingReview.ready'),
+      writingReview: review,
+    }, null, 2)
+    const { reviewIndex: revIndex } = await persistWorkflowReview({ baseDraftId: baseDraft.id, content: reportContent }, assertCurrent)
     const { useEditorStore } = await import('../../../stores/editor-store')
     assertCurrent()
-    const pseudoReviewPath = `vela://draft/ch${this.params.chapterNumber}/v${baseVersion}/review${revIndex}`
+    const pseudoReviewPath = `vela://draft/ch${this.params.chapterNumber}/v${baseDraft.version}/review${revIndex}`
     useEditorStore.getState().openFile({
       id: `review-${this.params.draftPath}-${revIndex}`,
       name: t('workflow.reviewReport').replace('{n}', String(this.params.chapterNumber)),
@@ -206,7 +154,8 @@ export class ReviewChapterCommand extends BaseWorkflowCommand<string> {
     })
 
     callbacks.log(t('log.review.done').replace('{revision}', String(revIndex)))
-    return reviewResultRaw
+    if (budgetPause) throw budgetPause
+    return reportContent
   }
 
   /** 角色枚举 → 本地化角色标签（未知枚举原样保留，避免改动既有数据语义） */

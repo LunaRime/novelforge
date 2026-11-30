@@ -28,6 +28,7 @@ export interface EditorDraft {
   reviewFocus?: string
   reviewReport?: string
   reviewFileName?: string
+  finalizationProof?: { reportId: string; authorizationId: string }
 }
 export interface BookWorkflowRequest {
   workflow: 'generate_book'
@@ -35,6 +36,9 @@ export interface BookWorkflowRequest {
   chapterEnd: number
   autoReview?: boolean
   reuseExistingDrafts?: boolean
+  automaticGrantId?: string
+  maxCalls?: number
+  maxCostUsd?: number
 }
 export interface BlueprintGeneration extends DirectorySnapshotRequest {
   pacingGuidance?: string
@@ -177,6 +181,11 @@ export async function startWorkflow<Definition>(request: WorkflowStartRequest, p
     case 'generate_book':
       if (!Number.isSafeInteger(request.chapterStart) || !Number.isSafeInteger(request.chapterEnd)
         || request.chapterStart < 1 || request.chapterEnd < request.chapterStart) throw new WorkflowValidationError('range')
+      if ((request.maxCalls !== undefined && (!Number.isSafeInteger(request.maxCalls) || request.maxCalls < 1 || request.maxCalls > 3000))
+        || (request.maxCostUsd !== undefined && (!Number.isFinite(request.maxCostUsd) || request.maxCostUsd < 0 || request.maxCostUsd > 1000))) {
+        throw new WorkflowValidationError('range')
+      }
+      if (request.automaticGrantId !== undefined && !/^[a-f0-9-]{36}$/.test(request.automaticGrantId)) throw new WorkflowValidationError('range')
       if (request.chapterEnd - request.chapterStart + 1 > 100) throw new WorkflowValidationError('range-too-large')
       prepared = await port.book(request)
       break

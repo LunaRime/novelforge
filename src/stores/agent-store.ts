@@ -1927,7 +1927,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       // 走 ipc.invoke（带 30s 超时，同 fs:agent-archive-* 调用惯例）——裸 window.novelforgeAPI.invoke
       // 无超时保护，写盘挂起会让 ReAct 循环该轮永卡；超时 reject → catch → {success:false} → 引擎降级
       const agentDeps: AgentEngineDeps = {
-        runtime: { ...runtime, resultConversationId: convId },
+        runtime: { ...runtime, resultConversationId: convId, workflowTurnId: `${convId}:${userMsg.id}` },
         isCurrent: projectSource.isCurrent,
         compactHistory: meter && inputLimits ? async ({ actualExtraInput, projectedExtraInput, requiredExtraInput }) => {
           if (get().activeConversationId !== convId || mySeq !== generationSeq || !projectSource.isCurrent()) return null

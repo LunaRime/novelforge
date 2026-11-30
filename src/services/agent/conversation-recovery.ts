@@ -140,6 +140,11 @@ export function sanitizeCheckpointData(raw: unknown): CheckpointData | null {
   if (data.runDefs && typeof data.runDefs === 'object' && !Array.isArray(data.runDefs)) {
     out.runDefs = data.runDefs as Record<string, { type: WorkflowType; params: WorkflowParams }>
   }
+  if (Array.isArray(data.settledRuns)) {
+    out.settledRuns = data.settledRuns.slice(0, 50).map(sanitizeCheckpointRun)
+      .filter((run): run is WorkflowRun => !!run && typeof run.operationId === 'string' && run.operationId === run.id
+        && (run.status === 'completed' || run.status === 'failed'))
+  }
   if (data.contextData && typeof data.contextData === 'object' && !Array.isArray(data.contextData)) {
     out.contextData = data.contextData as Record<string, Record<string, unknown>>
   }

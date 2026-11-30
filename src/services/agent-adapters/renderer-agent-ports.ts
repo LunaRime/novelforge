@@ -34,7 +34,7 @@ export function createRendererAgentPorts(): AgentRuntimePorts {
       openFile: tab => useEditorStore.getState().openFile(tab),
     },
     workflows: {
-      start: request => startWorkflow(request),
+      start: (request, turnId) => startWorkflow(request, { turnId }),
       snapshot: () => { const { currentRun, activeRuns, hasActiveRun } = useWorkflowStore.getState(); return { currentRun, activeRuns, hasActiveRun } },
       openOutput: () => useLayoutStore.getState().openRightPanel('ai-output'),
     },

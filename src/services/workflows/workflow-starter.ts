@@ -22,6 +22,7 @@ export interface WorkflowAdapterOptions {
   confirmBlueprintWarning?: (message: string) => Promise<boolean>
   /** Optional initiating-view lifetime guard; does not cancel an already started run. */
   isCallerCurrent?: () => boolean
+  operationId?: string
   assertProject: () => void
 }
 
@@ -53,6 +54,7 @@ export function createWorkflowStartPort(options: WorkflowAdapterOptions): Workfl
   function startWithReceipt(definition: WorkflowDefinition, stepByStep = false): Promise<string> {
     return new Promise<string>((resolve, reject) => {
       useWorkflowStore.getState().startWorkflow(definition, stepByStep, {
+        operationId: options.operationId,
         onStarted: runId => {
           if (source) {
             const { activeRuns, history } = useWorkflowStore.getState()
@@ -176,6 +178,9 @@ export function createWorkflowStartPort(options: WorkflowAdapterOptions): Workfl
     chapterEnd: number
     autoReview?: boolean
     reuseExistingDrafts?: boolean
+    automaticGrantId?: string
+    maxCalls?: number
+    maxCostUsd?: number
   }) {
     const displayName = getWorkflowDisplayName('generate_book')
     const { chapterStart, chapterEnd } = params
@@ -218,6 +223,9 @@ export function createWorkflowStartPort(options: WorkflowAdapterOptions): Workfl
       chapterEnd,
       autoReview: params.autoReview,
       reuseExistingDrafts: params.reuseExistingDrafts,
+      automaticGrantId: params.automaticGrantId,
+      maxCalls: params.maxCalls,
+      maxCostUsd: params.maxCostUsd,
     })
     return {
       definition,

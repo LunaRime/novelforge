@@ -2,6 +2,8 @@ export interface CheckpointData {
   activeRuns: WorkflowRun[]
   waitingRuns: Record<string, { waitingForConfirm: boolean; waitingAfterStepIndex: number }>
   savedAt: string
+  /** 最近结束的聊天任务回执，用于重启后的同请求去重。 */
+  settledRuns?: WorkflowRun[]
   /** runId → 重建信息（type + params 快照）；L2 迁 DB 起持久化，供 rehydrateWorkflow 重建 definition */
   runDefs?: Record<string, { type: WorkflowType; params: WorkflowParams }>
   /** runId → context.data 快照（executor 跨步骤共享数据；无则省略） */
@@ -33,6 +35,8 @@ export interface WorkflowStep {
 /** 工作流运行实例 */
 export interface WorkflowRun {
   id: string
+  /** 原聊天请求的稳定操作身份。 */
+  operationId?: string
   type: WorkflowType
   title: string
   status: WorkflowStatus
@@ -67,6 +71,12 @@ export type StepExecutor = (
 
 /** 工作流上下文（共享数据） */
 export interface WorkflowContext {
+  /** 工作流稳定身份，用于查询步骤已经落盘的回执。 */
+  runId?: string
+  /** 写作阶段的调用上限及保留预算，由工作流定义注入。 */
+  writingCallLimits?: { maxCalls: number; maxCostUsd?: number }
+  /** 费用预留在发送前写入检查点。 */
+  persist?: () => Promise<void>
   /** 步骤间传递的数据 */
   data: Record<string, unknown>
   /** 是否已取消 */

@@ -11,7 +11,7 @@ import { draftUri } from '../vela-protocol'
  * 设计约束：
  *   - 严格串行：一章的 finalize 后处理（含 KB 导入、章节记忆）通过后才进入下一章；
  *   - 可恢复：已定稿章节跳过；已有未定稿草稿默认复用，避免重复生成；
- *   - 失败即停：任何一章的写稿/定稿后处理失败都会终止整条流水线，并留下明确章节号。
+ *   - 待作者处置时暂停在当前章；写稿或后处理失败时保留本次产物与失败步骤。
  */
 import type {
   StepCallbacks,
@@ -28,6 +28,8 @@ import { computeTextStats } from '../text-stats'
 import { assessDraftQuality, type DraftQualityReport } from '../text-quality-guard'
 import { getChapterFinalizeScope, readPostProcessStatus } from './workflow-utils'
 import { registerWorkflow } from './workflow-registry'
+import { WorkflowWaitingForAuthor } from './workflow-waiting'
+import { workflowDraftReceipt } from './workflow-draft-receipt'
 import type { ChapterInfo } from './chapter-workflow'
 
 export interface BookPipelineParams {
@@ -37,11 +39,18 @@ export interface BookPipelineParams {
   autoReview?: boolean
   /** 复用已有未定稿草稿（默认 true）；false 时强制重新写稿 */
   reuseExistingDrafts?: boolean
+  automaticGrantId?: string
+  maxCalls?: number
+  maxCostUsd?: number
+  /** 旧检查点继续使用原步骤索引，但仍须通过新版准入。 */
+  legacyPlan?: boolean
 }
 
 interface DraftSnapshot {
   id: number
   version: number
+  /** 旧检查点可能没有修订字段。定稿仍会按最新报告的当前版本核对。 */
+  revision?: number
   filePath: string
   content: string
 }
@@ -55,13 +64,17 @@ export function buildBookPipelinePlan(params: BookPipelineParams): Array<{
   for (let n = params.chapterStart; n <= params.chapterEnd; n++) {
     plan.push({ chapterNumber: n, phase: 'write' })
     if (params.autoReview !== false) plan.push({ chapterNumber: n, phase: 'review' })
-    plan.push({ chapterNumber: n, phase: 'finalize' })
+    if (params.autoReview !== false || params.legacyPlan) plan.push({ chapterNumber: n, phase: 'finalize' })
   }
   return plan
 }
 
 function draftKey(chapterNumber: number): string {
   return `book_pipeline:draft:${chapterNumber}`
+}
+
+function selfReviewKey(chapterNumber: number): string {
+  return `book_pipeline:proposal:${chapterNumber}`
 }
 
 function skipKey(chapterNumber: number): string {
@@ -87,22 +100,24 @@ async function loadChapterInfo(chapterNumber: number): Promise<ChapterInfo> {
 }
 
 async function loadLatestDraft(chapterNumber: number): Promise<DraftSnapshot | null> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const drafts = await ipc.invoke('db:draft-list', chapterNumber) as any[]
-  if (!Array.isArray(drafts) || drafts.length === 0) return null
+  const drafts = await ipc.invoke('db:draft-list', chapterNumber)
+  if (!Array.isArray(drafts)) return null
   const active = drafts
-    .filter(d => d && d.status !== 'archived')
-    .sort((a, b) => Number(b.version ?? 0) - Number(a.version ?? 0))
+    .filter(d => d && d.branchId == null && d.status !== 'archived' && d.status !== 'finalized')
+    .sort((a, b) => b.version - a.version)
   const latest = active[0]
   if (!latest?.id) return null
-  const full = await ipc.invoke('db:draft-get-full', latest.id) as { content?: string } | null
-  if (!full?.content) return null
-  return {
-    id: latest.id as number,
-    version: Number(latest.version ?? 1),
-    filePath: draftUri(latest.id),
-    content: full.content,
-  }
+  return loadDraftReceipt(chapterNumber, latest.id)
+}
+
+/** 逐步传递保存回执。章号只用于范围核对，不能替代草稿身份。 */
+async function loadDraftReceipt(chapterNumber: number, id: unknown, expectedContent?: string, expectedRevision?: number): Promise<DraftSnapshot | null> {
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) return null
+  const full = await ipc.invoke('db:draft-get-full', id)
+  if (!full?.content || full.branchId != null || full.chapterNumber !== chapterNumber || ['archived', 'finalized'].includes(full.status)
+    || (expectedContent !== undefined && full.content !== expectedContent)
+    || (expectedRevision !== undefined && full.updatedAt !== expectedRevision)) return null
+  return { id, version: full.version, revision: full.updatedAt, filePath: draftUri(id), content: full.content }
 }
 
 function readDraftFromContext(context: WorkflowContext, chapterNumber: number): DraftSnapshot | null {
@@ -122,7 +137,7 @@ async function assertFinalizedChapterHealthy(chapterNumber: number): Promise<voi
   const status = await readPostProcessStatus('', getChapterFinalizeScope(chapterNumber))
   // 旧版定稿可能没有状态文件：与 workflow-guards 的兼容口径一致，缺失时放行
   if (status && !status.allCriticalPassed) {
-    throw new Error(t('workflow.bookPipelineFinalizeUnhealthy').replace('{n}', String(chapterNumber)))
+    throw new WorkflowWaitingForAuthor(t('workflow.bookPipelineFinalizeUnhealthy').replace('{n}', String(chapterNumber)))
   }
 }
 
@@ -156,7 +171,7 @@ async function ensureDraftQuality(
     .replace('{min}', String(report.minWords))
     .replace('{max}', String(report.maxWords)))
 
-  // 循环重复是硬故障：AI 新稿可归档重生成；复用稿不擅自改写用户内容，直接停
+  // 循环重复是硬故障。保留出错稿供比对，并为本次新稿另存一次修复候选。
   if (report.severity === 'block' && report.repetition.runaway) {
     if (!options.allowRepair) {
       throw new Error(t('workflow.bookPipelineQualityBlocked')
@@ -166,7 +181,6 @@ async function ensureDraftQuality(
     callbacks.log(t('workflow.bookPipelineRegenerateRunaway')
       .replace('{n}', String(chapterNumber))
       .replace('{count}', String(report.repetition.maxRepeat)))
-    await ipc.invoke('db:draft-update-status', draft.id, 'archived')
     const { GenerateDraftCommand } = await import('./commands/generate-draft.command')
     const antiLoop = [
       '【硬约束，最高优先级】',
@@ -177,8 +191,8 @@ async function ensureDraftQuality(
     await new GenerateDraftCommand({
       ...info,
       userGuidance: [info.userGuidance, antiLoop].filter(Boolean).join('\n'),
-    }).execute({ step, context, callbacks })
-    const regenerated = await loadLatestDraft(chapterNumber)
+    }, 'repair').execute({ step, context, callbacks })
+    const regenerated = await loadDraftReceipt(chapterNumber, context.data.draftId, context.data.draftContent as string)
     if (!regenerated) throw new Error(t('workflow.bookPipelineDraftMissing').replace('{n}', String(chapterNumber)))
     draft = regenerated
     report = assessDraftQuality(draft.content, target)
@@ -201,10 +215,7 @@ async function ensureDraftQuality(
       chapterInfo: info,
       userRefinePrompt: `请将本章正文${direction}到 ${report.minWords}–${report.maxWords} 字（目标 ${Math.round((report.minWords + report.maxWords) / 2)} 字）。保留全部关键事件、人物关系、伏笔和结尾钩子；不要重复段落，不要增加无关情节。当前约 ${report.words} 字。`,
     }).execute({ step, context, callbacks })
-    const refined = await loadLatestDraft(chapterNumber)
-    if (!refined) throw new Error(t('workflow.bookPipelineDraftMissing').replace('{n}', String(chapterNumber)))
-    draft = refined
-    report = assessDraftQuality(draft.content, target)
+    // 修稿命令产生待采纳提案。作者合并前，原保存版本仍是本次流程的产物。
   }
 
   if (report.severity === 'block') {
@@ -233,32 +244,46 @@ async function executeWriteStep(
   step: WorkflowStep,
   context: WorkflowContext,
   callbacks: StepCallbacks,
+  assertSource: () => void,
 ): Promise<void> {
+  assertSource()
+  if (chapterNumber > params.chapterStart) {
+    if (!await ipc.invoke('db:draft-get-finalized', chapterNumber - 1)) throw new WorkflowWaitingForAuthor(t('writingReview.waiting'))
+    await assertFinalizedChapterHealthy(chapterNumber - 1)
+  }
   const finalized = await ipc.invoke('db:draft-get-finalized', chapterNumber)
+  assertSource()
   if (finalized) {
     await assertFinalizedChapterHealthy(chapterNumber)
+    assertSource()
     context.data[skipKey(chapterNumber)] = true
     callbacks.log(t('workflow.bookPipelineSkipFinalized').replace('{n}', String(chapterNumber)))
     return
   }
 
-  const reused = params.reuseExistingDrafts !== false ? await loadLatestDraft(chapterNumber) : null
-  let draft = reused
-  if (draft) {
+  const receipt = await workflowDraftReceipt(context, step, 'write')
+  const original = receipt?.saved ? await loadDraftReceipt(chapterNumber, receipt.saved.id, receipt.saved.content, receipt.saved.updatedAt) : null
+  assertSource()
+  if (receipt?.saved && !original) throw new Error(t('tool.draftConflict'))
+  const reused = !original && params.reuseExistingDrafts !== false ? await loadLatestDraft(chapterNumber) : null
+  let draft = original ?? reused
+  if (reused) {
     callbacks.log(t('workflow.bookPipelineReuseDraft')
       .replace('{n}', String(chapterNumber))
-      .replace('{version}', String(draft.version)))
-  } else {
+      .replace('{version}', String(reused.version)))
+  } else if (!draft) {
     const chapterInfo = await loadChapterInfo(chapterNumber)
     const { GenerateDraftCommand } = await import('./commands/generate-draft.command')
+    assertSource()
     await new GenerateDraftCommand(chapterInfo).execute({ step, context, callbacks })
-    draft = await loadLatestDraft(chapterNumber)
+    draft = await loadDraftReceipt(chapterNumber, context.data.draftId, context.data.draftContent as string)
   }
   if (!draft) {
     throw new Error(t('workflow.bookPipelineDraftMissing').replace('{n}', String(chapterNumber)))
   }
 
   const info = await loadChapterInfo(chapterNumber)
+  assertSource()
   draft = await ensureDraftQuality(chapterNumber, info, draft, step, context, callbacks, { allowRepair: !reused })
   saveDraftToContext(context, chapterNumber, draft)
   logDraftLength(callbacks, chapterNumber, draft.content)
@@ -270,35 +295,40 @@ async function executeReviewStep(
   step: WorkflowStep,
   context: WorkflowContext,
   callbacks: StepCallbacks,
+  assertSource: () => void,
 ): Promise<void> {
+  assertSource()
   if (context.data[skipKey(chapterNumber)] === true) return
   if (params.autoReview === false) {
     callbacks.log(t('workflow.bookPipelineReviewSkipped').replace('{n}', String(chapterNumber)))
     return
   }
 
-  const draft = readDraftFromContext(context, chapterNumber) ?? await loadLatestDraft(chapterNumber)
-  if (!draft) {
-    throw new Error(t('workflow.bookPipelineDraftMissing').replace('{n}', String(chapterNumber)))
-  }
+  const selected = readDraftFromContext(context, chapterNumber)
+  if (!selected) throw new Error(t('workflow.bookPipelineDraftMissing').replace('{n}', String(chapterNumber)))
+  const current = await ipc.invoke('db:draft-get-full', selected.id)
+  if (current?.status === 'finalized' && current.chapterNumber === chapterNumber && current.branchId == null) return
+  const draft = await loadDraftReceipt(chapterNumber, selected.id, selected.content, selected.revision)
+  if (!draft) throw new WorkflowWaitingForAuthor(t('writingReview.waiting'))
   const info = await loadChapterInfo(chapterNumber)
   const { SelfReviewCommand } = await import('./commands/self-review.command')
-  await new SelfReviewCommand({
+  assertSource()
+  const proposal = await new SelfReviewCommand({
     chapterNumber,
     chapterTitle: info.title,
     draftId: draft.id,
+    expectedContent: draft.content,
   }).execute({ step, context, callbacks })
 
-  // 自审可能产出新版本；重写也可能改变字数，因此再跑一次质量闸门
-  const latest = await loadLatestDraft(chapterNumber)
-  if (latest) {
-    const fixed = await ensureDraftQuality(chapterNumber, info, latest, step, context, callbacks, { allowRepair: true })
-    saveDraftToContext(context, chapterNumber, fixed)
-  }
+  context.data[selfReviewKey(chapterNumber)] = proposal?.proposalId
+  const { ReviewChapterCommand } = await import('./commands/review-chapter.command')
+  assertSource()
+  await new ReviewChapterCommand({ chapterNumber, draftPath: draft.filePath, draftContent: draft.content })
+    .execute({ step, context, callbacks })
 }
 
 async function executeFinalizeStep(
-  chapterNumber: number,
+  chapterNumber: number, params: BookPipelineParams,
   step: WorkflowStep,
   context: WorkflowContext,
   callbacks: StepCallbacks,
@@ -306,11 +336,19 @@ async function executeFinalizeStep(
 ): Promise<void> {
   assertSource()
   if (context.data[skipKey(chapterNumber)] === true) return
-  const draft = readDraftFromContext(context, chapterNumber) ?? await loadLatestDraft(chapterNumber)
-  assertSource()
-  if (!draft) {
-    throw new Error(t('workflow.bookPipelineDraftMissing').replace('{n}', String(chapterNumber)))
+  const selected = readDraftFromContext(context, chapterNumber)
+  if (selected) {
+    const current = await ipc.invoke('db:draft-get-full', selected.id)
+    assertSource()
+    if (current?.status === 'finalized' && current.chapterNumber === chapterNumber && current.branchId == null) {
+      // 作者可通过编辑器采纳提案并重审原稿身份，整个任务继续等待该正式稿的后处理。
+      await assertFinalizedChapterHealthy(chapterNumber)
+      return
+    }
   }
+  const draft = selected ? await loadDraftReceipt(chapterNumber, selected.id, selected.content, selected.revision) : null
+  assertSource()
+  if (!draft) throw new WorkflowWaitingForAuthor(t('writingReview.waiting'))
   const info = await loadChapterInfo(chapterNumber)
   assertSource()
   // 定稿前只有硬故障（循环重复 / 字数膨胀到硬上限）才拦；字数区间偏离属软约束
@@ -322,20 +360,41 @@ async function executeFinalizeStep(
       .replace('{reason}', report.reason))
   }
 
+  const project = useProjectStore.getState().currentProject
+  if (!project) throw new WorkflowWaitingForAuthor(t('writingReview.waiting'))
+  const scope = { projectPath: project.path, writeToken: project.writeToken, draftId: draft.id }
+  const available = await ipc.invoke('db:writing-review', scope, { kind: 'read' })
+  assertSource()
+  if (available.snapshot.content !== draft.content || available.report?.status !== 'ready') {
+    throw new WorkflowWaitingForAuthor(t('writingReview.waiting'))
+  }
+  let authorizationId = available.authorizationId
+  const pendingId = context.data[selfReviewKey(chapterNumber)]
+  const pendingProposal = typeof pendingId === 'number' && (await ipc.invoke('db:revision-get-full', pendingId))?.status === 'pending'
+  if (params.automaticGrantId && !authorizationId && !pendingProposal) {
+    try {
+      const approved = await ipc.invoke('db:writing-review', scope, { kind: 'authorize', reportId: available.report.id,
+        revision: available.snapshot.target.revision, rangeId: params.automaticGrantId })
+      authorizationId = approved.authorizationId
+    } catch { /* 范围未授权或已撤销时，等待作者。 */ }
+  }
+  assertSource()
+  if (!authorizationId) throw new WorkflowWaitingForAuthor(t('writingReview.waiting'))
+
   const { FinalizeChapterCommand } = await import('./commands/finalize-chapter.command')
   assertSource()
   await new FinalizeChapterCommand({
     draftPath: draft.filePath,
     draftContent: draft.content,
     chapterNumber,
-    chapterInfo: info,
+    chapterInfo: info, finalizationProof: { reportId: available.report.id, authorizationId },
   }).execute({ step, context, callbacks })
 
   assertSource()
   const status = await readPostProcessStatus('', getChapterFinalizeScope(chapterNumber))
   assertSource()
   if (status && !status.allCriticalPassed) {
-    throw new Error(t('workflow.bookPipelineFinalizeUnhealthy').replace('{n}', String(chapterNumber)))
+    throw new WorkflowWaitingForAuthor(t('workflow.bookPipelineFinalizeUnhealthy').replace('{n}', String(chapterNumber)))
   }
   const finalized = await ipc.invoke('db:draft-get-finalized', chapterNumber)
   assertSource()
@@ -355,23 +414,27 @@ export function createBookPipelineWorkflow(params: BookPipelineParams): Workflow
       return {
         name: t('workflow.bookPipelineWrite').replace('{n}', String(n)),
         description: t('workflow.bookPipelineWriteDesc').replace('{n}', String(n)),
-        executor: async (step: WorkflowStep, context: WorkflowContext, callbacks: StepCallbacks) =>
-          executeWriteStep(n, params, step, context, callbacks),
+        executor: async (step: WorkflowStep, context: WorkflowContext, callbacks: StepCallbacks) => {
+          context.writingCallLimits = { maxCalls: params.maxCalls ?? Math.min(total * 12, 1200), maxCostUsd: params.maxCostUsd }
+          return executeWriteStep(n, params, step, context, callbacks, assertSource)
+        },
       }
     }
     if (item.phase === 'review') {
       return {
         name: t('workflow.bookPipelineReview').replace('{n}', String(n)),
         description: t('workflow.bookPipelineReviewDesc').replace('{n}', String(n)),
-        executor: async (step: WorkflowStep, context: WorkflowContext, callbacks: StepCallbacks) =>
-          executeReviewStep(n, params, step, context, callbacks),
+        executor: async (step: WorkflowStep, context: WorkflowContext, callbacks: StepCallbacks) => {
+          context.writingCallLimits = { maxCalls: params.maxCalls ?? Math.min(total * 12, 1200), maxCostUsd: params.maxCostUsd }
+          return executeReviewStep(n, params, step, context, callbacks, assertSource)
+        },
       }
     }
     return {
       name: t('workflow.bookPipelineFinalize').replace('{n}', String(n)),
       description: t('workflow.bookPipelineFinalizeDesc').replace('{n}', String(n)),
       executor: async (step: WorkflowStep, context: WorkflowContext, callbacks: StepCallbacks) =>
-        executeFinalizeStep(n, step, context, callbacks, assertSource),
+        executeFinalizeStep(n, params, step, context, callbacks, assertSource),
     }
   })
 
@@ -381,7 +444,7 @@ export function createBookPipelineWorkflow(params: BookPipelineParams): Workflow
       .replace('{start}', String(params.chapterStart))
       .replace('{end}', String(params.chapterEnd)),
     steps,
-    rehydrateParams: { ...params } as WorkflowParams,
+    rehydrateParams: { ...params, writingPolicyVersion: 1 } as WorkflowParams,
     onComplete: {
       mode: 'open',
       message: t('workflow.bookPipelineDone')
@@ -393,4 +456,5 @@ export function createBookPipelineWorkflow(params: BookPipelineParams): Workflow
 }
 
 // 顶层自注册（checkpoint 恢复时需要）
-registerWorkflow('book_pipeline', (p) => createBookPipelineWorkflow(p as unknown as BookPipelineParams))
+registerWorkflow('book_pipeline', (p) => createBookPipelineWorkflow({ ...(p as unknown as BookPipelineParams),
+  legacyPlan: p.legacyPlan === true || p.writingPolicyVersion === undefined }))

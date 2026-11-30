@@ -296,6 +296,8 @@ test('keeps unsaved file text when another project is routed to the editor', asy
 test('previews a proposal, commits its reviewed body, and refreshes after finalization', async () => {
   const locator = 'doc://chapter/ch_12345678'
   let finalized = false
+  let reviewed = false
+  let authorizationId: string | undefined
   const model = vi.spyOn(useLLMStore.getState(), 'getModelForPurpose').mockReturnValue('summary-model')
   invoke.mockImplementation(async (channel, ...args) => {
     if (channel === 'dialog:select-folder') return '/candidate'
@@ -307,6 +309,13 @@ test('previews a proposal, commits its reviewed body, and refreshes after finali
         lifecycle: { canFinalize: !finalized, canArchive: true, pending: finalized ? [] : [{ id: 4 }] } })),
     }
     if (channel === 'project:file-editor-preview') return { content: 'proposal', contentHash: 'proposal-hash' }
+    if (channel === 'project:file-editor-writing-review') {
+      const action = args[2]
+      if (action.kind === 'manual') reviewed = true
+      if (action.kind === 'authorize') authorizationId = 'author-approval'
+      return { snapshot: { content: 'old', evidenceHash: 'sources', target: { revision: 'revision' } }, authorizationId,
+        report: reviewed ? { id: 'report', evidence: [], ranges: [{ start: 0, end: 3 }], contentLength: 3, findings: [], status: 'ready' } : undefined }
+    }
     if (channel === 'project:file-editor-commit') {
       if (args[1].kind === 'finalize') finalized = true
       return { status: 'committed', revision: 'new' }
@@ -325,6 +334,14 @@ test('previews a proposal, commits its reviewed body, and refreshes after finali
   expect(invoke.mock.calls.some(([channel]) => channel === 'memory-v2:run')).toBe(false)
   await click('project.fileEditorFinalize')
   await click('dialog.confirm')
+  expect(invoke.mock.calls.filter(([channel]) => channel === 'project:file-editor-commit')).toHaveLength(1)
+  await click('writingReview.manual')
+  await click('writingReview.authorize')
+  await click('dialog.confirmFinalize')
+  expect(invoke).toHaveBeenCalledWith('project:file-editor-commit', 'session', {
+    kind: 'finalize', chapterId: 'ch_12345678', expectedRevision: 'revision',
+    review: { reportId: 'report', authorizationId: 'author-approval' },
+  })
   expect(document.querySelector('textarea')?.readOnly).toBe(true)
   expect(invoke).toHaveBeenCalledWith('memory-v2:run', 'finalized-session', 'summary-model', 1)
   expect(model).toHaveBeenCalledWith('summarize')
