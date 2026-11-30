@@ -29,10 +29,11 @@ const fingerprintQueryCredential = createCredentialCacheFingerprint()
 export async function embedOpenAI(
   texts: string[],
   model: { baseUrl: string; apiKey: string; modelName?: string },
+  options?: { strictOrder?: boolean; timeoutMs?: number },
 ): Promise<number[][]> {
   const embeddingModel = model.modelName || 'text-embedding-3-small'
   const url = buildOpenAIUrl(model.baseUrl, 'embedding')
-  const res = await fetchWithTimeout(url, {
+  const init: RequestInit = {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -42,27 +43,47 @@ export async function embedOpenAI(
       model: embeddingModel,
       input: texts,
     }),
-  })
-
-  if (!res.ok) {
-    const text = await res.text()
-    throw new Error(t('error.embeddingApiFailed').replace('{provider}', 'OpenAI').replace('{status}', String(res.status)).replace('{err}', text))
   }
 
-  const data = await res.json() as {
-    data: Array<{ embedding: number[]; index: number }>
-  }
+  const read = async (res: Response) => {
+    if (!res.ok) {
+      const text = await res.text()
+      throw new Error(t('error.embeddingApiFailed').replace('{provider}', 'OpenAI').replace('{status}', String(res.status)).replace('{err}', text))
+    }
 
-  // 按 index 排序确保顺序一致
-  return data.data
-    .sort((a, b) => a.index - b.index)
-    .map((d) => d.embedding)
+    const data = await res.json() as {
+      data: Array<{ embedding: number[]; index: number }>
+    }
+
+    if (options?.strictOrder) return orderIndexedEmbeddingRows(data?.data, texts.length)
+    // 兼容旧索引依赖的代理响应。
+    return data.data
+      .sort((a, b) => a.index - b.index)
+      .map((d) => d.embedding)
+  }
+  return options ? fetchWithTimeout(url, init, options.timeoutMs, read) : read(await fetchWithTimeout(url, init))
+}
+
+/** 数据行按唯一索引归位。不能证明行对应关系时，交给调用者登记批次不匹配。 */
+export function orderIndexedEmbeddingRows(rows: unknown, inputCount: number): number[][] {
+  if (!Array.isArray(rows) || rows.length !== inputCount) return []
+  const ordered: number[][] = Array.from({ length: inputCount })
+  const seen = new Set<number>()
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') return []
+    const { index, embedding } = row as { index: number; embedding: number[] }
+    if (!Number.isSafeInteger(index) || index < 0 || index >= inputCount || seen.has(index)) return []
+    seen.add(index)
+    ordered[index] = embedding
+  }
+  return ordered
 }
 
 /** Gemini Embedding API */
 export async function embedGemini(
   texts: string[],
   model: { baseUrl: string; apiKey: string; modelName?: string },
+  options?: { taskType?: 'RETRIEVAL_DOCUMENT' | 'RETRIEVAL_QUERY'; timeoutMs?: number },
 ): Promise<number[][]> {
   const embeddingModel = model.modelName || 'text-embedding-004'
   const baseUrl = model.baseUrl.replace(/\/$/, '')
@@ -72,28 +93,31 @@ export async function embedGemini(
   const requests = texts.map((text) => ({
     model: `models/${embeddingModel}`,
     content: { parts: [{ text }] },
-    taskType: 'RETRIEVAL_DOCUMENT',
+    taskType: options?.taskType ?? 'RETRIEVAL_DOCUMENT',
   }))
 
-  const res = await fetchWithTimeout(url, {
+  const init: RequestInit = {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       'x-goog-api-key': model.apiKey,
     },
     body: JSON.stringify({ requests }),
-  })
-
-  if (!res.ok) {
-    const text = await res.text()
-    throw new Error(t('error.embeddingApiFailed').replace('{provider}', 'Gemini').replace('{status}', String(res.status)).replace('{err}', text))
   }
 
-  const data = await res.json() as {
-    embeddings: Array<{ values: number[] }>
-  }
+  const read = async (res: Response) => {
+    if (!res.ok) {
+      const text = await res.text()
+      throw new Error(t('error.embeddingApiFailed').replace('{provider}', 'Gemini').replace('{status}', String(res.status)).replace('{err}', text))
+    }
 
-  return data.embeddings.map((e) => e.values)
+    const data = await res.json() as {
+      embeddings: Array<{ values: number[] }>
+    }
+
+    return data.embeddings.map(e => options ? e?.values : e.values)
+  }
+  return options ? fetchWithTimeout(url, init, options.timeoutMs, read) : read(await fetchWithTimeout(url, init))
 }
 
 /** 统一的 Embedding 调用接口，单文本请求可复用相同来源的缓存。 */

@@ -18,11 +18,16 @@ export const DEFAULT_FETCH_TIMEOUT_MS = 10_000
  * → kb:import-text 三次超时 → 后处理管线中止。`Promise.race` 保证超时即 abort + 立即 reject，
  * 不依赖 fetch 对 abort 信号的响应及时性。**改回单纯传 signal 会重新引入这个延迟。**
  */
-export function fetchWithTimeout(
+export function fetchWithTimeout(url: string, init: RequestInit, timeoutMs?: number): Promise<Response>
+export function fetchWithTimeout<T>(
+  url: string, init: RequestInit, timeoutMs: number | undefined, consume: (response: Response) => Promise<T>,
+): Promise<T>
+export function fetchWithTimeout<T>(
   url: string,
   init: RequestInit,
   timeoutMs: number = DEFAULT_FETCH_TIMEOUT_MS,
-): Promise<Response> {
+  consume?: (response: Response) => Promise<T>,
+): Promise<Response | T> {
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeoutPromise = new Promise<never>((_, reject) => {
@@ -31,10 +36,10 @@ export function fetchWithTimeout(
       reject(new DOMException('This operation was aborted', 'AbortError'))
     }, timeoutMs)
   })
-  return Promise.race([
-    proxyFetch(url, { ...init, signal: controller.signal }),
-    timeoutPromise,
-  ]).finally(() => {
+  const response = proxyFetch(url, { ...init, signal: controller.signal })
+  // 整体读取响应时，保持超时和请求信号有效，避免服务只发响应头就挂住。
+  const operation = consume ? response.then(consume) : response
+  return Promise.race([operation, timeoutPromise]).finally(() => {
     if (timer) clearTimeout(timer)
   })
 }

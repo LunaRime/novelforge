@@ -1690,6 +1690,13 @@ export interface StoryMemoryChannels {
   'memory-v2:context': { args: [precedingChapter: number, fileToken?: string]; return: string | null }
 }
 
+export interface EvidenceRetrievalChannels {
+  'retrieval-v2:status': { args: [fileToken?: string]; return: import('./evidence-retrieval').EvidenceIndexStatus }
+  'retrieval-v2:rebuild': { args: [mode: 'lexical' | 'semantic', fileToken?: string]; return: import('./evidence-retrieval').EvidenceRebuildStatus }
+  'retrieval-v2:cancel': { args: [fileToken?: string]; return: boolean }
+  'retrieval-v2:query': { args: [request: import('./evidence-retrieval').EvidenceRequest, fileToken?: string]; return: import('./evidence-retrieval').EvidenceResult | null }
+}
+
 export interface MemoryChannels {
   'memory:list': {
     args: []
@@ -1835,7 +1842,7 @@ export interface MenuEvents {
 }
 
 // ===== 合并所有频道 =====
-export type AllInvokeChannels = ConfigChannels & ProjectChannels & FileChannels & LLMChannels & DatabaseChannels & KnowledgeBaseChannels & EmbeddingChannels & ImportChannels & MCPChannels & UpdateChannels & ExportChannels & LogChannels & DevChannels & BrowserChannels & ReportChannels & TemplateChannels & MemoryChannels & StoryMemoryChannels & StyleChannels & HealthChannels & CredentialChannels
+export type AllInvokeChannels = ConfigChannels & ProjectChannels & FileChannels & LLMChannels & DatabaseChannels & KnowledgeBaseChannels & EmbeddingChannels & ImportChannels & MCPChannels & UpdateChannels & ExportChannels & LogChannels & DevChannels & BrowserChannels & ReportChannels & TemplateChannels & MemoryChannels & StoryMemoryChannels & EvidenceRetrievalChannels & StyleChannels & HealthChannels & CredentialChannels
 export type AllEventChannels = LLMStreamEvents & UpdateEvents & ImportEvents & MenuEvents & EmbeddingEvents
 
 /** 提取 invoke 频道名 */

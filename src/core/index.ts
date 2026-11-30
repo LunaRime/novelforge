@@ -1,6 +1,7 @@
 export { ChapterError } from './domain/chapter'
 export { hasIdentity, isEventSequence } from './domain/source-identity'
 export { admitsRetrievalCandidate } from './retrieval/evidence-scope'
+export { rrfFuse } from './retrieval/rrf'
 export type { EmbeddingSpaceId, RetrievalCandidate, RetrievalScope } from './retrieval/evidence-scope'
 export type { StoryBranchRef, StorySourceSnapshot, StorySourceRevision } from './domain/source-identity'
 export type { StoryMemoryFact, StoryMemoryFactView, StoryMemoryQuery, StoryMemorySourceChange } from './domain/story-memory'

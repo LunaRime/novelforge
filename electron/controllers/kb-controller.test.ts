@@ -38,6 +38,7 @@ const h = vi.hoisted(() => ({
   // T3b R1（I1）：查询 handler 的两个出口（模块已被 mock，这里是唯一的观测点）
   searchKnowledge: vi.fn(),
   searchKnowledgeFTS: vi.fn(),
+  hasPublishedRetrieval: vi.fn(),
   removeDocument: vi.fn(),
   /**
    * Final wave W7/T4-M2 专用：方式 2 读取的「缺向量行」集合。
@@ -90,6 +91,8 @@ vi.mock('../vector-store', () => ({
   getConnection: h.getConnection,
   updateChunkVectors: h.updateChunkVectors,
 }))
+
+vi.mock('../retrieval/project', () => ({ hasPublishedRetrieval: h.hasPublishedRetrieval }))
 
 vi.mock('../database', () => ({
   getProjectDb: () => ({}),
@@ -224,6 +227,7 @@ beforeEach(() => {
   // T3b R1（I1）：查询出口的返回值（透传断言用）
   h.searchKnowledge.mockResolvedValue([{ text: '语义命中', score: 0.9, fileName: 'a.txt' }])
   h.searchKnowledgeFTS.mockResolvedValue([{ text: '词法命中', score: 0.5, fileName: 'b.txt' }])
+  h.hasPublishedRetrieval.mockReturnValue(false)
 })
 
 afterEach(() => {
@@ -525,6 +529,12 @@ describe('W7/T4-M2：方式 2 计数（部分成功 / 空向量行）', () => {
 // ============================================================
 
 describe('T3b R1（I1）：kb:search 门控放行纯本地用户', () => {
+  it('发布新代际后，旧知识库只读取词法结果', async () => {
+    h.hasPublishedRetrieval.mockReturnValue(true)
+    await invokeSearch('旧文档', 5)
+    expect(h.searchKnowledgeFTS).toHaveBeenCalledWith('旧文档', PROJECT, 5)
+    expect(h.searchKnowledge).not.toHaveBeenCalled()
+  })
   it('local 启用 + 无远端模型 → 进 searchKnowledge（1 次、入参正确），不进 FTS-only 入口', async () => {
     enableLocalOnly()
 

@@ -43,6 +43,23 @@ test('opens a routed directory through the candidate IPC without another folder 
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain('/candidate')
 })
 
+test('builds the evidence index from a file project session using lexical mode', async () => {
+  let built = false
+  invoke.mockImplementation(async (channel: string) => {
+    if (channel === 'project:file-editor-open') return { token: 'file-session', tabs: [], documents: [], missing: [],
+      activation: { generation: 'generation', activatedAt: '2026-11-30T00:00:00Z' } }
+    if (channel === 'retrieval-v2:status') return built ? { running: false, generationId: 'indexed', sourceCount: 2, chunkCount: 4 } : { running: false }
+    if (channel === 'retrieval-v2:rebuild') { built = true; return 'ready' }
+  })
+  await render()
+  await act(async () => { globalEventBus.emit('OPEN_FILE_PROJECT_EDITOR', { projectPath: '/candidate' }) })
+  await click('evidence.title')
+  expect(document.body.textContent).toContain('evidence.notBuilt')
+  await click('evidence.buildLexical')
+  expect(invoke).toHaveBeenCalledWith('retrieval-v2:rebuild', 'lexical', 'file-session')
+  expect(document.body.textContent).toContain('evidence.ready')
+})
+
 test('rebuilds the project index without an import batch and supports retry', async () => {
   invoke.mockResolvedValueOnce({ token: 'session', tabs: [], documents: [], missing: [], importStartNumber: 2 })
     .mockRejectedValueOnce(new Error('index interrupted'))

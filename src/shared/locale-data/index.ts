@@ -21,6 +21,7 @@ import { automationTexts } from './automation'
 import { noticeTexts } from './notice'
 import { devTexts } from './dev'
 import { storyMemoryTexts } from './storyMemory'
+import { evidenceRetrievalTexts } from './evidenceRetrieval'
 
 export const UI_TEXTS_DATA = {
   ...logTexts,
@@ -38,4 +39,5 @@ export const UI_TEXTS_DATA = {
   ...noticeTexts,
   ...devTexts,
   ...storyMemoryTexts,
+  ...evidenceRetrievalTexts,
 } as const

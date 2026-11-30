@@ -13,11 +13,14 @@ import { Field, FixedSizeList as ArrowFixedSizeList, Float32, Int32, Utf8, Schem
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { rrfFuse } from '../src/core'
 import { logger } from './utils/logger'
 import { safeErrorMessage } from './utils/error-utils'
 import { t } from '../src/shared/locale'
 import { getProjectDataDir } from './utils/config-utils'
 import { tokenize, tokenizeToSpaceSeparated } from './chinese-tokenizer'
+
+export { rrfFuse }
 
 // 懒加载：避免 Electron 启动时同步 require 原生模块导致数秒无日志
 let _lancedb: typeof LanceDB | null = null
@@ -729,39 +732,6 @@ export function buildChunkFTSFilter(queryText: string, words: string[], scopeFil
     ? fallbackClause
     : `((${words.map(w => `tokens LIKE '%${escapeLikeLiteral(w)}%'`).join(' AND ')}) OR (${missingTokens} AND ${fallbackClause}))`
   return scopeFilter ? `(${wordClause}) AND (${scopeFilter})` : wordClause
-}
-
-/**
- * RRF 融合（Reciprocal Rank Fusion，L3 T4）：`score = Σ 1/(k + rank_i)`。
- *
- * - 各通道候选**必须已按自身分数降序**；rank 从 1 开始，空通道（无命中）自然贡献 0。
- * - **只用品秩、不用原始分**：向量相似度 ∈[0,1] 与 FTS 启发式 ∈[0.5,1] 量纲不同，
- *   直接比原始分会让某个通道系统性主导；品秩融合消除量纲差异。
- * - 破平（RRF 分完全相等时：两 key 品秩多重集相同，或不同通道各自的 rank1 相撞）：
- *   按各 key 的**最佳原始分**降序，再按 key 升序 → 结果确定（不依赖 Map 插入序）；
- *   该退化序与改造前的 max 取并分数序一致，即 RRF 打平时不劣于旧行为。
- * - 同一通道内的重复 key 由调用方先按通道去重（否则同一 rank 会被重复累加虚增融合分）。
- */
-export function rrfFuse(
-  channels: Array<Array<{ key: string; score: number }>>,
-  k = 60,
-): Array<{ key: string; score: number }> {
-  const fused = new Map<string, number>()
-  const bestRaw = new Map<string, number>()
-  for (const list of channels) {
-    list.forEach((c, i) => {
-      fused.set(c.key, (fused.get(c.key) ?? 0) + 1 / (k + (i + 1)))
-      const prev = bestRaw.get(c.key)
-      if (prev === undefined || c.score > prev) bestRaw.set(c.key, c.score)
-    })
-  }
-  return [...fused.entries()]
-    .map(([key, score]) => ({ key, score, raw: bestRaw.get(key) ?? 0 }))
-    .sort((a, b) =>
-      b.score - a.score
-      || b.raw - a.raw
-      || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
-    .map(({ key, score }) => ({ key, score }))
 }
 
 /** 单通道候选（融合用）：key = chunk 文本（与旧 Map 去重口径一致，同 text 视为同一命中） */

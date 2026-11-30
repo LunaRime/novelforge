@@ -1,14 +1,16 @@
 import { fileRevision, type Chapter, type FileChapterStore, type StoredChapter } from '../../src/core'
 import type Database from 'better-sqlite3'
+import { setTimeout } from 'node:timers/promises'
 import { MemorySourceJournal, matchesMemorySourceRevision, type MemorySourceChange, type MemorySourceDescriptor } from './memory-source-journal'
 import { MAIN_STORY_BRANCH, readMemoryCharacterIdentities, validateReconcileRange, type MemorySourceReader } from './memory-source-reader'
 import { storyMemoryExists } from '../story-memory/project'
+import { retrievalTrackingExists } from '../retrieval/project'
 
 type FileSourceSession = {
   projectPath: string
   projectId: string
   token: string
-  repo: Pick<FileChapterStore, 'list' | 'readCurrentChapterAt' | 'withCommitLock'>
+  repo: Pick<FileChapterStore, 'list' | 'readCurrentChapterAt' | 'withCommitLock' | 'isCommitLocked'>
   assertCurrent(): void
   assertCandidate(): Promise<void>
   withDb<T>(run: (db: Database.Database) => T): T
@@ -23,7 +25,8 @@ export function registerFileMemorySourceSession(senderId: number, session: FileS
 
 export function captureFileMemorySource(senderId: number, token?: string, create = false): MemorySourceReader | null {
   const session = sessions.get(senderId)
-  if (!session || (token !== undefined && token !== session.token) || (!create && !storyMemoryExists(session.projectPath))) return null
+  if (!session || (token !== undefined && token !== session.token)
+    || (!create && !storyMemoryExists(session.projectPath) && !retrievalTrackingExists(session.projectPath))) return null
   return createFileMemorySource({ ...session, assertCurrent() {
     if (sessions.get(senderId) !== session) throw new Error('File memory source connection changed')
     session.assertCurrent()
@@ -124,12 +127,15 @@ export function createFileMemorySource(session: FileSourceSession): MemorySource
         .sort((a, b) => a.number - b.number).slice(0, limit).map(item => item.number)
       const known = withJournal(journal => journal.trackedStorySequences(MAIN_STORY_BRANCH, after, limit))
       const page = [...new Set([...indexed, ...known])].sort((a, b) => a - b).slice(0, limit)
-      // 文件项目的一批重读共用写入锁，同时只读取有限数量的正文。
-      await repo.withCommitLock(async () => {
+      // 扫描不占章写锁。作者写入期间等回执结清，再核对扫描水位与被采纳的 revision。
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const before = withJournal(journal => journal.watermark(MAIN_STORY_BRANCH))
         const chapters: Array<CurrentFile | null> = []
         for (const number of page) chapters.push(await repo.readCurrentChapterAt(number))
         await session.assertCandidate()
-        withJournal((journal, db) => db.transaction(() => {
+        if (await repo.isCommitLocked()) { await setTimeout(20 * (attempt + 1)); continue }
+        const applied = withJournal((journal, db) => db.transaction(() => {
+          if (before !== journal.watermark(MAIN_STORY_BRANCH)) return false
           page.forEach((number, index) => {
             const chapter = chapters[index]
             const available = chapter && acceptedByReceipt(db, journal, chapter)
@@ -138,9 +144,12 @@ export function createFileMemorySource(session: FileSourceSession): MemorySource
             }
             if (available) journal.record(MAIN_STORY_BRANCH, 'accepted', describeFileSource(chapter.chapter, chapter.revision))
           })
+          return true
         }).immediate())
-      })
-      return { next: page.length === limit ? page.at(-1)! : null }
+        if (applied) return { next: page.length === limit ? page.at(-1)! : null }
+        await setTimeout(20 * (attempt + 1))
+      }
+      throw new Error('File manuscript changed during source reconciliation')
     },
   }
 }

@@ -18,6 +18,7 @@ import { renderLog } from '../../services/render-logger'
 import { confirm } from '../ui/Confirm'
 import { toast } from '../ui/Toast'
 import ChapterExportDialog from '../dialogs/ChapterExportDialog'
+import EvidenceIndexPanel from './EvidenceIndexPanel'
 
 /** A new project session gets a fresh view, with no previous project's transient results. */
 export default function KnowledgePanel({ headerAction }: { headerAction?: React.ReactNode }) {
@@ -196,6 +197,7 @@ function KnowledgePanelContent({ source, headerAction }: { source: { id: string;
             title={t('action.refresh')} aria-label={t('action.refresh')}>
             <RefreshCw size={13} aria-hidden="true" />
           </Button>
+          <EvidenceIndexPanel />
           {headerAction}
         </div>
       </div>

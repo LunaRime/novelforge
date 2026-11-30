@@ -1,17 +1,11 @@
 import { captureAgentProject, getAgentRuntimePorts, type AgentRuntimePorts } from './runtime-ports'
 /**
- * NovelForge RAG 上下文提供器 — 向量检索增强生成
- *
- * 将 LanceDB 向量搜索与 LLM 上下文组装桥接起来：
- * 1. 根据用户查询自动检索相关知识库片段
- * 2. 格式化并注入到系统提示词中
- * 3. 显著减少 prompt tokens（不再需要全量注入架构/角色/世界观）
- *
- * 与 LLM 结合后：提示词中的详细数据被替换为 top-K 相关片段，节省 40-60% tokens。
+ * 有目标章的工作流使用可回源的证据包。无创作时点的知识库查询沿用旧适配器的排序和格式。
  */
 
 import { estimateTokens } from './token-budget'
 import { t } from '../../shared/locale'
+import type { EvidencePurpose } from '../../shared/evidence-retrieval'
 
 // ===== 类型定义 =====
 
@@ -67,13 +61,29 @@ export async function retrieveContextForQuery(
   config: RAGInjectionConfig = DEFAULT_RAG_CONFIG,
   chapterNumber?: number,
   instance?: AgentRuntimePorts,
+  purpose: EvidencePurpose = 'continue',
 ): Promise<RAGInjectionResult | null> {
   if (!config.enabled || !userQuery.trim()) return null
 
-  // 检查向量配置：如果全部禁用则跳过 RAG
   const runtime = instance ?? getAgentRuntimePorts()
   const source = captureAgentProject(runtime)
   const vectorConfig = runtime.vectors.snapshot()
+  if (chapterNumber && Number.isSafeInteger(chapterNumber) && chapterNumber > 0) {
+    // 自动写稿只接受有来源定位的证据。词法读取独立于语义向量开关。
+    const preceding = Math.min(chapterNumber - 1, config.chapterScope?.[1] ?? chapterNumber - 1)
+    if (preceding < (config.chapterScope?.[0] ?? 1)) return null
+    const verified = await runtime.io.invoke('retrieval-v2:query', {
+      query: userQuery, purpose, acceptedThroughSeq: preceding,
+      mode: config.chapterScope ? 'local' : 'both', localChapters: config.chapterScope ? preceding - config.chapterScope[0] + 1 : 10,
+      semantic: vectorConfig.canUseEmbeddingAPI(),
+      maxHits: config.maxChunks, maxEvidenceTokens: config.maxTokens,
+    }).catch(() => null)
+    if (!source.isCurrent() || !verified?.hits?.length) return null
+    return { chunks: verified.hits.map(hit => ({ text: hit.text, score: hit.fusionScore, fileName: hit.title, docId: hit.sourceId })),
+      formattedContext: verified.context, tokenCount: verified.tokenCount }
+  }
+
+  // 无明确创作时点的知识库查询沿用原适配器。
   if (!vectorConfig.isAnyVectorAvailable()) {
     console.debug('[RAG] 向量功能已全部禁用，跳过 RAG 检索')
     return null
@@ -88,36 +98,7 @@ export async function retrieveContextForQuery(
   }
 
   try {
-    // 构建搜索参数
-    const searchParams: Record<string, unknown> = {
-      query: userQuery,
-      topK: config.maxChunks,
-    }
-
-    // 按章节范围过滤（如果提供）
-    if (chapterNumber && config.chapterScope) {
-      searchParams.chapterScope = config.chapterScope
-    } else if (chapterNumber) {
-      // 默认搜索范围：当前章节 ± 10 章
-      searchParams.chapterScope = [
-        Math.max(1, chapterNumber - 10),
-        chapterNumber + 10,
-      ]
-    }
-
-    // 执行搜索
-    let results: RAGChunk[] = []
-    if (searchParams.chapterScope) {
-      results = await runtime.io.invoke(
-        'kb:search-with-scope',
-        userQuery,
-        (searchParams.chapterScope as [number, number])[0],
-        (searchParams.chapterScope as [number, number])[1],
-        config.maxChunks,
-      )
-    } else {
-      results = await runtime.io.invoke('kb:search', userQuery, config.maxChunks)
-    }
+    const results: RAGChunk[] = await runtime.io.invoke('kb:search', userQuery, config.maxChunks)
 
     if (!source.isCurrent() || !results || results.length === 0) {
       return null
