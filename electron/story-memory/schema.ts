@@ -1,9 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { WORKSET_SCHEMA_V1 } from './worksets'
 import { HIERARCHY_SCHEMA_V1 } from './hierarchy'
+import { EXPERIENCE_SCHEMA } from './experience-store'
 
 const APPLICATION_ID = 0x4e464d45
-export const STORY_MEMORY_SCHEMA_VERSION = 3
+export const STORY_MEMORY_SCHEMA_VERSION = 4
 
 export function storyMemoryTransaction<T>(db: DatabaseSync, apply: () => T): T {
   db.exec('BEGIN IMMEDIATE')
@@ -43,6 +44,10 @@ export function migrateStoryMemory(db: DatabaseSync, projectId: string): void {
     if (version < 3) {
       db.exec(HIERARCHY_SCHEMA_V1)
       db.exec('PRAGMA user_version = 3')
+    }
+    if (version < 4) {
+      db.exec(EXPERIENCE_SCHEMA)
+      db.exec('PRAGMA user_version = 4')
     }
   })
 }

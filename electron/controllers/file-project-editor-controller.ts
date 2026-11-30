@@ -15,6 +15,7 @@ import { applyImportBlueprints, readImportBlueprintTargets } from '../services/f
 import { readFileContinuationContext } from '../services/file-continuation-context'
 import { logger } from '../utils/logger'
 import { captureFileMemorySource, registerFileMemorySourceSession } from '../services/memory-source-file'
+import { recordFileExperience } from '../story-memory/experience-learning'
 import { reconcileOpenedFileStoryMemory } from '../story-memory/worker'
 import { assertProjectWriteHasNoLinks } from '../security/project-write-path'
 import { projectEditorDraftWorkset } from '../story-memory/draft-worksets'
@@ -299,7 +300,7 @@ export function registerFileProjectEditorController() {
   })
 
   guardedHandle('project:file-editor-agent-resolve-edit', async ({ sender }, token: string, proposalId: string,
-    decision: 'apply' | 'discard' | 'stage'): Promise<ProjectChannels['project:file-editor-agent-resolve-edit']['return']> => {
+    decision: 'apply' | 'discard' | 'stage', authorReason?: string): Promise<ProjectChannels['project:file-editor-agent-resolve-edit']['return']> => {
     const { session, assertCurrent } = requireAgentSession(sender.id, token)
     const proposal = session.agentEdits.get(proposalId)
     if (!proposal || proposal.resolving || (decision !== 'apply' && decision !== 'discard' && decision !== 'stage')) {
@@ -307,6 +308,10 @@ export function registerFileProjectEditorController() {
     }
     if (decision === 'discard') {
       session.agentEdits.delete(proposalId)
+      if (typeof authorReason === 'string' && authorReason.length <= 640 && session.memoryProjectActive) {
+        recordFileExperience({ id: session.projectId, root: session.canonicalPath, current: () => { assertCurrent(); return true } },
+          proposalId, proposal.chapterId, 'rejected', authorReason)
+      }
       return { status: 'discarded' }
     }
     const edit = (body: string) => body.slice(0, proposal.offset) + proposal.replacement + body.slice(proposal.offset + proposal.original.length)
@@ -325,6 +330,10 @@ export function registerFileProjectEditorController() {
       }
       const result = await saveChapter(session, proposal.chapterId, proposal.revision, edit, assertOfferCurrent)
       session.agentEdits.delete(proposalId)
+      if (session.memoryProjectActive) {
+        recordFileExperience({ id: session.projectId, root: session.canonicalPath, current: () => { assertCurrent(); return true } },
+          proposalId, proposal.chapterId, 'accepted')
+      }
       return { status: 'saved', locator: proposal.locator, content: result.chapter.content, revision: result.revision, indexed: result.indexed }
     } finally { proposal.resolving = false }
   })

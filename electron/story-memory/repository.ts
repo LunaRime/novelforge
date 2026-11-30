@@ -6,6 +6,7 @@ import { hasIdentity, isEventSequence, type StoryMemoryFact, type StoryMemoryFac
 import { migrateStoryMemory, storyMemoryTransaction } from './schema'
 import { MemoryWorksets } from './worksets'
 import { MemoryHierarchy } from './hierarchy'
+import { ExperienceStore } from './experience-store'
 
 const EXTRACTOR_VERSION = 'facts-v1'
 const LEASE_MS = 60_000
@@ -89,6 +90,8 @@ export class StoryMemoryRepository {
   worksets(): MemoryWorksets { return new MemoryWorksets(this.db, this.projectId) }
 
   hierarchy(): MemoryHierarchy { return new MemoryHierarchy(this.db, this.projectId) }
+
+  experience(): ExperienceStore { return new ExperienceStore(this.db, 'project') }
 
   closedVolumes(branch: string, ranges: readonly { number: number; start: number; end: number }[]): StoryMemoryVolume[] {
     const members = this.db.prepare(`SELECT r.source_id,r.story_seq FROM source_revisions r JOIN source_heads h ON h.branch_id=r.branch_id

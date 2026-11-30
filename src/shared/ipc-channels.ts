@@ -178,7 +178,7 @@ export interface ProjectChannels {
     return: FileAgentEditProposal
   }
   'project:file-editor-agent-resolve-edit': {
-    args: [token: string, proposalId: string, decision: 'apply' | 'discard' | 'stage']
+    args: [token: string, proposalId: string, decision: 'apply' | 'discard' | 'stage', authorReason?: string]
     return: { status: 'discarded' } | { status: 'staged'; revisionId: number }
       | { status: 'saved'; locator: string; content: string; revision: string; indexed: boolean }
   }
@@ -1700,6 +1700,10 @@ export interface LogChannels {
 
 // ===== 作品记忆频道（三级摘要文件：章节/分卷/全书 + 跨会话共享事实，.novelforge/memory/*.md） =====
 export interface StoryMemoryChannels {
+  'experience:list': { args: [scope: import('./experience-learning').ExperienceScope, fileToken?: string]; return: import('./experience-learning').ExperienceLearningView | null }
+  'experience:decide': { args: [scope: import('./experience-learning').ExperienceScope, id: string, decision: 'activate' | 'revoke', fileToken?: string]; return: boolean }
+  'experience:extract': { args: [scope: import('./experience-learning').ExperienceScope, id: string, modelId: string, fileToken?: string]; return: boolean }
+  'experience:active': { args: [task: 'writing' | 'revision', expectedProjectPath: string | null, fileToken?: string]; return: import('./experience-learning').ActiveExperienceView | null }
   'memory-v2:status': { args: [fileToken?: string]; return: import('./story-memory-ipc').StoryMemoryStatusView | null }
   'memory-v2:enable': { args: [fileToken?: string]; return: boolean }
   'memory-v2:run': { args: [fileToken?: string, modelId?: string, chapter?: number]; return: import('./story-memory-ipc').StoryMemoryRunResult }
