@@ -369,3 +369,48 @@ export function recordCompressionRegeneration(state: CompressionLearningState): 
 export function ruleDefsForTest(): Record<CompressionRuleId, RuleDef> {
   return RULE_DEFS
 }
+
+/** 旧状态仅迁移本地规则和计数，不能用来解析试验的额外调用授权。 */
+export function readFixedCompressionRules(config?: {
+  fixedCompressionRules?: unknown
+  compactionLearning?: unknown
+} | null): CompressionLearningState {
+  return resolveCompressionLearning(config?.fixedCompressionRules ?? config?.compactionLearning)
+}
+
+export type FixedCompressionRuleSettings = { kind: 'settings'; enabled: boolean; reset: boolean }
+export type FixedCompressionRuleObservation =
+  | { kind: 'outcome'; value: CompressionOutcome }
+  | { kind: 'revert' | 'regeneration' }
+
+/** 主进程用盘上的最新版本处理设置意图或观察，避免不同窗口用旧快照回写。 */
+export function changeFixedCompressionRules(
+  state: CompressionLearningState, change: FixedCompressionRuleSettings | FixedCompressionRuleObservation,
+): LearningUpdateResult {
+  if (change.kind === 'settings') {
+    const enabled = change.enabled === true
+    const reset = change.reset === true
+    return {
+      state: reset ? resetCompressionLearning(enabled) : { ...state, enabled },
+      changed: reset || enabled !== state.enabled,
+      events: [],
+    }
+  }
+  if (change.kind === 'revert') return recordCompressionRevert(state)
+  if (change.kind === 'regeneration') return recordCompressionRegeneration(state)
+  if (change.kind === 'outcome' && change.value && typeof change.value === 'object') {
+    const data = change.value
+    return applyCompressionOutcome(state, {
+      attempted: data.attempted === true,
+      skipped: data.skipped === true,
+      success: data.success === true,
+      gainRatio: Number.isFinite(data.gainRatio) ? data.gainRatio : undefined,
+      missingKinds: Array.isArray(data.missingKinds)
+        ? (Object.keys(KIND_TO_RULE) as FidelityEntityKind[]).filter(kind => data.missingKinds!.includes(kind))
+        : undefined,
+      fidelityWarned: data.fidelityWarned === true,
+      truncationDropped: Number.isSafeInteger(data.truncationDropped) ? Math.max(0, data.truncationDropped) : 0,
+    })
+  }
+  return { state, changed: false, events: [] }
+}

@@ -13,6 +13,7 @@ import type { ModelOverrides } from './provider-accounts'
 import type { ThinkingLevel } from './thinking-level'
 import type { ConversationPilotFork, ConversationPilotRead, ConversationPilotWrite, ConversationPilotWriteResult } from './conversation-pilot'
 import type { VerifiedModelRequestLimits } from './llm-request-budget'
+import type { CompressionLearningEvent, FixedCompressionRuleObservation, FixedCompressionRuleSettings } from '../services/agent/compression-learning'
 
 // ===== 全局配置 =====
 export interface ConfigChannels {
@@ -21,8 +22,16 @@ export interface ConfigChannels {
     return: GlobalConfig
   }
   'config:set': {
-    args: [config: Partial<GlobalConfig>]
+    args: [config: Partial<GlobalConfig>, fixedRules?: FixedCompressionRuleSettings]
     return: { success: boolean; error?: string }
+  }
+  'config:compression-strategy': {
+    args: [update?: import('../services/agent/compression-strategy').CompressionStrategyUpdate]
+    return: import('../services/agent/compression-strategy').CompressionStrategyStore
+  }
+  'config:observe-compression': {
+    args: [observation: FixedCompressionRuleObservation]
+    return: CompressionLearningEvent[]
   }
   'config:get-vela-home': {
     args: []
@@ -75,13 +84,12 @@ export interface GlobalConfig {
   logRetention?: { files: number; days: number }
   /** 压缩保留偏好（§7.1-C2）：只影响之后的压缩；缺省/坏值一律回默认可读（见 compaction-prefs） */
   compaction?: { budgetPercent?: number; historyMaxTokens?: number; minimumChangeTokens?: number; keepBatches?: number }
-  /**
-   * 自学习压缩 v1 状态（TACO 式本地规则引擎）——**独立顶层键**：
-   * `config:set` 是顶层浅合并，设置页保存 `compaction` 时不得覆盖学习状态。
-   * 形状见 `src/services/agent/compression-learning.ts`（渲染层解析时逐字段防御，
-   * 主进程仅透传存储，故此处用 unknown 而非跨层 import）。
-   */
+  /** 旧版固定压缩规则，仅在首次迁移时读取。 */
   compactionLearning?: unknown
+  /** 新版学习授权只经独立配置通道保存。 */
+  learningExperiments?: import('./learning-experiments').LearningExperimentSettings
+  /** 固定压缩规则和历史统计，由主进程按用户设置或观察更新。 */
+  fixedCompressionRules?: unknown
   /** LLM 并发配置（主进程启动时恢复，重启不丢） */
   concurrency?: { maxConcurrent: number; maxQueueSize: number }
   /** 模型路由三层配置（elite/standard/budget 模型 id 列表，重启不丢） */
@@ -570,6 +578,18 @@ export interface WorkflowOutputTailData {
 
 // ===== LLM 调用 =====
 export interface LLMChannels {
+  'learning-experiment:settings': {
+    args: [settings?: import('./learning-experiments').LearningExperimentSettings, expected?: import('./learning-experiments').LearningExperimentSettings]
+    return: import('./learning-experiments').LearningExperimentSettingsView
+  }
+  'learning-experiment:run': {
+    args: [request: import('./learning-experiments').LearningExperimentRequest]
+    return: import('./learning-experiments').LearningExperimentResult
+  }
+  'learning-experiment:cancel': {
+    args: [kind: import('./learning-experiments').LearningExperimentKind]
+    return: boolean
+  }
   'llm:generate': {
     args: [request: LLMRequest]
     return: LLMResponse

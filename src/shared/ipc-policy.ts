@@ -72,6 +72,8 @@ export const IPC_CHANNEL_POLICY: Record<InvokeChannel, ChannelPolicy> = {
   'config:get': { authority: 'read-global' },
   'config:get-vela-home': { authority: 'read-global' },
   'config:set': { authority: 'write-global' },
+  'config:observe-compression': { authority: 'write-global' },
+  'config:compression-strategy': { authority: 'write-global' },
   'config:set-locale': { authority: 'write-global' },
   // 凭据层（模型管理 v3 §4.1）—— 与 `llm:save-provider` 同档（network-secret）：
   //   三者都只碰**密钥本体**。写目标是全局凭据库（~/.novelforge/credentials.json），
@@ -293,6 +295,9 @@ export const IPC_CHANNEL_POLICY: Record<InvokeChannel, ChannelPolicy> = {
   'kb:search': { authority: 'read-project' },
   'kb:search-with-scope': { authority: 'read-project' },
   'kb:stats': { authority: 'read-project' },
+  'learning-experiment:settings': { authority: 'write-global' },
+  'learning-experiment:run': { authority: 'network-secret' },
+  'learning-experiment:cancel': { authority: 'network-secret' },
   'llm:cancel': { authority: 'network-secret' },
   'llm:concurrency-config': { authority: 'network-secret' },
   'llm:concurrency-status': { authority: 'network-secret' },

@@ -130,6 +130,7 @@ export class OpenAIProvider implements ILLMProvider {
         },
         body: prepared.body,
         signal: opts.signal,
+        ...(opts.singleAttempt ? { redirect: 'error' } : {}),
       })
 
       if (!res.ok) {
@@ -232,7 +233,7 @@ export class OpenAIProvider implements ILLMProvider {
       if (!cleanText && !toolCalls.length) { opts.onError(t('error.llmEmptyResponse')); return }
       if (opts.tools?.length && toolCalls.length) opts.onDone(cleanText, lastUsage, toolCalls)
       else opts.onDone(cleanText, lastUsage)
-    }, { canRetry: () => !emittedAny }).catch((error) => {
+    }, { canRetry: () => !emittedAny, maxRetries: opts.singleAttempt ? 0 : undefined }).catch((error) => {
       // withStreamRetry 重试耗尽后的最终错误处理
       if (error instanceof LLMRequestBudgetError || error instanceof LLMNativeInputError) {
         opts.onError(error.message, error.code)

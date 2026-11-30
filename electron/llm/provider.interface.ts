@@ -19,6 +19,8 @@ export interface LLMGenerateOptions {
   tools?: LLMToolDefinition[]
   /** 生成请求使用模型默认输出时，允许将它收紧到当前输入能剩下的窗口。 */
   allowOutputReduction?: boolean
+  /** 额外的试验额度，使用同一份真实协议输入和用量校准。 */
+  maxSerializedInputTokens?: number
   responseFormat?: { type: string }
   thinking?: boolean
   /** Prompt 缓存键（相同键的请求共享静态前缀缓存，节省 50% 输入费用） */
@@ -35,6 +37,8 @@ export interface LLMUsage {
 }
 
 export interface LLMStreamOptions extends LLMGenerateOptions {
+  /** 后台试验只预留一次调用，禁止重试或重定向。 */
+  singleAttempt?: true
   signal: AbortSignal
   onChunk: (chunk: string) => void
   onDone: (fullText: string, usage?: LLMUsage, toolCalls?: LLMToolCall[]) => void

@@ -10,6 +10,12 @@ import { guardedHandle } from '../security/ipc-guard'
 import { refreshOutboundProxy } from '../net/proxy-fetch'
 import { collectFeedbackErrors } from '../utils/feedback-logs'
 import { ZipWriter } from '../utils/zip-writer'
+import {
+  changeFixedCompressionRules, readFixedCompressionRules,
+  type FixedCompressionRuleObservation, type FixedCompressionRuleSettings,
+} from '../../src/services/agent/compression-learning'
+import type { CompressionStrategyUpdate } from '../../src/services/agent/compression-strategy'
+import { compressionStrategyState } from '../learning/compression-strategy-state'
 
 /** 窗口控件覆盖层高度（px）—— 与 main.ts 建窗时的取值必须一致，否则按钮条与内容错位 */
 // 原生窗控与渲染层使用同一高度，渲染层从 titlebar-area-height 读取。
@@ -53,11 +59,20 @@ export function registerConfigController() {
     return readJsonFile<GlobalConfig>(GLOBAL_CONFIG_PATH, DEFAULT_GLOBAL_CONFIG)
   })
 
-  /** 保存全局配置 */
-  guardedHandle('config:set', async (_event, config: Partial<GlobalConfig>) => {
+  /** 设置与固定规则放在同一次原子写入，规则统计仅用盘上的最新快照。 */
+  guardedHandle('config:set', async (_event, config: Partial<GlobalConfig>, fixedRules?: FixedCompressionRuleSettings) => {
     try {
       const existing = readJsonFile<GlobalConfig>(GLOBAL_CONFIG_PATH, DEFAULT_GLOBAL_CONFIG)
-      const updated = { ...existing, ...config }
+      const updated: GlobalConfig = { ...existing, ...config }
+      // 收费授权通过学习配置入口保存，该入口在变更后立即停止影子任务。
+      updated.learningExperiments = existing.learningExperiments
+      if (fixedRules?.kind === 'settings' || existing.compactionLearning !== undefined || existing.fixedCompressionRules !== undefined) {
+        const rules = readFixedCompressionRules(existing)
+        updated.fixedCompressionRules = fixedRules?.kind === 'settings' ? changeFixedCompressionRules(rules, fixedRules).state : rules
+      } else {
+        delete updated.fixedCompressionRules
+      }
+      delete updated.compactionLearning
       writeJsonFile(GLOBAL_CONFIG_PATH, updated)
       // 代理配置经此通道写入 → 立即同步出站链路，用户改完设置**下一次请求**即生效
       // （否则要等下一次 LLM 调用触发 applyProxyConfig，Embedding 路径会有一段用旧代理）
@@ -66,6 +81,20 @@ export function registerConfigController() {
     } catch (error) {
       return { success: false, error: safeErrorMessage(error) }
     }
+  })
+
+  guardedHandle('config:compression-strategy', (_event, update?: CompressionStrategyUpdate) => compressionStrategyState(update))
+
+  guardedHandle('config:observe-compression', async (_event, observation: FixedCompressionRuleObservation) => {
+    if (!observation || typeof observation !== 'object') return []
+    const existing = readJsonFile<GlobalConfig>(GLOBAL_CONFIG_PATH, DEFAULT_GLOBAL_CONFIG)
+    const update = changeFixedCompressionRules(readFixedCompressionRules(existing), observation)
+    if (update.changed) {
+      const updated = { ...existing, fixedCompressionRules: update.state }
+      delete updated.compactionLearning
+      writeJsonFile(GLOBAL_CONFIG_PATH, updated)
+    }
+    return update.events
   })
 
   /** 获取 ~/.novelforge 路径 */

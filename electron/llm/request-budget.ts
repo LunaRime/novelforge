@@ -122,7 +122,7 @@ export interface BudgetedTextRequest {
 /** 校验协议转换后的完整输入，并将同一份 JSON 用于实际 HTTP 请求。 */
 export async function serializeBudgetedTextRequest(
   model: ResolvedModelProfile,
-  options: Pick<LLMGenerateOptions, 'maxTokens' | 'allowOutputReduction'>,
+  options: Pick<LLMGenerateOptions, 'maxTokens' | 'allowOutputReduction' | 'maxSerializedInputTokens'>,
   input: object,
   parameters: (maxTokens: number) => object,
   imageTokenAdjustment = 0,
@@ -133,6 +133,9 @@ export async function serializeBudgetedTextRequest(
   const key = await catalogKey(model, model.modelName)
   const sample = calibration.get(key)
   const extraTokens = sample && sample.expiresAt > Date.now() ? sample.extraTokens : 0
+  if (options.maxSerializedInputTokens !== undefined && inputEstimate + extraTokens > options.maxSerializedInputTokens) {
+    throw new LLMRequestBudgetError(t('error.llmContextBudgetExceeded'))
+  }
   const outputTokens = planTextRequestOutput(
     model, inputEstimate + extraTokens, options.maxTokens, options.allowOutputReduction === true,
     // 终检读取主进程的当前能力，忽略配置文件里附带的渲染进程历史快照。

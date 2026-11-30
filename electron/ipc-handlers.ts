@@ -7,6 +7,7 @@ import { registerProjectController } from './controllers/project-controller'
 import { registerFileProjectEditorController } from './controllers/file-project-editor-controller'
 import { registerFSController } from './controllers/fs-controller'
 import { registerLLMController } from './controllers/llm-controller'
+import { registerLearningExperimentController } from './controllers/learning-experiment-controller'
 // 模型管理 v3 T1：凭据层三通道（credential:describe/set/unset）——紧邻 LLM 控制器注册，
 // 它服务的就是 LLM 账户的密钥（当前尚无渲染层调用方，调用方在 T6）
 import { registerCredentialController } from './controllers/credential-controller'
@@ -46,6 +47,7 @@ export function registerIPCHandlers() {
   registerFileProjectEditorController()
   registerFSController()
   registerLLMController()
+  registerLearningExperimentController()
   registerCredentialController() // 模型管理 v3 T1：密钥本体（describe/set/unset）
   registerDatabaseController()
   registerKBController()

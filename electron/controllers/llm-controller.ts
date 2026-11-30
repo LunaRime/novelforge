@@ -22,6 +22,7 @@ import { safeErrorMessage } from '../utils/error-utils'
 import { logger } from '../utils/logger'
 import { guardedHandle } from '../security/ipc-guard'
 import { refreshOutboundProxy } from '../net/proxy-fetch'
+import { interruptPaidLearning } from '../learning/experiment-availability'
 
 const activeStreams = new Map<string, AbortController>()
 
@@ -186,7 +187,7 @@ function withResolvedKey(model: ModelProfile, draft?: string): ResolvedModelProf
 }
 
 /** 生成路径（`llm:generate` / `llm:generate-stream` 共用）取模型配置，密钥已解析 */
-function getModelConfig(modelId: string): ResolvedModelProfile | null {
+export function getModelConfig(modelId: string): ResolvedModelProfile | null {
   const models = loadModelConfigs()
   const model = models.find((m) => m.id === modelId) ?? null
   return model ? withResolvedKey(model) : null
@@ -276,6 +277,7 @@ export function registerLLMController() {
   applyProxyConfig()
 
   guardedHandle('llm:generate', async (_event, request: LLMRequest) => {
+    interruptPaidLearning()
     return llmConcurrencyController.execute(
       async () => {
         applyProxyConfig()
@@ -304,6 +306,7 @@ export function registerLLMController() {
   })
 
   guardedHandle('llm:generate-stream', async (event, requestId: string, request: LLMRequest) => {
+    interruptPaidLearning()
     applyProxyConfig()
     const model = getModelConfig(request.modelId)
     if (!model) return { requestId, started: false }
