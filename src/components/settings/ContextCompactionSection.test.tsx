@@ -105,7 +105,7 @@ describe('ContextCompactionSection', () => {
     act(() => { root.unmount() })
   })
 
-  it('开启开关 + 重置 → 保存时写入 compactionLearning（enabled=true、统计清零）', async () => {
+  it('开启开关并重置时只提交设置意图', async () => {
     invoke = vi.fn(async (ch: string) => {
       if (ch === 'config:get') {
         return {
@@ -135,18 +135,13 @@ describe('ContextCompactionSection', () => {
     act(() => { saveBtn.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
     await act(async () => { await new Promise(r => setTimeout(r, 20)) })
 
-    const payload = invoke.mock.calls.find(c => c[0] === 'config:set')?.[1] as {
-      compaction: unknown
-      compactionLearning: { enabled: boolean; minChangeFactor: number; stats: { compressions: number } }
-    }
-    expect(payload.compaction).toBeTruthy()                    // 保留偏好仍照写
-    expect(payload.compactionLearning.enabled).toBe(true)      // 开关落盘
-    expect(payload.compactionLearning.minChangeFactor).toBe(1) // 重置回默认
-    expect(payload.compactionLearning.stats.compressions).toBe(0)
+    expect(invoke).toHaveBeenCalledWith('config:set', {
+      compaction: { budgetPercent: 80, historyMaxTokens: 6000, minimumChangeTokens: 300, keepBatches: 2 },
+    }, { kind: 'settings', enabled: true, reset: true })
     act(() => { root.unmount() })
   })
 
-  it('已触碰但未重置 → 保存时保留盘上实时统计/规则/倍率（不被 mount 快照覆盖）', async () => {
+  it('只改开关时不传陈旧统计或规则', async () => {
     let getCalls = 0
     invoke = vi.fn(async (ch: string) => {
       if (ch === 'config:get') {
@@ -177,19 +172,10 @@ describe('ContextCompactionSection', () => {
     act(() => { saveBtn.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
     await act(async () => { await new Promise(r => setTimeout(r, 20)) })
 
-    const payload = invoke.mock.calls.find(c => c[0] === 'config:set')?.[1] as {
-      compactionLearning: {
-        enabled: boolean
-        minChangeFactor: number
-        stats: { compressions: number; fidelityWarns: number }
-        rules: Array<{ id: string; active: boolean }>
-      }
-    }
-    expect(payload.compactionLearning.enabled).toBe(true)            // 用户意图生效
-    expect(payload.compactionLearning.stats.compressions).toBe(9)    // 实时统计未被陈旧快照抹掉
-    expect(payload.compactionLearning.stats.fidelityWarns).toBe(2)
-    expect(payload.compactionLearning.minChangeFactor).toBe(1.3)
-    expect(payload.compactionLearning.rules.find(r => r.id === 'keep-characters')!.active).toBe(true)
+    expect(invoke).toHaveBeenCalledWith('config:set', {
+      compaction: { budgetPercent: 80, historyMaxTokens: 6000, minimumChangeTokens: 300, keepBatches: 2 },
+    }, { kind: 'settings', enabled: true, reset: false })
+    expect(getCalls).toBe(1)
     act(() => { root.unmount() })
   })
 

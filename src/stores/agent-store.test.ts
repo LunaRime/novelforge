@@ -22,6 +22,8 @@ import type { AgentConversation } from './agent-store'
 import type { LLMImageInput, ModelProfile } from '../shared/ipc-channels'
 import type { ConversationPilotFork, ConversationPilotRead, ConversationPilotWrite, ConversationPilotWriteResult } from '../shared/conversation-pilot'
 import { providerTextInput } from '../shared/llm-text-input'
+import { changeFixedCompressionRules, readFixedCompressionRules, type FixedCompressionRuleObservation } from '../services/agent/compression-learning'
+import type { GlobalConfig } from '../shared/ipc-channels'
 
 // ===== 意图预路由 mock（A3）：writing-intent / workflow-starter / agent-engine =====
 // locale 不 mock（A4 起真实键已齐备）——意图层断言直接用真实 t() 文案
@@ -129,6 +131,12 @@ const mockInvoke = vi.fn(async (ch: string, ...args: unknown[]) => {
     // §7.1-C2：压缩保留偏好从全局配置读（逐用例覆写 configResponse）
     case 'config:get':
       return configResponse
+    case 'config:observe-compression': {
+      const current = configResponse as Partial<GlobalConfig> | null
+      const result = changeFixedCompressionRules(readFixedCompressionRules(current), args[0] as FixedCompressionRuleObservation)
+      if (result.changed) configResponse = { ...current, fixedCompressionRules: result.state }
+      return result.events
+    }
     // 分卷存储仿真（评审 Minor 7：不仿真就读不出「删了」与「从没写过」的区别）
     case 'fs:agent-archive-original-write': {
       if (!originalWriteSucceeds) return { success: false }
@@ -2497,14 +2505,10 @@ describe('P1-3：regenerateBatchSummary', () => {
     await useAgentStore.getState().regenerateBatchSummary(1)
 
     await vi.waitFor(() => {
-      const writes = mockInvoke.mock.calls
-        .filter(c => c[0] === 'config:set'
-          && (c[1] as Record<string, unknown> | undefined)?.compactionLearning !== undefined)
-        .map(c => (c[1] as {
-          compactionLearning: { stats: { reverts: number; regenerations: number } }
-        }).compactionLearning)
-      expect(writes.some(w => w.stats.reverts === 1)).toBe(true)
-      expect(writes.some(w => w.stats.regenerations === 1)).toBe(true)
+      expect(mockInvoke).toHaveBeenCalledWith('config:observe-compression', { kind: 'revert' })
+      expect(mockInvoke).toHaveBeenCalledWith('config:observe-compression', { kind: 'regeneration' })
+      expect(readFixedCompressionRules(configResponse as GlobalConfig).stats)
+        .toMatchObject({ reverts: 1, regenerations: 1 })
     })
   })
 
@@ -2671,10 +2675,7 @@ describe('自学习压缩 v1：接线', () => {
     expect(prompt).toContain(t('ccr.learnHintKeepCharacters'))
 
     await vi.waitFor(() => {
-      const call = mockInvoke.mock.calls.find(c =>
-        c[0] === 'config:set' && (c[1] as Record<string, unknown> | undefined)?.compactionLearning !== undefined)
-      expect(call).toBeTruthy()
-      const written = (call![1] as { compactionLearning: { stats: { compressions: number }; rules: Array<{ id: string; active: boolean }> } }).compactionLearning
+      const written = readFixedCompressionRules(configResponse as GlobalConfig)
       expect(written.stats.compressions).toBe(1)
       expect(written.rules.find(r => r.id === 'keep-characters')!.active).toBe(true)
     })
@@ -2693,14 +2694,10 @@ describe('自学习压缩 v1：接线', () => {
 
     await useAgentStore.getState().sendMessage('新消息')
 
-    // 断言用**规则名**（i18n 值本身）而非按中文标点切前缀——后者在文案/语言变更下会假失败
-    expect(renderLogMock).toHaveBeenCalledWith('info', 'Agent',
-      expect.stringContaining(t('ccr.ruleKeepCharacters')))
     await vi.waitFor(() => {
-      const call = mockInvoke.mock.calls.find(c =>
-        c[0] === 'config:set' && (c[1] as Record<string, unknown> | undefined)?.compactionLearning !== undefined)
-      const written = (call![1] as { compactionLearning: { rules: Array<{ id: string; active: boolean; evidence: number }> } }).compactionLearning
-      const rule = written.rules.find(r => r.id === 'keep-characters')!
+      expect(renderLogMock).toHaveBeenCalledWith('info', 'Agent',
+        expect.stringContaining(t('ccr.ruleKeepCharacters')))
+      const rule = readFixedCompressionRules(configResponse as GlobalConfig).rules.find(r => r.id === 'keep-characters')!
       expect(rule.active).toBe(true)
       expect(rule.evidence).toBe(2)
     })

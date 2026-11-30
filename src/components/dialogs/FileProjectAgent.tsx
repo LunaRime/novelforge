@@ -16,15 +16,20 @@ export function FileProjectAgent({ token, locator, disabled, editableRevision, o
   const [question, setQuestion] = useState('')
   const [answer, setAnswer] = useState('')
   const [proposal, setProposal] = useState<FileAgentEditProposal>()
+  const [rejectionReason, setRejectionReason] = useState('')
   const [status, setStatus] = useState<'running' | 'cancelling' | 'failed' | 'cancelled'>()
   const current = useRef<AbortController | undefined>(undefined)
   const canApply = proposal?.locator === locator && proposal?.revision === editableRevision
   const busy = status === 'running' || status === 'cancelling'
 
-  function discard() {
+  function discard(byAuthor = false) {
     if (!proposal) return
     setProposal(undefined)
-    void ipc.invoke('project:file-editor-agent-resolve-edit', token, proposal.id, 'discard').catch(error => {
+    setRejectionReason('')
+    // 空理由表示作者主动拒绝。开始新轮或取消请求时只是清理临时提案。
+    const request = byAuthor ? ipc.invoke('project:file-editor-agent-resolve-edit', token, proposal.id, 'discard', rejectionReason.trim())
+      : ipc.invoke('project:file-editor-agent-resolve-edit', token, proposal.id, 'discard')
+    void request.catch(error => {
       renderLog('warn', 'FileProjectAgent', String(error))
     })
   }
@@ -100,11 +105,16 @@ export function FileProjectAgent({ token, locator, disabled, editableRevision, o
           <div><dt>{t('project.fileEditorAgentReplacement')}</dt><dd className="max-h-40 overflow-auto whitespace-pre-wrap break-words">{proposal.replacement || t('project.fileEditorAgentDeletion')}</dd></div>
         </dl>
         {!canApply && <p role="status">{t('project.fileEditorAgentEditStale')}</p>}
+        <label className="flex flex-col gap-1 text-xs">
+          {t('learningP4.rejectionReason')}
+          <Input value={rejectionReason} maxLength={640} disabled={disabled}
+            onChange={event => setRejectionReason(event.target.value)} />
+        </label>
         <div className="flex flex-wrap gap-2">
           <Button type="button" disabled={disabled || !canApply} onClick={() => void resolve(onApply)}>{t('project.fileEditorAgentAccept')}</Button>
           {onStage && <Button type="button" variant="outline" disabled={disabled || !canApply}
             onClick={() => void resolve(onStage)}>{t('project.fileEditorAgentStage')}</Button>}
-          <Button type="button" variant="outline" disabled={disabled} onClick={discard}>{t('project.fileEditorAgentDiscard')}</Button>
+          <Button type="button" variant="outline" disabled={disabled} onClick={() => discard(true)}>{t('project.fileEditorAgentDiscard')}</Button>
         </div>
       </section>}
     </details>

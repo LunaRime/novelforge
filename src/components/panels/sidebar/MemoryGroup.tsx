@@ -33,6 +33,7 @@ import type { MemoryFileMeta } from '../../../services/memory/memory-codec'
 import type { MemoryLoadMode } from '../../../shared/memory-types'
 import { useProjectStore } from '../../../stores/project-store'
 import StoryMemoryLedgerPanel from './StoryMemoryLedgerPanel'
+import ExperienceLearningPanel from '../ExperienceLearningPanel'
 
 interface Props {
   /** 项目路径（项目切换时重载） */
@@ -90,6 +91,7 @@ export default function MemoryGroup({ projectPath }: Props) {
       />
 
       {open && projectPath && !switchingProject && <StoryMemoryLedgerPanel scopeKey={JSON.stringify([projectPath, projectSession])} />}
+      {open && projectPath && !switchingProject && <ExperienceLearningPanel scope="project" scopeKey={JSON.stringify([projectPath, projectSession])} />}
 
       {!open ? null : loadFailed ? (
         /* 错误态与空态必须分开：失败渲染成「暂无记忆」会让用户以为本来就没有 */

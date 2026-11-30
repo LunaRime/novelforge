@@ -6,10 +6,8 @@
  * `keepBatches > 0` 会**释放更旧批次的分卷原文**（该卡片的「恢复原文」随之消失），
  * 故默认 0 = 不裁剪（维持 B 档第二轮「原文永不删」的承诺）。
  *
- * 自学习压缩 v1（实验性，默认关闭）状态写在**独立顶层键** `GlobalConfig.compactionLearning`
- * （config:set 是顶层浅合并——若与 compaction 同键会被本分区的保存覆盖）；
- * 未触碰学习控件时保存不写该键（防用陈旧统计覆盖实时学习结果）；**触碰过**时也只覆盖
- * 「开关」这一个用户可控项（统计/规则/倍率取盘上最新值），除非用户点了「重置」。
+ * 本地固定规则承接旧版统计。设置页只提交开关及重置意图，主进程用盘上最新数据归并。
+ * 额外模型调用由独立的学习设置授权。
  */
 import { useEffect, useState } from 'react'
 import { Minimize2, RefreshCw, Scissors, SkipForward, TriangleAlert, Undo2 } from 'lucide-react'
@@ -26,7 +24,7 @@ import { confirm } from '../ui/Confirm'
 import { renderLog } from '../../services/render-logger'
 import { DEFAULT_COMPACTION_PREFS, resolveCompactionPrefs, type CompactionPrefs } from '../../services/agent/compaction-prefs'
 import {
-  defaultCompressionLearning, resolveCompressionLearning, resetCompressionLearning,
+  defaultCompressionLearning, readFixedCompressionRules, resetCompressionLearning,
   activeRuleLabels, type CompressionLearningState,
 } from '../../services/agent/compression-learning'
 
@@ -42,7 +40,7 @@ export default function ContextCompactionSection() {
   const { t } = useTranslation()
   const [prefs, setPrefs] = useState<CompactionPrefs>(DEFAULT_COMPACTION_PREFS)
   const [learning, setLearning] = useState<CompressionLearningState>(() => defaultCompressionLearning())
-  /** 本轮是否触碰过学习控件——未触碰时保存不写 compactionLearning（防陈旧统计覆盖实时学习结果） */
+  /** 只有用户操作过规则控件才提交设置意图。 */
   const [learningDirty, setLearningDirty] = useState(false)
   /** 用户是否点过「重置学习数据」（保存时按此语义合并，见 save 注释） */
   const [learningReset, setLearningReset] = useState(false)
@@ -54,10 +52,10 @@ export default function ContextCompactionSection() {
     let cancelled = false
     void (async () => {
       try {
-        const cfg = await ipc.invoke('config:get') as { compaction?: unknown; compactionLearning?: unknown } | null
+        const cfg = await ipc.invoke('config:get')
         if (!cancelled) {
           setPrefs(resolveCompactionPrefs(cfg))
-          setLearning(resolveCompressionLearning(cfg?.compactionLearning))
+          setLearning(readFixedCompressionRules(cfg))
         }
       } catch {
         // 读失败 → 用缺省，但**明确告知**（下面显示的不是盘上的值，保存会把默认值写回）
@@ -79,24 +77,10 @@ export default function ContextCompactionSection() {
     try {
       // 钳制口径与读取侧同一真源（resolveCompactionPrefs）：写进去的一定能被读回
       const clamped = resolveCompactionPrefs({ compaction: prefs })
-      const payload: Record<string, unknown> = { compaction: clamped }
-      if (learningDirty) {
-        // 防陈旧覆盖（修复）：本组件只在 mount 时读一次配置，而聊天期间的压缩/截断会实时
-        // `config:set compactionLearning`。若整段写回 mount 快照，会把这段累积的统计/规则抹掉。
-        // 故保存时按**用户意图**合并：
-        // - 点过「重置」→ 统计/规则/倍率清零（保留 UI 当前的开关值）；
-        // - 否则只在**盘上最新状态**之上覆盖「开关」这一个用户可控项，实时统计/规则原样保留。
-        // 读配置失败 → 回落 mount 快照（与修复前行为一致，不阻断保存）。
-        let fresh: CompressionLearningState | null = null
-        try {
-          const cfg = await ipc.invoke('config:get') as { compactionLearning?: unknown } | null
-          fresh = resolveCompressionLearning(cfg?.compactionLearning)
-        } catch { /* 读失败：用 mount 快照 */ }
-        payload.compactionLearning = learningReset
-          ? resetCompressionLearning(learning.enabled)
-          : { ...(fresh ?? learning), enabled: learning.enabled }
-      }
-      const res = await ipc.invoke('config:set', payload) as { success?: boolean } | null
+      const payload = { compaction: clamped }
+      const res = learningDirty
+        ? await ipc.invoke('config:set', payload, { kind: 'settings', enabled: learning.enabled, reset: learningReset })
+        : await ipc.invoke('config:set', payload)
       if (res && res.success === false) throw new Error('config:set failed')
       setPrefs(clamped)
       setLearningDirty(false)
