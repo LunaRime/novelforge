@@ -21,6 +21,7 @@ import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs'
 import { exec } from 'node:child_process'
+import { setLearningInstallPreparing } from '../learning/experiment-availability'
 import { logger } from '../utils/logger'
 import { t } from '../../src/shared/locale'
 import {
@@ -232,6 +233,7 @@ function runInstaller(installerPath: string): void {
     throw new Error(`安装包不存在: ${installerPath}`)
   }
   exec(`"${installerPath}"`, (err) => {
+    setLearningInstallPreparing(false)
     if (err) logger.error('Update', t('log.update.installFailed').replace('{err}', err.message))
   })
 }
@@ -346,9 +348,11 @@ export function registerUpdateController(): void {
       if (!fs.existsSync(installerPath)) {
         return { success: false, error: t('status.noInstaller') }
       }
+      setLearningInstallPreparing(true)
       runInstaller(installerPath)
       return { success: true }
     } catch (err) {
+      setLearningInstallPreparing(false)
       return { success: false, error: safeErrorMessage(err) }
     }
   })

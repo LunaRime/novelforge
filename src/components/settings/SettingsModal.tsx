@@ -40,6 +40,7 @@ import { Switch } from '../ui/Switch'
 import { Disclosure } from '../ui/Disclosure'
 import AutomationSection from './AutomationSection'
 import ContextCompactionSection from './ContextCompactionSection'
+import LearningExperimentSection from './LearningExperimentSection'
 import ThemeSection from './ThemeSection'
 import VectorConfigSection from './VectorConfigSection'
 import DeveloperModeSection from './DeveloperModeSection'
@@ -263,6 +264,7 @@ export default function SettingsModal({ open, onClose }: SettingsModalProps) {
                   <ConcurrencySection />
                   <AutomationSection />
                   <ContextCompactionSection />
+                  <LearningExperimentSection />
                 </div>
               )}
               {section === 'usage' && <UsageStatsView />}

@@ -17,6 +17,7 @@ import { FileChapterContinuation, type ContinuationCommand } from './FileChapter
 import { FileProjectAgent } from './FileProjectAgent'
 import StoryMemoryLedgerPanel from '../panels/sidebar/StoryMemoryLedgerPanel'
 import EvidenceIndexPanel from '../panels/EvidenceIndexPanel'
+import ExperienceLearningPanel from '../panels/ExperienceLearningPanel'
 
 type Opened = ProjectChannels['project:file-editor-open']['return']
 type Workspace = Opened & { path: string; active: string }
@@ -518,6 +519,7 @@ export function FileProjectEditorDialog({ showTrigger = true }: { showTrigger?: 
               {workspace.activation && <p className="text-sm">{t('project.fileEditorActivated')}</p>}
               {workspace.activation && <StoryMemoryLedgerPanel scopeKey={workspace.token} fileToken={workspace.token} disabled={busy || dirty} />}
               {workspace.activation && <EvidenceIndexPanel fileToken={workspace.token} disabled={busy || dirty} />}
+              {workspace.activation && <ExperienceLearningPanel scope="project" scopeKey={workspace.token} fileToken={workspace.token} disabled={busy || dirty} />}
               {indexPending && <p role="status" className="text-sm">{t('project.fileEditorIndexPending')}</p>}
               {workspace.canActivate && <Button variant="outline" disabled={busy || dirty}
                 onClick={() => requestConfirmation('activate')}>{t('project.fileEditorActivate')}</Button>}

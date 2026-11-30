@@ -46,6 +46,8 @@ Open a chapter from the sidebar, select text in the editor, and use the formatti
 | Give AI project context | Search research and story material in a local knowledge base that combines full-text and semantic search. The writing assistant can consult project context, run workflows, and use tools from MCP servers. |
 | Manage models and usage | Use OpenAI-compatible services such as OpenAI and DeepSeek, Gemini, Anthropic, or local Ollama. Assign different models to creative, analytical, and lightweight tasks, and track writing activity, calls, tokens, and cost. |
 
+Project lessons are detected locally and keep their source records. Model-based extraction and compression trials have separate opt-in controls and share a daily spending limit.
+
 Add a provider in the app's model settings and enable the models you want to use. A local Ollama embedding model enables offline semantic search in the knowledge base.
 
 ## Architecture and data

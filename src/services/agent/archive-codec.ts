@@ -8,6 +8,7 @@ import { stripDsmlMarkup } from './dsml-tool-calls'
 import { computePrefixFingerprint } from './prefix-accounting'
 import { MAX_SUB_SESSIONS, MAX_SUBAGENT_MESSAGES, type SubAgentSession } from './subagent/types'
 import { t } from '../../shared/locale'
+import type { CompressionTrialRef } from './compression-strategy'
 
 export interface CompressedBatch {
   batch: number
@@ -33,6 +34,8 @@ export interface CompressedBatch {
   pendingExperience?: LegacyCompactionExperience
   /** 显式压缩的稳定标识和原文恢复锚点，不依赖可能复用的旧批号。 */
   manualCheckpoint?: { id: string; nextMessageId: string; nextMessageOccurrence?: number; originalHash: string }
+  /** 试用批次的标识及回退观察键，不包含原始模型输入。 */
+  compressionTrial?: CompressionTrialRef
   /** P1-2：保真检查结果（实体保留率；旧档案无此字段） */
   fidelity?: { extracted: number; retained: number; ratio: number }
 }

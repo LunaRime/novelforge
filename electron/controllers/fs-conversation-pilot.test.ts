@@ -21,6 +21,11 @@ const { handlers, project, temp, connections } = await vi.hoisted(async () => {
   }
 })
 vi.mock('electron', () => ({}))
+vi.mock('../utils/logger', async original => ({
+  ...await original<typeof import('../utils/logger')>(),
+  // 故障注入会产生警告。测试不启动异步日志流，以免 Windows 清理临时目录时仍在打开文件。
+  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}))
 vi.mock('node:os', async original => {
   const os = await original<typeof import('node:os')>()
   return { ...os, default: { ...os, homedir: () => join(temp, 'isolated-user') } }
@@ -119,6 +124,49 @@ describe('会话账本主进程入口', () => {
     expect(await readFile(archivePath(id), 'utf8')).toBe(original)
   })
 
+
+  test('经验提交后未收确认会幂等重放，隔离其它作品并从删除回执撤回来源', async () => {
+    const root = createProject()
+    const other = createProject()
+    openProject(root)
+    const id = 'experience-outbox-replay'
+    const savedBefore = archive(id, { projectPath: root })
+    expect(await call('fs:agent-archive-write', id, savedBefore)).toEqual({ success: true })
+    const before = await activate(id)
+    const changed = archive(id, {
+      projectPath: root, messages: [
+        { id: 'remember', role: 'user', content: '本书记住 多用短句', createdAt: 2 },
+        { id: 'reply', role: 'assistant', content: '会在本书中使用短句。', createdAt: 3 },
+      ],
+    })
+    const ledger = new DatabaseSync(join(temp, 'home', 'agent-v2', 'sessions.db'))
+    const experience = () => handlers.get('experience:list')!({ sender: { id: 1 } }, 'project')
+    try {
+      ledger.exec(`CREATE TRIGGER fail_experience_ack BEFORE UPDATE OF project_pending ON conversation_experience_scans
+        WHEN NEW.project_pending=0 BEGIN SELECT RAISE(ABORT,'lost acknowledgement'); END`)
+      expect(await call('fs:agent-ledger-write', { source: before.source, operationId: 'remember', archive: changed }))
+        .toMatchObject({ status: 'saved' })
+      expect(ledger.prepare('SELECT project_pending FROM conversation_experience_scans WHERE conversation_id=?').get(id))
+        .toMatchObject({ project_pending: 1 })
+      ledger.exec('DROP TRIGGER fail_experience_ack')
+      expect(await experience()).toMatchObject({
+        completedTurns: 1, entries: [{ status: 'active', action: '多用短句', evidenceRefs: [{ messageId: 'remember' }] }],
+      })
+      expect(ledger.prepare('SELECT project_pending FROM conversation_experience_scans WHERE conversation_id=?').get(id))
+        .toBeUndefined()
+      openProject(other)
+      expect(await experience()).toMatchObject({ completedTurns: 0, entries: [] })
+      openProject(root)
+      const head = await call('fs:agent-ledger-read', id) as Extract<ConversationPilotRead, { status: 'active' }>
+      expect(await call('fs:agent-ledger-write', { source: head.source, operationId: 'withdraw', archive: null }))
+        .toMatchObject({ status: 'saved' })
+      expect(await experience()).toMatchObject({ completedTurns: 0, entries: [{ status: 'stale', evidenceRefs: [] }] })
+    } finally {
+      ledger.close()
+      project.path = null
+      project.db = null
+    }
+  })
   test('只为启用记忆的绑定作品恢复已提交的工作集，记忆故障不丢失聊天回执', async () => {
     const first = createProject()
     const second = createProject()

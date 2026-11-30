@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import { t } from '../shared/locale'
+import { getCurrentLocale, t } from '../shared/locale'
+import { resolveLearningExperimentSettings } from '../shared/learning-experiments'
 import { llmRequestError } from '../shared/llm-request-budget'
 import { useLLMStore } from './llm-store'
 import { useThinkingStore } from './thinking-store'
@@ -11,6 +12,7 @@ import type { AgentProgress } from '../services/agent/progress-tracker'
 import { clearReadState } from '../services/agent/tools/read-file.tool'
 import { registerBuiltinTools } from '../services/agent/tools'
 import { detectWritingIntent, type WritingIntent } from '../services/agent/writing-intent'
+import { readWritingExperience } from '../services/agent/writing-experience'
 import { buildRoleplaySystemPrompt } from '../services/roleplay-prompt'
 import { useCharacterStore } from './character-store'
 import { skillRegistry } from '../services/agent/skill-registry'
@@ -31,11 +33,14 @@ import { computePrefixFingerprint } from '../services/agent/prefix-accounting'
 import {
   resetPrefixBaseline, peekPrefixChange, updatePrefixBaseline, getLastCachedTokens,
 } from '../services/agent/prefix-baseline'
-import { generateConversationSummary } from '../services/agent/ccr-summary'
+import { generateConversationSummary, type SummaryRequestMeasurement } from '../services/agent/ccr-summary'
+import { assessCompressionOutput, type CompressionTrialRef } from '../services/agent/compression-strategy'
+import {
+  measuredCompressionOutput, prepareAutomaticExperiment, recordTrialObservation, runCompressionShadow, sameCompactionOriginal,
+} from '../services/agent/compression-experiment-session'
 import { collectBatchEntities, checkSummaryFidelity, shouldWarnFidelity, type FidelityEntityKind } from '../services/agent/ccr-fidelity'
 import {
-  resolveCompressionLearning, effectiveMinChangeTokens, composeLearningHints, applyCompressionOutcome,
-  recordCompressionRevert, recordCompressionRegeneration, defaultCompressionLearning,
+  readFixedCompressionRules, effectiveMinChangeTokens, composeLearningHints, defaultCompressionLearning,
   type CompressionLearningState,
 } from '../services/agent/compression-learning'
 import { ipc } from '../services/ipc-client'
@@ -320,16 +325,11 @@ function linkParentAbort(controller: AbortController): () => void {
 }
 
 /**
- * 自学习压缩 v1：用户侧反馈事件（移除压缩 / 重生成摘要）——读配置 → 更新统计 → 写回。
- * fire-and-forget：失败不影响主流程；关闭（默认）时零副作用。
+ * 将移除或重生成回执交给主进程，在同一事务式配置写入中累加最新统计。
  */
 async function recordLearningFeedback(kind: 'revert' | 'regeneration'): Promise<void> {
   try {
-    const cfg = await ipc.invoke('config:get') as { compactionLearning?: unknown } | null
-    const state = resolveCompressionLearning(cfg?.compactionLearning)
-    if (!state.enabled) return
-    const res = kind === 'revert' ? recordCompressionRevert(state) : recordCompressionRegeneration(state)
-    if (res.changed) await ipc.invoke('config:set', { compactionLearning: res.state })
+    await ipc.invoke('config:observe-compression', { kind })
   } catch {
     /* 学习统计失败不影响主流程 */
   }
@@ -750,15 +750,18 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       if (get().ledgerSessions.has(source.id)) {
         const checkpoint = candidate?.checkpoint
         const removed = source.compressed?.filter(batch => !patch.compressed?.some(kept => kept.batch === batch.batch))
-          .map(batch => batch.batch)
-        return saveLedgerProjection(source, patch, isCurrent, {
+        const saved = await saveLedgerProjection(source, patch, isCurrent, {
           clearObservation: true,
-          removed,
+          removed: removed?.map(batch => batch.batch),
           added: candidate && { batch: candidate.checkpoint.batch, messages: candidate.originals },
           checkpoint: checkpoint?.manualCheckpoint && candidate && {
             id: checkpoint.manualCheckpoint.id, batch: checkpoint.batch, summary: checkpoint.summary, facts: candidate.facts,
           },
         })
+        if (saved && !candidate && removed?.[0]?.compressionTrial) {
+          void recordTrialObservation(removed[0].compressionTrial, true, false)
+        }
+        return saved
       }
       return saveLegacyCompactionProjection(source, patch, isCurrent, true)
     },
@@ -1016,6 +1019,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
 
     // ===== P0-4: / 命令拦截 =====
     let writingPrompt: string | undefined
+    let writingExperienceTask: 'writing' | 'revision' | undefined
     if (trimmedContent.startsWith('/')) {
       const { command, args } = parseSlashCommand(trimmedContent)
       if (command) {
@@ -1072,6 +1076,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
             // 新增写作命令只为当前回复注入任务和本地阅读权限。
             const entry = writingSlashCommands[command.name]
             writingPrompt = t(entry.prompt).replace('{args}', () => args || t('cmd.currentContext'))
+            if (command.name !== 'recap') writingExperienceTask = command.name === 'review' ? 'revision' : 'writing'
             break
           }
           case 'status': {
@@ -1250,6 +1255,11 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       }, runtime)
       const systemAdditions: string[] = []
       if (writingPrompt) systemAdditions.push(writingPrompt)
+      if (writingExperienceTask && !currentConv.roleplayCharacter) {
+        const preference = await readWritingExperience(writingExperienceTask, projectSource.project?.path ?? null)
+        if (!projectSource.isCurrent()) throw new Error(t('error.requestCancelled'))
+        if (preference) systemAdditions.push(preference)
+      }
 
       // ===== 角色试演注入：会话绑定角色卡时以角色身份回复（OOC 约束在 roleplay prompt 内） =====
       if (currentConv.roleplayCharacter) {
@@ -1363,10 +1373,10 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       const initialHistoryInput = historyInput(preCompressMessages)
       let useAutomaticRecall = true
       let summarySection = systemSegments.memoryM1
-      const buildSystem = (memoryM1: string) => [
-        assembleFinalPrompt({ ...systemSegments, memoryM1, autoRecall: useAutomaticRecall ? systemSegments.autoRecall : '' }),
+      const buildSystem = (memoryM1: string, withRecall = useAutomaticRecall) => [
+        assembleFinalPrompt({ ...systemSegments, memoryM1, autoRecall: withRecall ? systemSegments.autoRecall : '' }),
         ...systemAdditions,
-        ...(useAutomaticRecall && retrievedContext ? [retrievedContext] : []),
+        ...(withRecall && retrievedContext ? [retrievedContext] : []),
       ].join('\n\n')
       let systemPrompt = buildSystem(summarySection)
       const planFirstRequest = (wireHistory: number) => inputLimits && meter
@@ -1392,14 +1402,18 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       }
       // 自学习压缩 v1（默认关闭）：与 compaction 同一次 config:get 读取，零新增 IPC
       let learning: CompressionLearningState = defaultCompressionLearning()
+      let paidStrategy = false
+      let scheduleShadow: ((isCurrent: () => boolean) => Promise<void>) | undefined
       if (totalHistoryTokens > COMPACTION_HISTORY_MIN_TOKENS) {
         try {
-          const cfg = await ipc.invoke('config:get') as { compaction?: unknown; compactionLearning?: unknown } | null
+          const cfg = await ipc.invoke('config:get')
           prefs = resolveCompactionPrefs(cfg, {
             ...DEFAULT_COMPACTION_PREFS,
             budgetPercent: contextPolicy.historyPercent,
           })
-          learning = resolveCompressionLearning(cfg?.compactionLearning)
+          learning = readFixedCompressionRules(cfg)
+          const trialSettings = resolveLearningExperimentSettings(cfg?.learningExperiments)
+          paidStrategy = trialSettings.paidStrategy && trialSettings.dailyLimitUsdMicros !== 0
         } catch { /* 读配置失败：用缺省（与旧行为逐字一致），不阻断对话 */ }
       }
       // 自学习压缩：有效最小降幅 = 用户值 × 学习倍率（关闭时逐字等于用户值）
@@ -1441,18 +1455,72 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
               && matchesSource(state.conversations.find(c => c.id === convId))
           }
           if (!isSourceCurrent()) throw new Error(t('ccr.regenerateSourceChanged'))
-          const summary = await generateConversationSummary({
-            oldSummary: source.rollingSummaryInvalidated ? '' : source.rollingSummary ?? '',
-            batch,
-            modelId,
-            // 自学习压缩：激活规则的保留/省略提示（关闭或无激活规则 → 空数组，prompt 逐字同引入前）
-            hints: composeLearningHints(learning),
-            // W1 批 2：生成长度指令与注入上限同源（强档 400 / 弱档 200），避免"死额度"
-            maxTokens: contextPolicy.m1BudgetTokens,
-            isSourceCurrent,
-            collectFacts: value => { facts = value },
-          })
+          const oldSummary = source.rollingSummaryInvalidated ? '' : source.rollingSummary ?? ''
+          const hints = composeLearningHints(learning)
           const batchTokens = batch.reduce((sum, m) => sum + messageTokens(m), 0)
+          const summaryModel = runtime.models.snapshot().models.find(model => model.id === summaryModelId)
+          const strategyLocale = getCurrentLocale()
+          const exp = paidStrategy && usesLedger && chatModel && summaryModel && inputLimits && meter
+            ? await prepareAutomaticExperiment({
+              enabled: true, source: get().ledgerSessions.get(convId)?.source, batch, previousSummary: oldSummary,
+              model: chatModel, summaryModel, hints, outputLimit: contextPolicy.m1BudgetTokens,
+              downstreamLimit: inputLimits.hard, taskAnchor: userMsg.content, taskId: userMsg.id,
+              taskKind: writingExperienceTask ?? 'conversation', locale: strategyLocale,
+              isCurrent: isSourceCurrent,
+            }, () => ipc.invoke('config:compression-strategy')).catch(() => null)
+            : null
+          const measurements: SummaryRequestMeasurement[] = []
+          const generateSummary = (maxTokens: number, observe = !!exp) => generateConversationSummary({
+            oldSummary, batch, modelId, hints, maxTokens, isSourceCurrent,
+            collectFacts: value => { facts = value },
+            experiment: observe ? { measure: value => { measurements.push(value) } } : undefined,
+          })
+          const withRecall = useAutomaticRecall
+          const countRest = historyInput(continuation ? rest.filter(message => continuation.sentById.has(message.id)) : rest)
+          const countDownstream = (text: string) => (meter?.requiredInput(buildSystem(
+            buildRollingSummarySection({ rollingSummary: text }, contextPolicy.m1BudgetTokens), withRecall,
+          )) ?? 0) + countRest + (continuation?.requiredExtraInput ?? 0)
+          let compressionTrial: CompressionTrialRef | undefined
+          let trialSummary: string | undefined
+          if (exp?.choice.trialId && isSourceCurrent()) {
+            const trial = { poolKey: exp.poolKey, trialId: exp.choice.trialId,
+              observationId: exp.frozen.sourceManifestHash, taskId: exp.taskId }
+            let passed = false
+            let observed = false
+            try {
+              // 即使试用失败后需要回退，候选调用也已经从独立额度预留，不会绕开每日限制。
+              const result = await ipc.invoke('learning-experiment:run', {
+                kind: 'strategy', sourceKey: exp.frozen.sourceManifestHash, modelId: summaryModelId,
+                input: exp.candidatePrompt, maxOutputTokens: exp.candidateLimit,
+                trial: { poolKey: trial.poolKey, trialId: trial.trialId, taskId: trial.taskId },
+              })
+              if (result.status === 'failed') observed = isSourceCurrent()
+              if (result.status === 'completed') {
+                const candidate = result.content
+                const state = await ipc.invoke('config:compression-strategy')
+                const allowed = state?.pools[trial.poolKey]
+                if (isSourceCurrent() && allowed?.trialId === trial.trialId && allowed.phase !== 'baseline') {
+                  observed = true
+                  passed = !!result.usage && countDownstream(candidate) < countDownstream(oldSummary) + historyInput(batch)
+                    && batchTokens - estimateTokens(candidate) >= effectiveMinChange
+                    && assessCompressionOutput(exp.frozen, measuredCompressionOutput(
+                      exp, 'candidate-v1', candidate, countDownstream(candidate),
+                      { usage: result.usage, elapsedMs: result.elapsedMs }, sameCompactionOriginal(exp.frozen, batch),
+                    )).issues.length === 0
+                  if (passed) {
+                    trialSummary = candidate
+                    compressionTrial = trial
+                    // 试用摘要可用于当前会话。经验账本只接已核验原文和正式观察。
+                  }
+                }
+              }
+            } catch {
+              // 提供方失败只在同一来源和试用仍有效时记为失败，随后回到普通摘要。
+              observed = isSourceCurrent()
+            }
+            if (observed && !passed) await recordTrialObservation(trial, false, false)
+          }
+          const summary = trialSummary ?? await generateSummary(exp?.baselineLimit ?? contextPolicy.m1BudgetTokens)
 
           // ===== B5 副作用回执：**头插**进摘要（评审 I6）=====
           // 尾部会被 M1 注入的 300-token 保头截断整段吃掉 → 防重放内容到不了模型
@@ -1528,6 +1596,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
             changeTokens,
             dependencyHash,
             manualCheckpoint: checkpoint,
+            compressionTrial,
             pendingExperience: !usesLedger && facts.length
               ? legacyCompactionExperience(convId, computePrefixFingerprint(originalData), facts) : undefined,
             // P1-2：保真检查结果（批次卡标注「可能丢细节」+ 自学习信号源）
@@ -1557,6 +1626,33 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
           compressionSucceeded = true
           compressionGainRatio = batchTokens > 0 ? changeTokens / batchTokens : undefined
           const persisted = usesLedger ? Promise.resolve(true) : get().persistCurrent(convId)
+          if (exp && checkpoint) {
+            const verifyOriginal = async () => {
+              const original = await readBatchOriginal(convId, batchNum)
+              return original !== null && sameCompactionOriginal(exp.frozen, original)
+            }
+            if (compressionTrial) {
+              const trial = compressionTrial
+              void verifyOriginal().then(recovered =>
+                recordTrialObservation(trial, recovered, recovered)).catch(() => recordTrialObservation(trial, false, false))
+            } else if (measurements.length === 1 && exp.choice.strategy === 'baseline-v1') {
+              const measurement = measurements[0]
+              scheduleShadow = async isCurrent => {
+                const recovered = await verifyOriginal()
+                const baseline = measuredCompressionOutput(exp, 'baseline-v1', summaryWithReceipts,
+                  countDownstream(summaryWithReceipts), measurement, recovered)
+                await runCompressionShadow(exp, baseline, countDownstream, () => isCurrent() && getCurrentLocale() === strategyLocale
+                  && resolveChatModelId(source) === modelId && (runtime.models.forPurpose('summarize') ?? modelId) === summaryModelId
+                  && runtime.models.snapshot().models.find(model => model.id === summaryModelId) === summaryModel,
+                onChange => {
+                  const chat = useAgentStore.subscribe(onChange)
+                  const project = useProjectStore.subscribe(onChange)
+                  const models = useLLMStore.subscribe(onChange)
+                  return () => { chat(); project(); models() }
+                })
+              }
+            }
+          }
 
           // 用户配置保留上限时，等新归档确认后再释放旧分卷，避免重启读到悬空引用。
           if (pruneCount > 0) {
@@ -1666,14 +1762,10 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
           .replace('{tokens}', String(panelHistoryTokens - historyTokens)))
       }
 
-      // ===== 自学习压缩（v1）：事件驱动更新（TACO 式本地规则引擎；默认关闭时零副作用） =====
-      // 信号全部来自本轮已发生事件（跳过 / 截断 / 保真缺失），零新增 LLM 调用；
-      // 只在状态真的变化时写回配置（纯截断计数不单独触发——防长对话每轮 config:set），
-      // 每条决策经 renderLog 留痕（LogsView 可回放「学习器何时改了什么」）
+      // 固定规则只学习本轮已发生的事件，采用主进程中的最新开关和计数。
       const recordCompressionOutcome = () => {
-        if (get().ledgerSessions.has(convId) || !learning.enabled || mySeq !== generationSeq
-          || (!compressionAttempted && droppedMessages === 0)) return
-        const update = applyCompressionOutcome(learning, {
+        if (!learning.enabled || mySeq !== generationSeq || (!compressionAttempted && droppedMessages === 0)) return
+        void ipc.invoke('config:observe-compression', { kind: 'outcome', value: {
           attempted: compressionAttempted,
           skipped: compressionSkipped,
           success: compressionSucceeded,
@@ -1681,13 +1773,11 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
           missingKinds: fidelityMissingKinds,
           fidelityWarned,
           truncationDropped: droppedMessages,
+        } }).then(events => {
+          for (const event of events) renderLog('info', 'Agent', event.message)
+        }).catch(() => {
+          console.warn('[Agent] 固定压缩规则写入失败')
         })
-        if (update.changed) {
-          void ipc.invoke('config:set', { compactionLearning: update.state }).catch(() => {
-            console.warn('[Agent] 自学习压缩状态写入失败')
-          })
-          for (const ev of update.events) renderLog('info', 'Agent', ev.message)
-        }
       }
 
       // 记录裁剪前后的本地历史估算。厂商回报在请求结束后单独记录。
@@ -2066,6 +2156,9 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
                 if (!saved || !source || !isCurrent()) return
                 requestIdleCallback(() => {
                   if (!isCurrent()) return
+                  const trial = scheduleShadow
+                  scheduleShadow = undefined
+                  if (trial && navigator.onLine) void trial(isCurrent).catch(() => { /* 试验失败保留基线 */ })
                   const phase = planFirstRequest(historyInput(source.messages))?.stage
                   if (phase !== 'prepare' && phase !== 'compact') return
                   const range = planClosedCompactionRange(source.messages)
@@ -2544,6 +2637,9 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
         const removed = conv.compressed?.slice(conv.compressed.indexOf(target)).map(item => item.batch)
         if (!await saveLedgerProjection(conv, patch, isCurrent, { removed, clearObservation: true })) {
           toast.error(t('ccr.commandArchiveFailed'))
+        } else if (target.compressionTrial) {
+          // 主动恢复原文记为试用的负反馈，使用原检查点标识去重。
+          void recordTrialObservation(target.compressionTrial, true, false)
         }
       } catch (error) {
         toast.error(error instanceof Error ? error.message : t('ccr.regenerateNoOriginal'))
@@ -2634,8 +2730,8 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     // 读配置失败 → 不带提示生成（与引入前逐字一致），不阻断。
     let hints: string[] = []
     try {
-      const cfg = await ipc.invoke('config:get') as { compactionLearning?: unknown } | null
-      hints = composeLearningHints(resolveCompressionLearning(cfg?.compactionLearning))
+      const cfg = await ipc.invoke('config:get')
+      hints = composeLearningHints(readFixedCompressionRules(cfg))
     } catch { /* 读配置失败：不带提示（降级） */ }
     if (!isSourceCurrent()) return reportSourceChanged()
 

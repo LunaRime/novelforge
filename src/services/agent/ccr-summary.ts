@@ -1,7 +1,8 @@
 import { planRequestBudget, RuntimeScopeChanged } from '../../core'
 import { getAgentRuntimePorts, type AgentRuntimePorts } from './runtime-ports'
 import type { AgentMessage } from '../../shared/agent-conversation'
-import type { ModelProfile } from '../../shared/ipc-channels'
+import type { ModelProfile, TokenUsage } from '../../shared/ipc-channels'
+import { learningStrategySystemPrompt } from '../../shared/learning-experiments'
 import { t } from '../../shared/locale'
 import { MAX_TOKENS_CAP } from '../../shared/llm-constants'
 import { snapshotModelRequestLimits } from '../../shared/llm-request-budget'
@@ -54,7 +55,21 @@ export const SUMMARY_DEFAULT_MAX_TOKENS = 250
 // 限制单次压缩作业的费用。常规 Agent 聊天步数由自己的执行策略管理。
 const MAX_SUMMARY_CALLS = 32
 const textEncoder = new TextEncoder()
-const summaryMessages = (content: string) => [{ role: 'user' as const, content }]
+export const summaryMessages = (content: string, experimental = false) => [
+  ...(experimental ? [{ role: 'system' as const, content: learningStrategySystemPrompt }] : []),
+  { role: 'user' as const, content },
+]
+
+export function serializeCcrSummaryBatch(batch: readonly AgentMessage[]): string {
+  return batch
+    .map(m => `${m.role === 'user' ? t('ccr.roleUser') : t('ccr.roleAssistant')}: ${m.content}${m.images?.length ? `\n${t('agent.historyImageOmitted')}` : ''}`)
+    .join('\n\n')
+}
+
+export interface SummaryRequestMeasurement {
+  usage?: TokenUsage
+  elapsedMs: number
+}
 
 /**
  * 计算 JSON 字符串中单个码点的 UTF-8 长度。保留转义开销和 Unicode 边界，
@@ -96,10 +111,10 @@ export async function generateConversationSummary(opts: {
   collectFacts?: (facts: readonly string[]) => void
   /** 手动候选记录费用和焦点；是否提取事务候选由 collectFacts 决定。 */
   manual?: { focus?: string; onUsage: (cost: number | null) => void }
+  /** 获得独立授权的试验与活动摘要共用消息结构。 */
+  experiment?: { measure: (measurement: SummaryRequestMeasurement) => void }
 }): Promise<string> {
-  const batchText = opts.batch
-    .map(m => `${m.role === 'user' ? t('ccr.roleUser') : t('ccr.roleAssistant')}: ${m.content}${m.images?.length ? `\n${t('agent.historyImageOmitted')}` : ''}`)
-    .join('\n\n')
+  const batchText = serializeCcrSummaryBatch(opts.batch)
   // 先解析压缩路由，再取该模型的窗口。缺少压缩路由时沿用调用方模型。
   const { models } = getAgentRuntimePorts()
   const mid = models.forPurpose('summarize') ?? opts.modelId
@@ -127,13 +142,14 @@ export async function generateConversationSummary(opts: {
     // 先为固定指令、旧摘要、学习提示及消息封套留足空间，剩余额度才可装入原文。
     // 用厂商适配器相同的文本封套估算 UTF-8 字节，主进程在实际发送前复核。
     const base = buildCcrSummaryPrompt(rolling, '', opts.hints, outputTokens, manualPrompt)
-    const requiredInputTokens = textEncoder.encode(JSON.stringify(providerTextInput(model?.protocol, summaryMessages(base)))).byteLength
+    const requiredInputTokens = textEncoder.encode(JSON.stringify(providerTextInput(model?.protocol, summaryMessages(base, !!opts.experiment)))).byteLength
     const { fits, remainingInputTokens } = planRequestBudget(capability, { ...budgetOptions, requiredInputTokens })
     const end = findChunkEnd(batchText, offset, remainingInputTokens)
     if (!fits || (end === offset && offset < batchText.length)) throw new Error(t('ccr.requestTooLarge'))
 
     const prompt = buildCcrSummaryPrompt(rolling, batchText.slice(offset, end), opts.hints, outputTokens, manualPrompt)
-    const response = await requestSummary(models, mid, model, prompt, outputTokens)
+    const response = await requestSummary(models, mid, model, prompt, outputTokens, !!opts.experiment)
+    opts.experiment?.measure(response.measurement)
     rolling = response.content
     opts.manual?.onUsage(response.cost)
     if (!rolling.trim()) throw new Error(t('ccr.emptySummary'))
@@ -156,9 +172,10 @@ async function requestSummary(
   model: ModelProfile | undefined,
   prompt: string,
   maxTokens: number,
-): Promise<{ content: string; cost: number | null }> {
+  experimental: boolean,
+): Promise<{ content: string; cost: number | null; measurement: SummaryRequestMeasurement }> {
   const startTime = Date.now()
-  const response = await models.generate(summaryMessages(prompt), mid, { temperature: 0.2, priority: 12, maxTokens })
+  const response = await models.generate(summaryMessages(prompt, experimental), mid, { temperature: 0.2, priority: 12, maxTokens })
   const duration = Date.now() - startTime
   const usage = response.usage
 
@@ -199,5 +216,5 @@ async function requestSummary(
     // 日志失败不影响压缩主流程
   }
 
-  return { content: response.content, cost }
+  return { content: response.content, cost, measurement: { usage, elapsedMs: duration } }
 }

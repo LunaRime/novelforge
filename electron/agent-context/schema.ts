@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 
 // 独立会话库使用自己的 application_id 和版本，不占用作品库的 user_version。
 const APPLICATION_ID = 0x4e464147
-export const CONVERSATION_SCHEMA_VERSION = 4
+export const CONVERSATION_SCHEMA_VERSION = 5
 
 export function withConversationTransaction<T>(db: DatabaseSync, work: () => T): T {
   db.exec('BEGIN IMMEDIATE')
@@ -35,6 +35,7 @@ export function migrateConversationSchema(db: DatabaseSync): void {
     if (version < 2) db.exec(CONVERSATION_SCHEMA_V2)
     if (version < 3) db.exec(CONVERSATION_SCHEMA_V3)
     if (version < 4) db.exec(CONVERSATION_SCHEMA_V4)
+    if (version < 5) db.exec(CONVERSATION_SCHEMA_V5)
   })
 }
 
@@ -158,4 +159,19 @@ const CONVERSATION_SCHEMA_V4 = `
     FOREIGN KEY (conversation_id, branch_id, checkpoint_id) REFERENCES conversation_checkpoints ON DELETE CASCADE
   ) STRICT;
   PRAGMA user_version = 4;
+`
+
+const CONVERSATION_SCHEMA_V5 = `
+  CREATE TABLE IF NOT EXISTS conversation_experience_scans (
+    conversation_id TEXT NOT NULL PRIMARY KEY REFERENCES conversation_pilots(conversation_id) ON DELETE CASCADE,
+    project_id TEXT,
+    source_revision INTEGER NOT NULL CHECK (source_revision >= 0),
+    project_pending INTEGER NOT NULL CHECK (project_pending IN (0,1)),
+    profile_pending INTEGER NOT NULL CHECK (profile_pending IN (0,1))
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS conversation_experience_project
+    ON conversation_experience_scans(project_id,conversation_id) WHERE project_pending=1;
+  CREATE INDEX IF NOT EXISTS conversation_experience_profile
+    ON conversation_experience_scans(conversation_id) WHERE profile_pending=1;
+  PRAGMA user_version = 5;
 `

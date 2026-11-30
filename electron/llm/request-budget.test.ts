@@ -78,6 +78,19 @@ describe.each(cases)('$protocol 发送前请求预算', ({ protocol, provider, i
     vi.mocked(proxyFetch).mockReset().mockImplementation(async () => Response.json(response))
   })
 
+  it('付费试验实际只发一次且拒绝重定向，独立封套额度越界时零请求', async () => {
+    const callbacks = { ...stream(), maxSerializedInputTokens: inputBytes - 1, singleAttempt: true as const }
+    await provider.generateStream(model, messages, callbacks)
+    expect(callbacks.onError).toHaveBeenCalledWith(expect.any(String), 'context_budget_exceeded')
+    expect(proxyFetch).not.toHaveBeenCalled()
+
+    vi.mocked(proxyFetch).mockImplementation(async () => new Response('temporary', { status: 503 }))
+    const within = { ...stream(), maxSerializedInputTokens: inputBytes, singleAttempt: true as const }
+    await provider.generateStream(model, messages, within)
+    expect(within.onError).toHaveBeenCalledOnce()
+    expect(proxyFetch).toHaveBeenCalledOnce()
+    expect(vi.mocked(proxyFetch).mock.lastCall?.[1]).toMatchObject({ redirect: 'error', signal: within.signal })
+  })
   it('原生图片和已闭合工具对进入同一出站预算，工具定义过大时零网络调用', async () => {
     const richModel = { ...model, contextWindow: 32768, inputTypes: ['text', 'image'] as ResolvedModelProfile['inputTypes'] }
     const rich: LLMInputMessage[] = [

@@ -2,6 +2,7 @@ import { t } from '../../shared/locale'
 import type { FileAgentEditProposal } from '../../shared/ipc-channels'
 import { useLLMStore } from '../../stores/llm-store'
 import { runAgentLoop } from '../agent/agent-engine'
+import { readWritingExperience } from '../agent/writing-experience'
 import { buildAgentTool, createToolRegistry } from '../agent/tool-registry'
 import { ipc } from '../ipc-client'
 import { requestStreamText } from '../llm/request-stream-text'
@@ -86,7 +87,10 @@ export async function askFileProjectAgent(token: string, locator: string | undef
   }))
   const tools = createToolRegistry(definitions)
   const source = locator ? `\n${t('project.fileEditorAgentCurrentDocument').replace('{locator}', () => locator)}` : ''
-  const prompt = appendOutputLanguage(`${t('project.fileEditorAgentPrompt')}${source}\n\n${tools.generateToolPrompt()}`)
+  const preference = editable ? await readWritingExperience('revision', null, token) : ''
+  signal.throwIfAborted()
+  const prompt = appendOutputLanguage([t('project.fileEditorAgentPrompt') + source, preference, tools.generateToolPrompt()]
+    .filter(Boolean).join('\n\n'))
   let answer = ''
   let error: string | undefined
   try {

@@ -13,6 +13,7 @@ test('uses scoped manuscript and planning context and rejects a cancelled contin
   const source = { chapterId: 'ch_12345678', revision: 'source revision' }
   const context = { previous: 'Ending $&', settings: { worldSetting: 'World' }, blueprint: { keyEvents: 'Cross the river' }, contextRevision: 'hash' }
   invoke.mockResolvedValueOnce(context).mockResolvedValueOnce({ context: 'Verified evidence' })
+    .mockResolvedValueOnce({ preferences: ['use short sentences'], revision: 'lesson-revision' })
   await expect(generateFileChapterContinuation({ token: 'session', source, number: 7, title: 'A title', guidance: 'Follow the river' }, run.signal))
     .rejects.toMatchObject({ name: 'AbortError' })
   expect(model).toHaveBeenCalledExactlyOnceWith('draft_chapter')
@@ -21,6 +22,8 @@ test('uses scoped manuscript and planning context and rejects a cancelled contin
   expect(signal).toBe(run.signal)
   expect(invoke).toHaveBeenNthCalledWith(1, 'project:file-editor-continuation-context', 'session', 7, source)
   expect(invoke).toHaveBeenNthCalledWith(2, 'retrieval-v2:query', expect.objectContaining({ purpose: 'continue', acceptedThroughSeq: 6 }), 'session')
+  expect(invoke).toHaveBeenNthCalledWith(3, 'experience:active', 'writing', null, 'session')
+  expect(payload.messages[0].content).toContain('use short sentences')
   expect(JSON.parse(payload.messages[1].content)).toEqual({ number: 7, title: 'A title', previous: context.previous,
     settings: context.settings, blueprint: context.blueprint, guidance: 'Follow the river', storyEvidence: 'Verified evidence' })
 })

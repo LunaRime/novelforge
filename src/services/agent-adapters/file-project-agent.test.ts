@@ -33,7 +33,8 @@ test('an editable Agent uses the revision it actually read and only prepares a p
   const locator = 'doc://chapter/ch_abcdef12'
   const tool = (name: string, args: object) => `<tool_call>${JSON.stringify({ name, arguments: args })}</tool_call>`
   const proposal = { id: 'proposal', locator, revision: 'read revision', original: 'old text', replacement: 'new text' }
-  mocks.invoke.mockResolvedValueOnce({ locator, content: 'old text', nextOffset: null, totalChars: 8, revision: 'read revision' })
+  mocks.invoke.mockResolvedValueOnce({ preferences: ['use short sentences'], revision: 'experience-revision' })
+    .mockResolvedValueOnce({ locator, content: 'old text', nextOffset: null, totalChars: 8, revision: 'read revision' })
     .mockResolvedValueOnce(proposal)
   mocks.generate.mockResolvedValueOnce(tool('propose_edit', { file_path: locator, original: 'old text', replacement: 'wrong' }))
     .mockResolvedValueOnce(tool('read_file', { file_path: locator }))
@@ -42,7 +43,9 @@ test('an editable Agent uses the revision it actually read and only prepares a p
   await expect(askFileProjectAgent('session', locator, 'Revise it', new AbortController().signal, true))
     .resolves.toMatchObject({ proposal })
   expect(mocks.invoke.mock.calls).toEqual([
+    ['experience:active', 'revision', null, 'session'],
     ['project:file-editor-agent-read', 'session', locator, 0, undefined],
     ['project:file-editor-agent-propose-edit', 'session', locator, 'read revision', 'old text', 'new text'],
   ])
+  expect(JSON.stringify(mocks.generate.mock.calls[0][0].messages)).toContain('use short sentences')
 })

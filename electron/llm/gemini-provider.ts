@@ -140,6 +140,7 @@ export class GeminiProvider implements ILLMProvider {
         },
         body: prepared.body,
         signal: opts.signal,
+        ...(opts.singleAttempt ? { redirect: 'error' } : {}),
       })
 
       if (!res.ok) {
@@ -224,7 +225,7 @@ export class GeminiProvider implements ILLMProvider {
       if (!fullText.trim() && !toolCalls.length) { opts.onError(t('error.llmEmptyResponse')); return }
       if (toolCalls.length) opts.onDone(fullText, usage, toolCalls)
       else opts.onDone(fullText, usage)
-    }).catch((error) => {
+    }, { maxRetries: opts.singleAttempt ? 0 : undefined }).catch((error) => {
       // withStreamRetry 重试耗尽后的最终错误处理
       if (error instanceof LLMRequestBudgetError || error instanceof LLMNativeInputError) {
         opts.onError(error.message, error.code)

@@ -8,6 +8,7 @@ import { ipc } from '../../ipc-client'
 import { draftUri } from '../../vela-protocol'
 import { captureDraftProject } from '../../draft-index'
 import { getActiveStyle, appendWritingStyle } from '../../agent/style-registry'
+import { readWritingExperience } from '../../agent/writing-experience'
 import {
   DIR_PROMPTS
 } from '../../../shared/project-paths'
@@ -246,7 +247,10 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
 
     // staticContext：架构入 system 前缀（同项目连续调用缓存命中 + 模型遵从度更高）
     // 注意：必须传注入后的 prompt 字符串而非 builder —— callLLMWithBuilder 会重新 build() 丢失防缺陷注入
-    const draftText = await this.callLLM(prompt, promptBuilder.getSystemRole(), callbacks, { staticContext: architecture, purpose: 'draft_chapter' })
+    const preference = await readWritingExperience('writing', project.path)
+    assertProject()
+    const systemRole = [promptBuilder.getSystemRole(), preference].filter(Boolean).join('\n\n')
+    const draftText = await this.callLLM(prompt, systemRole, callbacks, { staticContext: architecture, purpose: 'draft_chapter' })
     const cleanDraftText = this.stripThinkingTags(draftText)
 
     // 落于数据库（wordCount 用统一"有效字数"口径：汉字 + 英文单词，非 length）

@@ -14,6 +14,7 @@ import { migrateConversationSchema, withConversationTransaction } from './schema
 import { legacyPilotView, parsePilotArchive, pilotArchiveEvents, pilotForkView, recoverPilotOriginalView, rehashPilotOriginals, verifyPilotCheckpoint } from './pilot-archive'
 import { collectPilotLegacyToolReferences, collectPilotToolReferences, rewritePilotToolReferences, type PilotLegacyToolResultReference } from './pilot-tool-references'
 import type { ConversationPilotFork, ConversationPilotRead, ConversationPilotWrite, ConversationPilotWriteResult } from '../../src/shared/conversation-pilot'
+import type { ExperienceScope } from '../../src/shared/experience-learning'
 import { getAgentResultHash, isAgentResultConversationId, isAgentResultSourceHash, type AgentResultReference } from '../../src/shared/agent-result-reference'
 import { computePrefixFingerprint } from '../../src/shared/agent-record-fingerprint'
 
@@ -26,6 +27,7 @@ type LegacyImportRow = { manifest_json: string; manifest_hash: string }
 type PilotRow = { branch_id: string; archive_ref: string; originals_ref: string | null; deleted: number }
 type PilotOriginalsRef = ConversationBlobRef & { batches?: Record<string, ConversationBlobRef> }
 type PilotToolVerifier = (reference: AgentResultReference | PilotLegacyToolResultReference) => Buffer | null
+export type ExperienceScan = { id: string; projectId: string | null; revision: number }
 
 type CheckpointStageResult = { status: 'staged' | 'already-staged' | 'invalid-source' | 'unavailable-blob' | 'conflict' }
 type ActiveCheckpoint = CheckpointIntent & { committedRevision: number }
@@ -293,6 +295,7 @@ export class ConversationRepository implements ConversationCheckpointPort {
     this.db.prepare('INSERT INTO conversation_pilots VALUES (?, ?, ?, ?, ?, ?, 0)')
       .run(id, source.branchId, JSON.stringify(archiveRef), originalsRef, view.title, view.updatedAt)
     this.savePilotToolRefs(id, tools.refs)
+    this.enqueueExperienceScan(source)
     for (const candidate of pendingFacts) {
       const bytes = this.readBlob(candidate.original)
       // 清单引用校验完整 SHA-256，再与生成候选时记录的旧档指纹对照。
@@ -307,6 +310,41 @@ export class ConversationRepository implements ConversationCheckpointPort {
   private enqueueExperience(source: ChatBranchSnapshot, checkpointId: string, facts: readonly string[]): void {
     if (facts.length > 0) this.db.prepare('INSERT INTO conversation_experience_outbox VALUES (?, ?, ?, ?, ?)')
       .run(source.conversationId, checkpointId, source.projectId, source.revision, JSON.stringify([...new Set(facts)]))
+  }
+
+  /** 会话提交与投递水位同事务。覆盖待投递旧水位，由最终原文重算证据和撤回。 */
+  private enqueueExperienceScan(source: ChatBranchSnapshot): void {
+    this.db.prepare(`INSERT INTO conversation_experience_scans VALUES (?,?,?,?,1)
+      ON CONFLICT(conversation_id) DO UPDATE SET source_revision=excluded.source_revision,
+        project_pending=excluded.project_pending,profile_pending=1`)
+      .run(source.conversationId, source.projectId, source.revision, Number(source.projectId !== null))
+  }
+
+  pendingExperienceScans(scope: ExperienceScope, projectId?: string, limit = 32): ExperienceScan[] {
+    const params = scope === 'project' ? [projectId ?? '', limit] : [limit]
+    const sql = scope === 'project'
+      ? 'SELECT conversation_id,project_id,source_revision FROM conversation_experience_scans WHERE project_pending=1 AND project_id=? ORDER BY conversation_id LIMIT ?'
+      : 'SELECT conversation_id,project_id,source_revision FROM conversation_experience_scans WHERE profile_pending=1 ORDER BY conversation_id LIMIT ?'
+    return this.db.prepare(sql).all(...params).map(row => ({
+      id: String(row.conversation_id), projectId: row.project_id === null ? null : String(row.project_id), revision: Number(row.source_revision),
+    }))
+  }
+
+  readExperienceScan(scope: ExperienceScope, id: string): ExperienceScan | null {
+    const row = this.db.prepare(`SELECT conversation_id,project_id,source_revision,project_pending,profile_pending
+      FROM conversation_experience_scans WHERE conversation_id=?`).get(id)
+    if (!row || (scope === 'project' ? row.project_pending : row.profile_pending) !== 1) return null
+    return { id, projectId: row.project_id === null ? null : String(row.project_id), revision: Number(row.source_revision) }
+  }
+
+  acknowledgeExperience(scope: ExperienceScope, scan: ExperienceScan): void {
+    withConversationTransaction(this.db, () => {
+      const sql = scope === 'project'
+        ? 'UPDATE conversation_experience_scans SET project_pending=0 WHERE conversation_id=? AND source_revision=?'
+        : 'UPDATE conversation_experience_scans SET profile_pending=0 WHERE conversation_id=? AND source_revision=?'
+      this.db.prepare(sql).run(scan.id, scan.revision)
+      this.db.prepare('DELETE FROM conversation_experience_scans WHERE conversation_id=? AND project_pending=0 AND profile_pending=0').run(scan.id)
+    })
   }
 
   /** 快照、事件、操作回执与可选压缩候选由同一个事务发布。 */
@@ -381,6 +419,7 @@ export class ConversationRepository implements ConversationCheckpointPort {
       this.savePilotToolRefs(conversationId, tools.refs)
       this.db.prepare('INSERT INTO conversation_pilot_operations VALUES (?, ?, ?, ?, ?)')
         .run(conversationId, operationId, requestHash, head.revision, head.eventWatermark)
+      this.enqueueExperienceScan(head)
       return { status: 'saved', source: head }
     })
   }

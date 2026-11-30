@@ -38,8 +38,10 @@ function readIdentity(file: string): string | null {
   return value
 }
 
-/** 仅显式启用且旧路径与当前打开的 SQLite 作品一致时签发持久身份。 */
-export function pilotProjectIdentity(project: ReturnType<typeof capturePilotProject>, archivedRoot?: string): string | null {
+/** 旧路径与当前打开的 SQLite 作品一致时，按调用者意图读取或签发持久身份。 */
+export function pilotProjectIdentity(
+  project: ReturnType<typeof capturePilotProject>, archivedRoot?: string, create = archivedRoot !== undefined,
+): string | null {
   if (!project.root || !project.db?.open || project.db.memory || !isCurrentPilotProject(project)) return null
   const root = realpath(project.root)
   if (root === null) return null
@@ -56,7 +58,7 @@ export function pilotProjectIdentity(project: ReturnType<typeof capturePilotProj
   assertProjectWriteHasNoLinks(database, root)
   assertProjectWriteHasNoLinks(file, root)
   const saved = readIdentity(file)
-  if (saved !== null || archivedRoot === undefined) return saved
+  if (saved !== null || archivedRoot === undefined || !create) return saved
 
   // 先写完整临时文件，再以排他硬链接发布；失败或竞争不会留下半个 UUID。
   const value = randomUUID()

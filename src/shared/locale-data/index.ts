@@ -22,6 +22,7 @@ import { noticeTexts } from './notice'
 import { devTexts } from './dev'
 import { storyMemoryTexts } from './storyMemory'
 import { evidenceRetrievalTexts } from './evidenceRetrieval'
+import { learningP4Texts } from './learningP4'
 
 export const UI_TEXTS_DATA = {
   ...logTexts,
@@ -40,4 +41,5 @@ export const UI_TEXTS_DATA = {
   ...devTexts,
   ...storyMemoryTexts,
   ...evidenceRetrievalTexts,
+  ...learningP4Texts,
 } as const

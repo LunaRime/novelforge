@@ -8,14 +8,19 @@ import { isChatBranchSnapshot } from '../../src/core'
 import { FileNode, WorkflowOutputTailOptions } from '../../src/shared/ipc-channels'
 import { AGENT_RESULT_MAX_CHARS, AGENT_RESULT_URI_PREFIX, getAgentResultHash, isAgentResultConversationId, isAgentResultSourceHash, type AgentResultReference, type AgentResultWriteReceipt } from '../../src/shared/agent-result-reference'
 import type { ConversationPilotFork, ConversationPilotRead, ConversationPilotWrite, ConversationPilotWriteResult } from '../../src/shared/conversation-pilot'
+import type { ActiveExperienceView, ExperienceLearningView, ExperienceScope, ExperienceTaskKind } from '../../src/shared/experience-learning'
 import { prepareLegacyArchive } from '../agent-context/archive-migration'
-import { openConversationRepository } from '../agent-context/conversation-repository'
+import { openConversationRepository, type ExperienceScan } from '../agent-context/conversation-repository'
+import { parsePilotArchive } from '../agent-context/pilot-archive'
+import { experienceDigest, isSafeExperiencePreference, projectExperience } from '../agent-context/experience-observer'
 import { PendingPilotWrites } from '../agent-context/pending-pilot-write'
 import { capturePilotProject, isCurrentPilotProject, PILOT_PROJECT_ID_FILE, pilotProjectIdentity } from '../agent-context/pilot-project'
 import type { PilotLegacyToolResultReference } from '../agent-context/pilot-tool-references'
 import { reconcileToolResult } from '../agent-context/tool-result-reconciliation'
 import { projectConversationWorkset } from '../story-memory/conversation-worksets'
 import { withEnabledStoryMemory } from '../story-memory/project'
+import { applyExperienceArchive, applyExperienceProjection, experienceDestination, experienceSettings, extractExperience, scheduleExperience, withExperience,
+  type ProjectExperienceScope } from '../story-memory/experience-learning'
 import { NOVELFORGE_HOME } from '../utils/config-utils'
 import { getCurrentProjectPath } from '../database'
 import {
@@ -34,6 +39,7 @@ import { WorkflowOutputFileStore } from '../utils/workflow-output-store'
 import { guardedHandle } from '../security/ipc-guard'
 import { assertProjectWriteHasNoLinks } from '../security/project-write-path'
 import { assertFileProjectWritePath } from '../security/file-project-write-path'
+import { captureFileMemorySource } from '../services/memory-source-file'
 
 /**
  * 路径权限（L4 S8）——判定逻辑在 `electron/security/grants.ts`（纯模块，可离线单测）。
@@ -143,8 +149,145 @@ async function readLegacyOriginals(id: string): Promise<string | null> {
   }
 }
 
+type ExperienceDestination = NonNullable<ReturnType<typeof experienceDestination>>
+const EMPTY_EXPERIENCE: ExperienceLearningView = { entries: [], completedTurns: 0, failedTurns: 0, pending: 0 }
+const EXPERIENCE_ID = /^[0-9a-f]{64}$/
+
+function sqliteExperienceScope(project: ReturnType<typeof capturePilotProject>, legacyRoot?: string, create?: boolean): ProjectExperienceScope | null {
+  if (!project.root) return null
+  const id = pilotProjectIdentity(project, legacyRoot, create)
+  return id ? { id, root: project.root, current: () => isCurrentPilotProject(project) && pilotProjectIdentity(project) === id } : null
+}
+
+function experienceScopeFor(senderId: number, scope: ExperienceScope, fileToken?: string): ExperienceDestination | null {
+  if (scope === 'profile') return experienceDestination(scope)
+  if (scope !== 'project') return null
+  if (fileToken !== undefined) {
+    if (typeof fileToken !== 'string' || !fileToken || fileToken.length > 160) return null
+    const source = captureFileMemorySource(senderId, fileToken, true)
+    if (!source) return null
+    const { projectId } = source.scope()
+    return experienceDestination(scope, { id: projectId, root: source.projectPath, current: () => source.scope().projectId === projectId })
+  }
+  const project = capturePilotProject()
+  return experienceDestination(scope, sqliteExperienceScope(project, project.root ?? undefined))
+}
+
+function deliverExperienceScan(repo: NonNullable<ReturnType<typeof conversationLedger>>,
+  destination: ExperienceDestination, scan: ExperienceScan | null): void {
+  if (!scan || (destination.scope === 'project' && destination.project.id !== scan.projectId)) return
+  const state = repo.readPilot(scan.id, false)
+  if (state.status === 'active' && (state.source.revision !== scan.revision || state.recovered)) return
+  if (state.status !== 'active' && state.status !== 'deleted') return
+  if (applyExperienceArchive(destination, scan.id, state.status === 'active' ? state.archive : null,
+    state.status === 'active' ? state.originals : null, scan.projectId !== null)) {
+    // 两端都按来源水位确认。记忆库提交后中断时，重放同一投影是幂等的。
+    repo.acknowledgeExperience(destination.scope, scan)
+  }
+}
+
+function deliverPilotExperience(project: ReturnType<typeof capturePilotProject>, id: string): void {
+  try {
+    const repo = conversationLedger()
+    if (!repo) return
+    const profile = experienceDestination('profile')!
+    deliverExperienceScan(repo, profile, repo.readExperienceScan('profile', id))
+    const local = experienceDestination('project', sqliteExperienceScope(project))
+    if (local) deliverExperienceScan(repo, local, repo.readExperienceScan('project', id))
+  } catch {
+    logger.warn('StoryMemory', '会话经验暂未投递，下次读取时重试')
+  }
+}
+
+async function deliverLegacyExperience(project: ReturnType<typeof capturePilotProject>, id: string, raw: string | null) {
+  try {
+    const profile = experienceDestination('profile')!
+    if (raw === null) {
+      const local = experienceDestination('project', sqliteExperienceScope(project))
+      applyExperienceArchive(profile, id, null, null, false)
+      if (local) applyExperienceArchive(local, id, null, null, true)
+      return
+    }
+    if (!experienceSettings().localExperience) return
+    const view = parsePilotArchive(id, raw)
+    if (!view) return
+    const boundPath = typeof view.data.projectPath === 'string' ? view.data.projectPath : undefined
+    const originals = Array.isArray(view.data.compressed) && view.data.compressed.length > 0 ? await readLegacyOriginals(id) : null
+    const now = Date.now()
+    const views = projectExperience(id, raw, originals, { project: !!boundPath, atMs: now })
+    if (!views) return
+    const projected = views.project
+    if (boundPath && projected) {
+      // 没有实际学习记录的旧会话继续沿用旧落盘路径，避免顺带签发作品身份。
+      const create = projected.signals.length + projected.completed + projected.failed > 0
+      const local = experienceDestination('project', sqliteExperienceScope(project, boundPath, create))
+      if (local) applyExperienceProjection(local, projected, now)
+    }
+    if (views.profile) applyExperienceProjection(profile, views.profile, now)
+  } catch {
+    // 旧文件保存与派生账本解耦。读档或列出会话可从当前原文重新投影。
+    logger.warn('StoryMemory', '旧档经验暂未更新')
+  }
+}
+
+async function reconcileExperience(destination: ExperienceDestination, activeOnly = false): Promise<number> {
+  const repo = conversationLedger()
+  const projectId = destination.scope === 'project' ? destination.project.id : undefined
+  if (repo) {
+    for (const scan of repo.pendingExperienceScans(destination.scope, projectId)) {
+      try { deliverExperienceScan(repo, destination, scan) }
+      catch { logger.warn('StoryMemory', '待处理经验暂未投递') }
+    }
+  }
+  const settings = experienceSettings()
+  const remembered = withExperience(destination, false, store => activeOnly
+    ? [...new Set(store.list(Date.now(), settings.automaticExperienceActivation).entries
+      .filter(entry => entry.status === 'active' && isSafeExperiencePreference(entry.action))
+      .flatMap(entry => entry.evidenceRefs.map(reference => reference.sourceId)))]
+    : store.sources()) ?? []
+  const ids = new Set(remembered)
+  if (!activeOnly && settings.localExperience) {
+    const legacy = await fsPromises.readdir(AGENT_ARCHIVE_DIR, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+      return []
+    })
+    for (const entry of legacy) if (entry.isFile() && entry.name.endsWith('.json')) ids.add(entry.name.slice(0, -5))
+  }
+  const frozen = new Set((repo?.listPilots() ?? []).map(pilot => pilot.id.toLowerCase()))
+  for (const id of ids) {
+    if (!isArchiveId(id)) continue
+    if (frozen.has(id.toLowerCase())) {
+      if (repo) deliverExperienceScan(repo, destination, repo.readExperienceScan(destination.scope, id))
+      continue
+    }
+    await withConversationMutex(id, async () => {
+      if (conversationLedger()?.isPilot(id)) return
+      const file = archivePath(id)
+      const stat = await fsPromises.lstat(file).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error
+        return null
+      })
+      if (!stat?.isFile()) {
+        applyExperienceArchive(destination, id, null, null, false)
+        return
+      }
+      if (!settings.localExperience) return
+      const raw = await fsPromises.readFile(file, 'utf8')
+      const archive = parsePilotArchive(id, raw)
+      if (!archive) return
+      const bound = typeof archive.data.projectPath === 'string' && !!archive.data.projectPath
+      if (destination.scope === 'project' && (!bound
+        || sqliteExperienceScope(capturePilotProject(), String(archive.data.projectPath))?.id !== destination.project.id)) return
+      const originals = Array.isArray(archive.data.compressed) && archive.data.compressed.length > 0 ? await readLegacyOriginals(id) : null
+      applyExperienceArchive(destination, id, raw, originals, bound)
+    }).catch(() => logger.warn('StoryMemory', '旧档经验源暂不可读'))
+  }
+  return repo?.pendingExperienceScans(destination.scope, projectId).length ?? 0
+}
+
 async function mutateLegacyArchive(id: string, originals: boolean, content?: string): Promise<{ success: boolean }> {
   if (!isArchiveId(id)) return { success: false }
+  const project = capturePilotProject()
   try {
     return await withConversationMutex(id, async () => {
       if (isFrozenArchive(id)) return { success: false }
@@ -162,6 +305,7 @@ async function mutateLegacyArchive(id: string, originals: boolean, content?: str
           await fsPromises.rm(temp, { force: true })
         }
       }
+      if (!originals) await deliverLegacyExperience(project, id, content ?? null)
       return { success: true }
     })
   } catch {
@@ -649,13 +793,76 @@ export function registerFSController() {
     }
   })
 
+  guardedHandle('experience:list', async ({ sender }, scope: ExperienceScope, fileToken?: string): Promise<ExperienceLearningView | null> => {
+    try {
+      const destination = experienceScopeFor(sender.id, scope, fileToken)
+      if (!destination) return null
+      const pending = await reconcileExperience(destination)
+      scheduleExperience(destination)
+      const settings = experienceSettings()
+      const view = withExperience(destination, false, store => store.list(Date.now(), settings.localExperience && settings.automaticExperienceActivation))
+      return { ...(view ?? EMPTY_EXPERIENCE), pending, entries: (view?.entries ?? []).map(entry => ({
+        ...entry, canExtract: settings.localExperience && settings.paidExperience && entry.canExtract === true,
+      })) }
+    } catch { return null }
+  })
+
+  guardedHandle('experience:decide', async ({ sender }, scope: ExperienceScope, id: string, decision: 'activate' | 'revoke', fileToken?: string) => {
+    if (typeof id !== 'string' || !EXPERIENCE_ID.test(id) || (decision !== 'activate' && decision !== 'revoke')) return false
+    try {
+      const destination = experienceScopeFor(sender.id, scope, fileToken)
+      if (!destination) return false
+      if (decision === 'activate') await reconcileExperience(destination)
+      return withExperience(destination, false, store => store.decide(id, decision, Date.now())) === true
+    } catch { return false }
+  })
+
+  guardedHandle('experience:extract', async ({ sender }, scope: ExperienceScope, id: string, modelId: string, fileToken?: string) => {
+    if (typeof id !== 'string' || !EXPERIENCE_ID.test(id)) return false
+    const settings = experienceSettings()
+    if (!settings.localExperience || !settings.paidExperience) return false
+    try {
+      const destination = experienceScopeFor(sender.id, scope, fileToken)
+      if (!destination) return false
+      await reconcileExperience(destination)
+      return await extractExperience(destination, id, modelId)
+    } catch { return false }
+  })
+
+  guardedHandle('experience:active', async ({ sender }, task: ExperienceTaskKind, expectedProjectPath: string | null,
+    fileToken?: string): Promise<ActiveExperienceView | null> => {
+    if ((task !== 'writing' && task !== 'revision') || !experienceSettings().localExperience) return null
+    try {
+      // 调用者只声明正在写哪部作品。真实作用域来自此刻主进程连接或文件编辑会话。
+      const local = experienceScopeFor(sender.id, 'project', fileToken)
+      if (fileToken !== undefined) {
+        if (!local) return null
+      } else if (expectedProjectPath === null ? local !== null : typeof expectedProjectPath !== 'string' || local?.scope !== 'project'
+        || !path.isAbsolute(expectedProjectPath) || path.relative(local.project.root, expectedProjectPath) !== '') return null
+      const profile = experienceDestination('profile')!
+      if (local) await reconcileExperience(local, true)
+      await reconcileExperience(profile, true)
+      const settings = experienceSettings()
+      if (!settings.localExperience || (local?.scope === 'project' && !local.project.current())) return null
+      const collect = (destination: ExperienceDestination) => withExperience(destination, false, store =>
+        store.list(Date.now(), settings.automaticExperienceActivation).entries.filter(entry => entry.status === 'active'
+          && entry.applicableTaskKinds.includes(task) && isSafeExperiencePreference(entry.action))) ?? []
+      const active = [...(local ? collect(local) : []), ...collect(profile)]
+      const preferences = [...new Set(active.map(entry => entry.action))].slice(0, 8)
+      return { preferences, revision: experienceDigest([task, preferences, active.map(entry => [entry.id, entry.evidenceRefs])]) }
+    } catch { return null }
+  })
+
   guardedHandle('fs:agent-archive-read', async (_e, id: string): Promise<string | null> => {
     if (!isArchiveId(id)) return null
     try {
       return await withConversationMutex(id, async () => {
         const state = readPilot(id)
         if (state.status === 'active') return state.archive
-        return state.status === 'legacy' ? fsPromises.readFile(archivePath(id), 'utf8') : null
+        if (state.status !== 'legacy') return null
+        const raw = await fsPromises.readFile(archivePath(id), 'utf8')
+        await deliverLegacyExperience(capturePilotProject(), id, raw)
+        return raw
       })
     } catch {
       return null
@@ -693,6 +900,7 @@ export function registerFSController() {
         const state = readPilot(id)
         if (state.status !== 'active' || !isCurrentPilotProject(project)
           || (state.source.projectId !== null && pilotProjectIdentity(project) !== state.source.projectId)) return state
+        deliverPilotExperience(project, id)
         const pendingWrite = pendingPilotWrites.read(state.source)
         const workset = updatePilotWorkset(project, state.source, () => state)
         return { ...state, ...(pendingWrite && { pendingWrite }), ...(workset && { workset }) }
@@ -731,7 +939,9 @@ export function registerFSController() {
         })
         if (prepared.status !== 'ready') return { status: 'unavailable' }
         const toolScope = prepared.manifest.projectId === null ? null : project.root
-        return repo.activatePreparedPilot(prepared, archive, originals, verifyLedgerToolResult(toolScope))
+        const state = repo.activatePreparedPilot(prepared, archive, originals, verifyLedgerToolResult(toolScope))
+        if (state.status === 'active') deliverPilotExperience(project, id)
+        return state
       })
     } catch {
       return { status: 'unavailable' }
@@ -762,6 +972,7 @@ export function registerFSController() {
         if (result.status === 'saved') {
           // 清理失败时仍交付已提交回执，重启后可用同一操作 ID 对账。
           try { pendingPilotWrites.clear(request) } catch { logger.warn('AgentLedger', '已提交的待重试记录未能清理') }
+          deliverPilotExperience(project, source.conversationId)
           updatePilotWorkset(project, result.source, () => {
             // 保存回执可能是重放。只投影账本真正可见的同一水位，忽略请求携带的未核验视图。
             const current = readPilot(source.conversationId)

@@ -3,6 +3,7 @@ import type { FileContinuationSource } from '../../shared/ipc-channels'
 import { useLLMStore } from '../../stores/llm-store'
 import { useVectorConfigStore } from '../../stores/vector-config-store'
 import { ipc } from '../ipc-client'
+import { readWritingExperience } from '../agent/writing-experience'
 import { requestStreamText } from '../llm/request-stream-text'
 import { appendOutputLanguage } from '../prompt-templates'
 
@@ -28,9 +29,10 @@ export async function generateFileChapterContinuation({ token, source, number, t
     semantic: useVectorConfigStore.getState().canUseEmbeddingAPI() }, token).catch(() => null)
   signal.throwIfAborted()
   const storyEvidence = retrieved?.context || await ipc.invoke('memory-v2:context', number - 1, token).catch(() => null)
+  const preference = await readWritingExperience('writing', null, token)
   signal.throwIfAborted()
   const content = await requestStreamText({ modelId, stream: true, messages: [
-    { role: 'system', content: appendOutputLanguage(t('project.fileEditorContinuationPrompt')) },
+    { role: 'system', content: appendOutputLanguage([t('project.fileEditorContinuationPrompt'), preference].filter(Boolean).join('\n\n')) },
     { role: 'user', content: JSON.stringify({ number, title, guidance, previous, settings, blueprint, ...(storyEvidence ? { storyEvidence } : {}) }) },
   ] }, signal)
   signal.throwIfAborted()

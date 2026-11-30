@@ -7,7 +7,7 @@ import {
   defaultCompressionLearning, resolveCompressionLearning, resetCompressionLearning,
   effectiveMinChangeTokens, composeLearningHints, activeRuleLabels,
   applyCompressionOutcome, recordCompressionRevert, recordCompressionRegeneration,
-  FACTOR_MAX, FACTOR_MIN, LOW_GAIN_RATIO,
+  FACTOR_MAX, FACTOR_MIN, LOW_GAIN_RATIO, readFixedCompressionRules, changeFixedCompressionRules,
   type CompressionLearningState,
 } from './compression-learning'
 import { t } from '../../shared/locale'
@@ -205,5 +205,25 @@ describe('重置与用户反馈统计', () => {
     expect(r1.state.stats.reverts).toBe(1)
     const r2 = recordCompressionRegeneration(r1.state)
     expect(r2.state.stats.regenerations).toBe(1)
+  })
+})
+
+describe('固定规则迁移与原子更新', () => {
+  it('保留旧开关、倍率、计数与规则，已迁移记录优先', () => {
+    const legacy = { enabled: true, minChangeFactor: 1.3, stats: { compressions: 9 },
+      rules: [{ id: 'keep-characters', active: true, evidence: 4 }] }
+    const migrated = readFixedCompressionRules({ compactionLearning: legacy })
+    expect(migrated).toMatchObject({ enabled: true, minChangeFactor: 1.3, stats: { compressions: 9 } })
+    expect(migrated.rules.find(rule => rule.id === 'keep-characters')).toMatchObject({ active: true, evidence: 4 })
+    expect(readFixedCompressionRules({ compactionLearning: legacy, fixedCompressionRules: enabled() })
+      .stats.compressions).toBe(0)
+  })
+
+  it('设置和观察按盘上状态归并，关闭之后的迟到观察无法重新开启', () => {
+    const current = enabled({ stats: { ...enabled().stats, compressions: 7 } })
+    const next = changeFixedCompressionRules(current, { kind: 'settings', enabled: false, reset: false }).state
+    expect(next).toMatchObject({ enabled: false, stats: { compressions: 7 } })
+    expect(changeFixedCompressionRules(next, { kind: 'outcome', value: outcome({ success: true }) }).changed).toBe(false)
+    expect(changeFixedCompressionRules(next, { kind: 'settings', enabled: true, reset: true }).state.stats.compressions).toBe(0)
   })
 })

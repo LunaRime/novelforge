@@ -319,6 +319,7 @@ export class AnthropicProvider implements ILLMProvider {
         headers: req.headers,
         body: req.body,
         signal: opts.signal,
+        ...(opts.singleAttempt ? { redirect: 'error' } : {}),
       })
 
       if (!res.ok) {
@@ -380,7 +381,7 @@ export class AnthropicProvider implements ILLMProvider {
       const content = fullText.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim()
       if (toolCalls.length) opts.onDone(content, lastUsage, toolCalls)
       else opts.onDone(content, lastUsage)
-    }, { canRetry: () => !emittedAny }).catch((error) => {
+    }, { canRetry: () => !emittedAny, maxRetries: opts.singleAttempt ? 0 : undefined }).catch((error) => {
       if (error instanceof LLMRequestBudgetError || error instanceof LLMNativeInputError) {
         opts.onError(error.message, error.code)
       } else if ((error as Error).name === 'AbortError') {
