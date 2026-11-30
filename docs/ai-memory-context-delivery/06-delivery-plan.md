@@ -318,6 +318,11 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 - [ ] 在选定可训练基础模型完成一次本地数据预览、分组留出、权重适配、影子评估和回退，记录显存、耗时及费用。
 - [ ] 验证撤回数据后隔离受影响版本，只推理的服务继续执行策略学习。实现排期假设已有可用硬件和模型，采购及训练机器排队另计。
 
+#### T 实施记录
+
+- [x] 2026-12-01 在 `codex/novel-ai-training-t` 从 W 合并点 `baa3997` 开工。选择 [Qwen2.5-0.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct) 做本地可训练原型（模型卡标明 Apache-2.0）；不从作品或会话库提取原文。实验文件只写入忽略的 `logs/tmp/`，生产压缩路由仍使用基线。
+- [x] `node scripts/prepare-compaction-training.mjs` 从现有固定 100 条合成保真样例导出独立会话组，训练 52、验证 12、冻结留出 36。JSONL SHA-256 为 `fcab9dc90878438de1ce62b65abc6c371a8a462cdf72a315b6b8a334062408a5`。`scripts/compaction_adapter_lab.py preview` 已核对数量、字段、组唯一性和冻结集下限，`route` 返回 baseline。下一步记录真实训练、对照和撤回结果后再核销上方两项。
+
 ### U1：更新引擎原型、过桥与存稿屏障（5–8 人日）
 
 - [ ] 先以现有旧安装包验证 release 发现限制，确定 stable/beta 两条过桥路线与可用资产命名。
