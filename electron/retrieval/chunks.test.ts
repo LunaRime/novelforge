@@ -18,7 +18,7 @@ describe('长篇证据分块', () => {
     for (const [index, chunk] of chunks.entries()) {
       expect(chunk.ordinal).toBe(index)
       expect(chunk.text).toBe(document.text.slice(chunk.offsetStart, chunk.offsetEnd))
-      expect(chunk.text.isWellFormed()).toBe(true)
+      expect(Buffer.from(chunk.text).toString('utf8')).toBe(chunk.text)
       expect(estimateTokensHeuristic(chunk.text)).toBeLessThanOrEqual(600)
       if (index) expect(chunk.offsetStart).toBeLessThanOrEqual(chunks[index - 1].offsetEnd)
     }
@@ -32,7 +32,7 @@ describe('长篇证据分块', () => {
     const document = accepted('😀'.repeat(1200) + 'a'.repeat(2100))
     const chunks = chunkRetrievalDocument(document)
     expect(chunks.at(-1)?.offsetEnd).toBe(document.text.length)
-    expect(chunks.every(chunk => chunk.text.isWellFormed() && chunk.text.length <= 1800)).toBe(true)
+    expect(chunks.every(chunk => Buffer.from(chunk.text).toString('utf8') === chunk.text && chunk.text.length <= 1800)).toBe(true)
     expect(new Set(chunks.map(chunk => chunk.offsetStart)).size).toBe(chunks.length)
   })
 })
