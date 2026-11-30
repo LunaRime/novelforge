@@ -81,3 +81,7 @@ scripts/font-char-set.txt
 # WorkBuddy 本地工作记忆（与 .codex/.claude/.agents 同类，不随仓库分发）
 .workbuddy/
 .workbuddy-ai/
+
+# 离线 Python 实验的字节码缓存
+__pycache__/
+*.pyc
