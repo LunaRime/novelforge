@@ -1,6 +1,6 @@
-import type { WorkflowDefinition, WorkflowType, WorkflowParams } from '../../stores/workflow-store'
+import type { WorkflowDefinition, WorkflowType, WorkflowParams } from '../../shared/workflow-types'
 
-export type { WorkflowParams } from '../../stores/workflow-store'
+export type { WorkflowParams } from '../../shared/workflow-types'
 export type WorkflowRehydrateFactory = (params: WorkflowParams) => WorkflowDefinition
 
 /**

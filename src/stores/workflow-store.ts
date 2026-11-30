@@ -6,6 +6,7 @@ import { ipc } from '../services/ipc-client'
 import { sanitizeCheckpointData } from '../services/agent/conversation-recovery'
 import { mirrorStepAppend, deleteRunOutput, readStepOutputTail } from '../services/workflow-output'
 import { createWorkflowRuntime } from '../services/workflows/workflow-runtime'
+import { rehydrateWorkflow } from '../services/workflows/workflow-registry'
 
 export type { CheckpointData, StepStatus, WorkflowStatus, WorkflowStep, WorkflowRun, WorkflowType, StepExecutor, WorkflowContext, StepCallbacks, WorkflowCompleteAction, WorkflowParams, WorkflowDefinition } from '../shared/workflow-types'
 
@@ -46,7 +47,8 @@ const runtime = createWorkflowRuntime({
     },
   },
   output: { append: mirrorStepAppend, delete: deleteRunOutput, read: readStepOutputTail },
-  rehydrate: async () => (await import('../services/workflows/workflow-registry')).rehydrateWorkflow,
+  // 恢复只读已经注册的工厂，继续任务时直接使用同一实例。
+  rehydrate: async () => rehydrateWorkflow,
   registerSource: registerWorkflowSource,
   emitComplete: event => {
     void import('../shared/event-bus').then(({ globalEventBus }) => globalEventBus.emit('WORKFLOW_COMPLETE', event)).catch(() => {})
