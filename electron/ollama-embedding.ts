@@ -13,6 +13,7 @@
 
 import { fetchWithTimeout } from './net/fetch-with-timeout'
 import { readListingJson } from './llm/model-listing'
+import { orderIndexedEmbeddingRows } from './embedding'
 
 /** 拉模型是分钟级长任务——默认 10s 超时会把大模型 pull 腰斩（T1 导出 fetchWithTimeout 的动机） */
 const PULL_TIMEOUT_MS = 300_000
@@ -290,35 +291,52 @@ function normalizeEmbeddings(data: { embeddings?: unknown; data?: unknown } | nu
  * 超时用 `LOCAL_EMBED_TIMEOUT_MS`（120s）而**不是**默认 10s：冷启动要加载整个模型
  * （真机实测 9.53s），10s 会让本地档必然失败。请求带 `keep_alive` 避免闲置后反复重载。
  */
-export async function embedLocal(texts: string[], baseUrl: string, model: string): Promise<number[][]> {
+export async function embedLocal(
+  texts: string[],
+  baseUrl: string,
+  model: string,
+  options?: { strictOrder?: boolean; timeoutMs?: number },
+): Promise<number[][]> {
   if (texts.length === 0) return []
 
-  const res = await fetchWithTimeout(apiUrl(baseUrl, '/api/embed'), {
+  const url = apiUrl(baseUrl, '/api/embed')
+  const timeout = options?.timeoutMs ?? LOCAL_EMBED_TIMEOUT_MS
+  const init: RequestInit = {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, input: texts, keep_alive: LOCAL_EMBED_KEEP_ALIVE }),
-  }, LOCAL_EMBED_TIMEOUT_MS)
-
-  if (!res.ok) {
-    const detail = await safeText(res)
-    throw new Error(`Ollama /api/embed failed: HTTP ${res.status}${detail ? ` ${detail}` : ''}`)
+    body: JSON.stringify({
+      model, input: texts, keep_alive: LOCAL_EMBED_KEEP_ALIVE,
+      ...(options?.strictOrder ? { truncate: false } : {}),
+    }),
   }
 
-  let data: { embeddings?: unknown; data?: unknown } | null
-  try {
-    data = await res.json() as { embeddings?: unknown; data?: unknown } | null
-  } catch (e) {
-    throw new Error(`Ollama /api/embed returned invalid JSON: ${describeError(e)}`)
-  }
+  const read = async (res: Response): Promise<number[][]> => {
+    if (!res.ok) {
+      const detail = await safeText(res)
+      throw new Error(`Ollama /api/embed failed: HTTP ${res.status}${detail ? ` ${detail}` : ''}`)
+    }
 
-  const vectors = normalizeEmbeddings(data)
-  if (!vectors) {
-    throw new Error('Ollama /api/embed response contains no embeddings')
-  }
-  if (vectors.length !== texts.length) {
-    // 静默错位会让检索结果与文本张冠李戴，必须显式失败
-    throw new Error(`Ollama /api/embed returned ${vectors.length} vector(s) for ${texts.length} input(s)`)
-  }
+    let data: { embeddings?: unknown; data?: unknown } | null
+    try {
+      data = await res.json() as { embeddings?: unknown; data?: unknown } | null
+    } catch (e) {
+      throw new Error(`Ollama /api/embed returned invalid JSON: ${describeError(e)}`)
+    }
 
-  return vectors
+    // 代际索引自己核验各行，保留坏行的原始位置和同批有效结果。
+    if (options?.strictOrder) {
+      return Array.isArray(data?.embeddings) ? data.embeddings : orderIndexedEmbeddingRows(data?.data, texts.length)
+    }
+
+    const vectors = normalizeEmbeddings(data)
+    if (!vectors) {
+      throw new Error('Ollama /api/embed response contains no embeddings')
+    }
+    if (vectors.length !== texts.length) {
+      // 静默错位会让检索结果与文本张冠李戴，必须显式失败
+      throw new Error(`Ollama /api/embed returned ${vectors.length} vector(s) for ${texts.length} input(s)`)
+    }
+    return vectors
+  }
+  return options ? fetchWithTimeout(url, init, timeout, read) : read(await fetchWithTimeout(url, init, timeout))
 }
