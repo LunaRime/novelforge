@@ -326,6 +326,7 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 - [x] 冻结留出 36 组分别运行基线与候选，必需约束保留率为 30.6% 与 77.8%，禁用项错误率均为 0，生成耗时 29.0 秒与 29.52 秒。候选低于 95% 晋级门槛，评估状态为 rejected，`route` 返回 baseline。这里只验证合成保真任务；没有下游写作完成率和真实作者采纳率证据，因此没有切换生产摘要模型。
 - [x] 撤回训练组 `compact-1` 后持久记录撤回清单，旧版状态变为 revoked，评估入口拒绝旧版。重训自动排除此组：训练组 51、验证 12、留出 36，清单确认 `compact-1` 不在新版本来源中。重训 7.23 秒、峰值新增显存分配约 1,504 MiB；新适配器 SHA-256 `ecfcf8bc500986a87ae0e15f2da447397e80a353bdbd348a829cb2a02b1eb1d4`。同一冻结集基线 30.6%、候选 80.6%，禁用项错误率均 0，仍不达 95% 门槛，`route` 保持 baseline。训练组及留出组撤回门禁的独立 Python 回归均通过；只推理策略学习的既有 Vitest 定向 23 项通过。
 - [x] Windows 本地门禁：`pnpm run typecheck`、`lint`、`typecheck:core`、`check:boundaries`、`build:vite` 均退出 0；全量 421 个测试文件通过、1 个跳过，4,356 项通过、2 项跳过；存储契约 102 项通过。Vite 保留原有弃用、CSS 和分包体积告警。远端 CI 与 CodeQL 按实际分支提交另记，不把本地结果充作远端结果。
+- [x] 远端代码提交 `03feb5cb73493fd2f1e4f0b036c2fa7c48167d0d` 的 [PR #59](https://github.com/LunaRime/novelforge/pull/59)：CodeQL 的 Actions 与 JavaScript/TypeScript 分析成功，分支代码扫描告警列表为空；PR 事件的 Ubuntu、Windows 三片、静态检查、存储契约和构建冒烟均成功。macOS 两片仍在 runner 队列，按作者 2026-12-01 明确指示跳过等待后合并，**不记为 macOS 验证通过**。合并提交为 `f19b6e33bc2d40c751d6c33a2f35a563e22d7c45`。主项目文件夹的 `master` 已快进至该提交；P3、P4、W 与 T 远端分支均为其祖先。
 
 ### U1：更新引擎原型、过桥与存稿屏障（5–8 人日）
 
