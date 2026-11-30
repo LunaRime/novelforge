@@ -102,12 +102,12 @@ describe('检索的真实 HTTP 嵌入适配器', () => {
   it('配置选择不发请求，旧空间不被同维模型替代且密钥轮换不复用查询缓存', async () => {
     const profile = { id: 'remote', modelName: 'text-embedding-3-small', provider: 'openai', contextWindow: 8192,
       name: 'Embedding', protocol: 'openai', baseUrl, maxTokens: 0, purposes: ['embedding'], apiKeyRef: 'TEST_KEY' } satisfies ModelProfile
-    function configure(modelName: string, localEnabled = false) {
+    function configure(modelName: string, localEnabled = false, id = profile.id) {
       __setConfigFilesForTest(new Map<string, unknown>([
-        [GLOBAL_CONFIG_PATH, { defaultEmbeddingModelId: profile.id, localEmbedding: {
+        [GLOBAL_CONFIG_PATH, { defaultEmbeddingModelId: id, localEmbedding: {
           enabled: localEnabled, model: 'bge-m3', baseUrl, preferLocal: true,
         } }],
-        [MODELS_CONFIG_PATH, [{ ...profile, modelName }]],
+        [MODELS_CONFIG_PATH, [{ ...profile, id, modelName }]],
       ]))
     }
     configure(profile.modelName)
@@ -118,6 +118,9 @@ describe('检索的真实 HTTP 嵌入适配器', () => {
     credentials.key = 'rotated'
     expect(await resolveRetrievalEmbedding(previous.spaceId)!.embedQuery('same'))
       .toMatchObject({ vector: expect.arrayContaining([-1]) })
+    configure(profile.modelName, false, 'alternate-profile')
+    expect(resolveRetrievalEmbedding(previous.spaceId)).toBeNull()
+    expect(resolveRetrievalEmbedding()?.spaceId).not.toBe(previous.spaceId)
     configure('text-embedding-ada-002', true)
     expect(resolveRetrievalEmbedding(previous.spaceId)).toBeNull()
     expect(resolveRetrievalEmbedding()!.descriptor.providerAdapter).toBe('ollama-embed-v1')

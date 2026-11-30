@@ -19,7 +19,7 @@ interface EmbeddingEndpoint {
 
 type ProviderConfig = EmbeddingEndpoint & (
   | { protocol: 'ollama' }
-  | ({ protocol: 'openai' | 'gemini'; accountRef?: string } & ({ apiKey: string } | { getApiKey(): string }))
+  | ({ protocol: 'openai' | 'gemini'; profileId?: string } & ({ apiKey: string } | { getApiKey(): string }))
 )
 
 const QUERY_TIMEOUT_MS = 5_000
@@ -68,8 +68,9 @@ export function createProviderRetrievalEmbedding(config: ProviderConfig): Retrie
   const endpoint = protocol === 'openai' ? buildOpenAIUrl(baseUrl, 'embedding')
     : protocol === 'gemini' ? `${baseUrl}/v1beta/models/${modelName}:batchEmbedContents`
       : `${baseUrl}/api/embed`
-  const accountRef = protocol === 'ollama' ? '' : config.accountRef ?? ''
-  const endpointFingerprint = createHash('sha256').update(JSON.stringify([endpoint, accountRef])).digest('hex')
+  // 配置 ID 隔离同端点的路由。凭据引用及真实密钥由独立的缓存轮换逻辑处理。
+  const profileId = protocol === 'ollama' ? '' : config.profileId ?? ''
+  const endpointFingerprint = createHash('sha256').update(JSON.stringify([endpoint, profileId])).digest('hex')
   const prefixes = protocol === 'ollama' ? rolePrefixes(modelName) : { documentPrefix: '', queryPrefix: '' }
   const providerAdapter = protocol === 'gemini' ? 'gemini-retrieval-task-v1' : `${protocol}-embed-v1`
 
@@ -135,7 +136,7 @@ export function resolveRetrievalEmbedding(requiredSpaceId?: EmbeddingSpaceId | n
     const dimensions = (protocol === 'openai' ? OPENAI_MODELS : GEMINI_MODELS).get(model.modelName.trim())
     return dimensions ? remember({
       protocol, modelName: model.modelName, baseUrl: model.baseUrl, dimensions,
-      accountRef: model.apiKeyRef, getApiKey: () => resolveModelKey(model),
+      profileId: model.id, getApiKey: () => resolveModelKey(model),
     }, requiredSpaceId) : null
   }
   return local.preferLocal ? fromLocal() ?? fromApi() : fromApi() ?? fromLocal()
