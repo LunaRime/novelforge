@@ -396,7 +396,19 @@ test('restores candidate operations and verifies import snapshots against receip
     await expect(invoke('preview', stagedToken, continuation.chapterId, stale.revisionId)).rejects.toThrow()
     await expect(invoke('commit', stagedToken, { ...mergeNative, expectedRevision: latestDraft.revision,
       revisionId: stale.revisionId, proposalHash: fileRevision('Older proposal') })).rejects.toThrow()
-    const finalizeNative = { kind: 'finalize', chapterId: continuation.chapterId, expectedRevision: latestDraft.revision }
+    const target = { kind: 'finalize', chapterId: continuation.chapterId, expectedRevision: latestDraft.revision }
+    const inspect = (action: import('../../src/shared/writing-review-ipc').WritingReviewAction) =>
+      invoke('writing-review', stagedToken, target.chapterId, action) as Promise<import('../../src/shared/writing-review-ipc').WritingReviewState>
+    const planned = await inspect({ kind: 'read' })
+    const authorReview = await inspect({ kind: 'manual', revision: target.expectedRevision, evidenceHash: planned.snapshot.evidenceHash })
+    const reportId = authorReview.report!.id
+    const authorize = () => inspect({ kind: 'authorize', reportId, revision: target.expectedRevision })
+    const revoked = (await authorize()).authorizationId!
+    await inspect({ kind: 'revoke', authorizationId: revoked })
+    await expect(invoke('commit', stagedToken, target)).rejects.toThrow('writing-review-required')
+    await expect(invoke('commit', stagedToken, { ...target, review: { reportId, authorizationId: revoked } })).rejects.toThrow('writing-review-required')
+    const authorizationId = (await authorize()).authorizationId!
+    const finalizeNative = { ...target, review: { reportId, authorizationId } }
     await expect(invoke('commit', stagedToken, { ...finalizeNative, kind: 'merge', revisionId: 4 })).rejects.toThrow()
     const nativeDb = new DatabaseSync(join(project, '.novelforge/retained.db'))
     try {

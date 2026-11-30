@@ -8,7 +8,8 @@ export type FileChapterCommit = {
   chapter: Chapter
 } & (
   | { kind: 'create'; expectedRevision: null; source?: { chapterId: string; revision: string; contextRevision?: string } }
-  | { kind: 'merge' | 'archive' | 'finalize'; expectedRevision: string }
+  | { kind: 'merge' | 'archive'; expectedRevision: string }
+  | { kind: 'finalize'; expectedRevision: string; review?: { reportId: string; authorizationId: string } }
 )
 
 export interface FileChapterCommitReceipt {

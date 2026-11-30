@@ -19,6 +19,8 @@ import { recordFileExperience } from '../story-memory/experience-learning'
 import { reconcileOpenedFileStoryMemory } from '../story-memory/worker'
 import { assertProjectWriteHasNoLinks } from '../security/project-write-path'
 import { projectEditorDraftWorkset } from '../story-memory/draft-worksets'
+import type { WritingReviewAction } from '../../src/shared/writing-review-ipc'
+import { applyWritingReviewAction, fileWritingEvidenceIsCurrent, writingEvidenceHash, writingReviewTransaction } from '../services/writing-review-dossier'
 
 const candidateRecord = '.novelforge/file-editor.json'
 const identityFile = '.novelforge/draft-identity.json'
@@ -396,6 +398,31 @@ export function registerFileProjectEditorController() {
       return work(lifecycle)
     })
   }
+
+
+  guardedHandle('project:file-editor-writing-review', async ({ sender }, token: string, chapterId: string, action: WritingReviewAction) => {
+    const { session, assertCurrent } = requireLifecycleSession(sender.id, token)
+    if (typeof chapterId !== 'string' || !current.test(`doc://chapter/${chapterId}`) || !session.withLifecycle) {
+      throw new Error('writing-review-target')
+    }
+    assertPathAllowedForIpc(session.projectPath, 'write')
+    return session.withLifecycle(async (_lifecycle, db) => session.repo.withCommitLock(async locked => {
+      const stored = await locked.byId(chapterId)
+      assertCurrent()
+      if (!stored || ['finalized','archived'].includes(stored.chapter.status)) throw new Error('writing-review-target')
+      if (action?.kind === 'report') {
+        const evidence = action.report?.evidence
+        if (!Array.isArray(evidence) || evidence.length > 20 || !await fileWritingEvidenceIsCurrent(session.repo, evidence, stored.chapter.number)) {
+          throw new Error('writing-review-source-changed')
+        }
+      }
+      assertCurrent()
+      return writingReviewTransaction(db, () => applyWritingReviewAction(db, {
+        target: { projectId: session.projectId, branchId: 'main', chapterId, draftId: chapterId, revision: stored.revision },
+        content: stored.chapter.content, evidenceHash: writingEvidenceHash(db, stored.chapter.number, true),
+      }, action))
+    }))
+  })
 
   guardedHandle('project:file-editor-commit', async ({ sender }, token: string, command: FileDraftCommand) =>
     mutate(sender.id, token, lifecycle => lifecycle.commit(command)))

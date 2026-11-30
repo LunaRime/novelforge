@@ -1,17 +1,20 @@
-import type { DraftWritePort, DraftWriteResult } from '../ports/draft-write'
+import type { DraftWritePort, DraftWriteResult, DraftWriteSnapshot } from '../ports/draft-write'
 
 export interface DraftFinalizationInput {
   draftId: number
   chapterNumber: number
   expectedContent: string
   wordCount: number
+  review?: { reportId: string; authorizationId: string }
+  postProcess?: { key: string; label: string; critical: boolean }[]
 }
 
 export interface DraftFinalizationPort extends Pick<DraftWritePort, 'atomic' | 'read'> {
   markFinalized(id: number, wordCount: number): boolean
+  canFinalize?(draft: DraftWriteSnapshot): boolean
 }
 
-export type DraftFinalizationResult = DraftWriteResult & { alreadyFinalized?: boolean }
+export type DraftFinalizationResult = DraftWriteResult & { alreadyFinalized?: boolean; postProcessRunId?: string }
 
 /** Finalize the saved body that the caller inspected, leaving its content identity intact. */
 export function commitDraftFinalization(input: DraftFinalizationInput, port: DraftFinalizationPort): DraftFinalizationResult {
@@ -27,6 +30,7 @@ export function commitDraftFinalization(input: DraftFinalizationInput, port: Dra
     if (draft.status === 'archived') return { success: false, error: 'draft-finalized-readonly' }
     if (draft.content !== input.expectedContent) return { success: false, conflict: true, error: 'draft-content-conflict' }
     if (draft.status === 'finalized') return { success: true, alreadyFinalized: true }
+    if (port.canFinalize && !port.canFinalize(draft)) return { success: false, error: 'writing-review-required' }
     return port.markFinalized(draft.id, input.wordCount)
       ? { success: true }
       : { success: false, error: 'draft-status-update-failed' }

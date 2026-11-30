@@ -1,6 +1,9 @@
 import { t } from '../../src/shared/locale'
 import { closeProjectDatabase, getCurrentProjectPath, getProjectDb } from '../database'
+import { captureProjectWriteScope } from '../services/project-write-scope'
 import { logger } from '../utils/logger'
+import type { DatabaseChannels } from '../../src/shared/ipc-channels'
+import { writingReviewEnforced } from '../services/writing-review-dossier'
 
 // 导入所有 Repository
 import { ProjectCoreRepository, ProjectCoreData } from '../repositories/project-core-repository'
@@ -8,7 +11,7 @@ import { BlueprintRepository, BlueprintData } from '../repositories/blueprint-re
 import { CharacterRepository, CharacterData, CharacterStateData } from '../repositories/character-repository'
 import { DraftRepository } from '../repositories/draft-repository'
 import { DraftSnapshotRepository } from '../repositories/draft-snapshot-repository'
-import { commitDatabaseDraft, commitDatabaseDraftFinalization, commitDatabaseFinalizedUnderline } from '../services/draft-write-service'
+import { commitDatabaseDraft, commitDatabaseDraftFinalization, commitDatabaseFinalizedUnderline, databaseWritingRange, databaseWritingReview } from '../services/draft-write-service'
 import { updateSqliteDraftWorkset } from '../services/sqlite-draft-worksets'
 import { mergeDatabaseRevision } from '../services/revision-merge-service'
 import { captureBlueprintWriteScope, insertDatabaseMissingBlueprints } from '../services/blueprint-gap-service'
@@ -228,17 +231,43 @@ export function registerDatabaseController() {
   guardedHandle('db:draft-create', async (_event, params: {
     chapterNumber: number
     version: number
+    allocateVersion?: boolean
+    operationId?: string
+    projectPath?: string
+    writeToken?: string
     source: 'write' | 'rewrite' | 'translation'
     content: string
     wordCount: number
   }) => {
     try {
+      if (params.operationId !== undefined && (params.projectPath !== getCurrentProjectPath()
+        || params.writeToken !== captureProjectWriteScope().token)) throw new Error('draft-operation-project-changed')
       const id = DraftRepository.create(params)
+      if (params.operationId !== undefined) {
+        const saved = DraftRepository.getCreationReceipt(params.operationId)
+        const current = DraftRepository.getMeta(id)
+        if (!saved || !current || current.chapterNumber !== params.chapterNumber || current.source !== params.source
+          || current.updatedAt !== saved.revision || current.contentHash !== saved.contentHash) throw new Error('draft-operation-draft-changed')
+      }
       updateSqliteDraftWorkset(id)
-      return { success: true, id }
+      return { success: true, id, version: DraftRepository.getMeta(id)?.version }
     } catch (err) {
       return { success: false, error: String(err) }
     }
+  })
+
+  guardedHandle('db:draft-creation-receipt', async (_event, ...[scope, operationId]: DatabaseChannels['db:draft-creation-receipt']['args']) => {
+    if (!scope || scope.projectPath !== getCurrentProjectPath() || scope.writeToken !== captureProjectWriteScope().token) {
+      throw new Error('draft-operation-project-changed')
+    }
+    const receipt = DraftRepository.getCreationReceipt(operationId)
+    if (!receipt) return null
+    const current = DraftRepository.getFull(receipt.draftId)
+    if (!current || current.contentHash !== receipt.contentHash || current.updatedAt !== receipt.revision) {
+      throw new Error('draft-operation-draft-changed')
+    }
+    updateSqliteDraftWorkset(current.id)
+    return current
   })
 
   guardedHandle('db:draft-list', async (_event, chapterNumber: number) => {
@@ -316,6 +345,8 @@ export function registerDatabaseController() {
 
   guardedHandle('db:draft-update-status', async (_event, id: number, status: string, wordCount?: number) => {
     try {
+      const db = getProjectDb()
+      if (status === 'finalized' && db && writingReviewEnforced(db)) return { success: false, error: 'writing-review-required' }
       DraftRepository.updateStatus(id, status, wordCount)
       updateSqliteDraftWorkset(id)
       return { success: true }
@@ -333,6 +364,12 @@ export function registerDatabaseController() {
       return { success: false, error: String(err) }
     }
   })
+
+  guardedHandle('db:writing-range', async (_event, ...args: DatabaseChannels['db:writing-range']['args']) =>
+    databaseWritingRange(...args))
+
+  guardedHandle('db:writing-review', async (_event, ...args: DatabaseChannels['db:writing-review']['args']) =>
+    databaseWritingReview(...args))
 
   guardedHandle('db:draft-finalize', async (_event, input: DraftFinalizationInput & { projectPath: string; writeToken?: string }) =>
     commitDatabaseDraftFinalization(input))
@@ -495,21 +532,22 @@ export function registerDatabaseController() {
   // ============================================================
   // 5. revisions — 修稿
   // ============================================================
-  guardedHandle('db:revision-create', async (_event, params: {
-    baseDraftId: number
-    revisionIndex: number
-    revisionType: 'refine' | 'review-fix'
-    userPrompt?: string
-    reviewSourceId?: number
-    content: string
-    wordCount: number
-  }) => {
+  guardedHandle('db:revision-create', async (_event, ...[params]: DatabaseChannels['db:revision-create']['args']) => {
     try {
+      if (params.source && (params.source.projectPath !== getCurrentProjectPath()
+        || params.source.writeToken !== captureProjectWriteScope().token)) throw new Error('revision-operation-project-changed')
       const id = RevisionRepository.create(params)
       return { success: true, id }
     } catch (err) {
       return { success: false, error: String(err) }
     }
+  })
+
+  guardedHandle('db:revision-creation-receipt', async (_event, ...[scope, operationId]: DatabaseChannels['db:revision-creation-receipt']['args']) => {
+    if (!scope || scope.projectPath !== getCurrentProjectPath() || scope.writeToken !== captureProjectWriteScope().token) {
+      throw new Error('revision-operation-project-changed')
+    }
+    return RevisionRepository.getCreationReceipt(operationId)
   })
 
   guardedHandle('db:revision-list', async (_event, baseDraftId: number) => {

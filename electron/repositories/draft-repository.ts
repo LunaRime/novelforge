@@ -50,6 +50,15 @@ function rowToMeta(row: Record<string, unknown>): DraftMeta {
 }
 
 export class DraftRepository {
+    /** 回执跟草稿在同一个项目库中。保留原身份，即使作者随后删除或修改候选。 */
+    static getCreationReceipt(operationId: string): { draftId: number; revision: number; contentHash: string } | null {
+        const db = getProjectDb()
+        if (!db || !/^[a-f0-9]{64}$/.test(operationId)) throw new Error('draft-operation-invalid')
+        if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='workflow_draft_receipts' AND type='table'").get()) return null
+        return db.prepare('SELECT draft_id AS draftId, revision, content_hash AS contentHash FROM workflow_draft_receipts WHERE operation_id=?')
+            .get(operationId) as { draftId: number; revision: number; contentHash: string } | undefined ?? null
+    }
+
     /**
      * 创建草稿（先写 contents 再建 draft 记录）
      * 返回新建的 draft ID
@@ -57,6 +66,8 @@ export class DraftRepository {
     static create(params: {
         chapterNumber: number
         version: number
+        allocateVersion?: boolean
+        operationId?: string
         source: 'write' | 'rewrite' | 'translation'
         content: string
         wordCount: number
@@ -67,23 +78,36 @@ export class DraftRepository {
 
         // 事务：先入内容池，再建元数据
         const tx = db.transaction(() => {
+            const operationId = params.operationId
+            if (operationId !== undefined) {
+                const previous = DraftRepository.getCreationReceipt(operationId)
+                if (previous) return previous.draftId
+                db.exec(`CREATE TABLE IF NOT EXISTS workflow_draft_receipts (
+                    operation_id TEXT PRIMARY KEY, draft_id INTEGER NOT NULL, revision INTEGER NOT NULL, content_hash TEXT NOT NULL
+                )`)
+            }
             const contentId = ContentRepository.create(params.content)
+            const hash = createHash('sha256').update(params.content).digest('hex')
             const result = db.prepare(`
-        INSERT INTO drafts (chapter_number, version, source, content_id, word_count, content_hash, branch_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO drafts (chapter_number, version, source, content_id, word_count, content_hash, branch_id, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
                 params.chapterNumber,
-                params.version,
+                params.allocateVersion ? DraftRepository.getNextVersion(params.chapterNumber, params.branchId) : params.version,
                 params.source,
                 contentId,
                 params.wordCount,
-                createHash('sha256').update(params.content).digest('hex'),
+                hash,
                 params.branchId ?? null,
+                Date.now(),
             )
-            return Number(result.lastInsertRowid)
+            const id = Number(result.lastInsertRowid)
+            if (operationId !== undefined) db.prepare(`INSERT INTO workflow_draft_receipts(operation_id,draft_id,revision,content_hash)
+                SELECT ?,id,updated_at,content_hash FROM drafts WHERE id=?`).run(operationId, id)
+            return id
         })
 
-        return tx()
+        return params.allocateVersion || params.operationId !== undefined ? tx.immediate() : tx()
     }
 
     /** 列出章节的所有草稿（不含正文，按版本升序） */
@@ -308,9 +332,9 @@ export class DraftRepository {
             const hash = createHash('sha256').update(content).digest('hex')
             ContentRepository.updateBody(meta.contentId, content)
             db.prepare(`
-              UPDATE drafts SET word_count = ?, content_hash = ?, updated_at = unixepoch() * 1000
+              UPDATE drafts SET word_count = ?, content_hash = ?, updated_at = max(updated_at + 1, ?)
               WHERE id = ?
-            `).run(wordCount, hash, id)
+            `).run(wordCount, hash, Date.now(), id)
             return { ok: true }
         })
         return tx()

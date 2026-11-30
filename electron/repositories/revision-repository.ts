@@ -7,6 +7,9 @@
 import { getProjectDb } from '../database'
 import { t } from '../../src/shared/locale'
 import { ContentRepository } from './content-repository'
+import { DraftRepository } from './draft-repository'
+
+type RevisionSource = { operationId: string; expectedHash: string; expectedUpdatedAt: number }
 
 /** 修稿元数据（不含正文） */
 export interface RevisionMeta {
@@ -47,6 +50,22 @@ function rowToMeta(row: Record<string, unknown>): RevisionMeta {
 }
 
 export class RevisionRepository {
+    /** 自审提案和所依据版本的引用同事务持久化，重试仍返回同一个待合并项。 */
+    static getCreationReceipt(operationId: string): { id: number; expectedHash: string; expectedUpdatedAt: number } | null {
+        const db = getProjectDb()
+        if (!db || !/^[a-f0-9]{64}$/.test(operationId)) throw new Error('revision-operation-invalid')
+        if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='writing_revision_receipts' AND type='table'").get()) return null
+        return db.prepare('SELECT revision_id AS id, original_hash AS expectedHash, original_revision AS expectedUpdatedAt FROM writing_revision_receipts WHERE operation_id=?')
+            .get(operationId) as { id: number; expectedHash: string; expectedUpdatedAt: number } | undefined ?? null
+    }
+
+    static creationBase(id: number): { expectedHash: string; expectedUpdatedAt: number } | null {
+        const db = getProjectDb()
+        if (!db?.prepare("SELECT 1 FROM sqlite_master WHERE name='writing_revision_receipts' AND type='table'").get()) return null
+        return db.prepare('SELECT original_hash AS expectedHash, original_revision AS expectedUpdatedAt FROM writing_revision_receipts WHERE revision_id=?')
+            .get(id) as { expectedHash: string; expectedUpdatedAt: number } | undefined ?? null
+    }
+
     /** 创建修稿（事务：先入内容池再建元数据） */
     static create(params: {
         baseDraftId: number
@@ -54,6 +73,7 @@ export class RevisionRepository {
         revisionType: 'refine' | 'review-fix'
         userPrompt?: string
         reviewSourceId?: number
+        source?: RevisionSource
         content: string
         wordCount: number
     }): number {
@@ -61,6 +81,26 @@ export class RevisionRepository {
         if (!db) throw new Error(t('error.repoDbNotConnected').replace('{repo}', '[RevisionRepository]'))
 
         const tx = db.transaction(() => {
+            const source = params.source
+            if (source) {
+                const previous = RevisionRepository.getCreationReceipt(source.operationId)
+                const base = DraftRepository.getMeta(params.baseDraftId)
+                if (!base || base.status === 'finalized' || base.status === 'archived'
+                    || base.contentHash !== source.expectedHash || base.updatedAt !== source.expectedUpdatedAt) {
+                    throw new Error('revision-base-changed')
+                }
+                if (previous) {
+                    if (RevisionRepository.getFull(previous.id)?.baseDraftId !== params.baseDraftId
+                        || previous.expectedHash !== source.expectedHash || previous.expectedUpdatedAt !== source.expectedUpdatedAt) {
+                        throw new Error('revision-base-changed')
+                    }
+                    return previous.id
+                }
+                db.exec(`CREATE TABLE IF NOT EXISTS writing_revision_receipts (
+                    operation_id TEXT PRIMARY KEY, revision_id INTEGER NOT NULL UNIQUE,
+                    original_hash TEXT NOT NULL, original_revision INTEGER NOT NULL
+                )`)
+            }
             const contentId = ContentRepository.create(params.content)
             const result = db.prepare(`
         INSERT INTO revisions (
@@ -69,17 +109,20 @@ export class RevisionRepository {
         ) VALUES (?, ?, ?, ?, ?, ?, ?)
       `).run(
                 params.baseDraftId,
-                params.revisionIndex,
+                source ? RevisionRepository.getNextIndex(params.baseDraftId) : params.revisionIndex,
                 params.revisionType,
                 params.userPrompt ?? '',
                 params.reviewSourceId ?? null,
                 contentId,
                 params.wordCount,
             )
-            return Number(result.lastInsertRowid)
+            const id = Number(result.lastInsertRowid)
+            if (source) db.prepare('INSERT INTO writing_revision_receipts VALUES (?,?,?,?)')
+                .run(source.operationId, id, source.expectedHash, source.expectedUpdatedAt)
+            return id
         })
 
-        return tx()
+        return params.source ? tx.immediate() : tx()
     }
 
     /** 列出某草稿的所有修稿 */

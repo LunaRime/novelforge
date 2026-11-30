@@ -1,10 +1,14 @@
 import { commitDraftContent, commitDraftFinalization } from '../../src/core'
-import type { DraftContentWrite, DraftFinalizationInput, DraftFinalizationResult, DraftWriteResult } from '../../src/core'
+import type { ChapterIndexDatabase, DraftContentWrite, DraftFinalizationInput, DraftFinalizationResult, DraftWriteResult, DraftWriteSnapshot } from '../../src/core'
+import type { WritingRangeAction, WritingReviewAction, WritingReviewSnapshot } from '../../src/shared/writing-review-ipc'
+import { applyWritingReviewAction, sqliteWritingEvidenceIsCurrent, updateWritingRange, writingEvidenceForProof, writingEvidenceHash, writingFinalizationAllowed } from './writing-review-dossier'
 import type { DatabaseChannels } from '../../src/shared/ipc-channels'
 import { stripMarkdownUnderline } from '../../src/shared/markdown-underline'
 import { getCurrentProjectPath, getProjectDb } from '../database'
 import { DraftRepository } from '../repositories/draft-repository'
 import { DraftSnapshotRepository } from '../repositories/draft-snapshot-repository'
+import { PostProcessRepository } from '../repositories/post-process-repository'
+import { t } from '../../src/shared/locale'
 import { maybeCreateAutoSnapshot } from './draft-snapshot-service'
 import { logger } from '../utils/logger'
 import { captureProjectWriteScope } from './project-write-scope'
@@ -43,24 +47,77 @@ export function commitDatabaseDraft(input: DraftContentWrite): DraftWriteResult 
   return result
 }
 
+function sqliteWritingSnapshot(db: ChapterIndexDatabase, projectPath: string, draft: DraftWriteSnapshot): WritingReviewSnapshot {
+  return { target: { projectId: projectPath, branchId: String(draft.branchId ?? 'main'), chapterId: String(draft.chapterNumber),
+    draftId: String(draft.id), revision: String(draft.updatedAt) }, content: draft.content, evidenceHash: writingEvidenceHash(db, draft.chapterNumber) }
+}
+
+export function databaseWritingRange(scope: { projectPath: string; writeToken?: string }, action: WritingRangeAction) {
+  const db = getProjectDb()
+  if (!db || !scope || scope.projectPath !== getCurrentProjectPath() || scope.writeToken !== captureProjectWriteScope().token) {
+    throw new Error('project-scope-changed')
+  }
+  return db.transaction(() => updateWritingRange(db, scope.projectPath, action)).immediate()
+}
+
+export function databaseWritingReview(scope: { projectPath: string; writeToken?: string; draftId: number }, action: WritingReviewAction) {
+  const db = getProjectDb()
+  if (!db || !scope || scope.projectPath !== getCurrentProjectPath() || scope.writeToken !== captureProjectWriteScope().token
+    || !Number.isSafeInteger(scope.draftId) || scope.draftId < 1) throw new Error('project-scope-changed')
+  return db.transaction(() => {
+    const draft = DraftRepository.getFull(scope.draftId)
+    if (!draft || ['archived','finalized'].includes(draft.status)) throw new Error('draft-not-found')
+    if (action?.kind === 'report') {
+      const evidence = action.report?.evidence
+      if (!Array.isArray(evidence) || evidence.length > 20 || !sqliteWritingEvidenceIsCurrent(db, evidence, draft.chapterNumber)) {
+        throw new Error('writing-review-source-changed')
+      }
+    }
+    return applyWritingReviewAction(db, sqliteWritingSnapshot(db, scope.projectPath, draft), action)
+  }).immediate()
+}
+
 export function commitDatabaseDraftFinalization(
   input: DraftFinalizationInput & { projectPath: string; writeToken?: string },
 ): DraftFinalizationResult {
   const db = getProjectDb()
   if (!db) return { success: false, error: 'project-db-not-connected' }
   if (!input?.projectPath || input.projectPath !== getCurrentProjectPath()
-    || (input.writeToken !== undefined && input.writeToken !== captureProjectWriteScope().token)) {
+    || ((input.review !== undefined || input.writeToken !== undefined) && input.writeToken !== captureProjectWriteScope().token)) {
     return { success: false, error: 'project-scope-changed' }
   }
   try {
+    const steps = input.postProcess
+    if (steps !== undefined && (!input.review || !Array.isArray(steps) || steps.length < 1 || steps.length > 12
+      || !steps.every(step => step && typeof step.key === 'string' && /^[a-z_]{1,40}$/.test(step.key)
+        && typeof step.label === 'string' && step.label.length <= 160 && typeof step.critical === 'boolean')
+      || !steps.some(step => step.key === 'kb_import' && step.critical)
+      || new Set(steps.map(step => step.key)).size !== steps.length)) return { success: false, error: 'writing-postprocess-invalid' }
+    let postProcessRunId: string | undefined
     const result = commitDraftFinalization(input, {
-      atomic: operation => db.transaction(operation)(),
+      atomic: operation => db.transaction(operation).immediate(),
       read: id => DraftRepository.getFull(id),
+      canFinalize: draft => {
+        const snapshot = sqliteWritingSnapshot(db, input.projectPath, draft)
+        if (!writingFinalizationAllowed(db, snapshot, input.review)) return false
+        if (!input.review) return true
+        if (!sqliteWritingEvidenceIsCurrent(db, writingEvidenceForProof(db, snapshot, input.review), draft.chapterNumber)) return false
+        // 已有正式稿不能被新工作流静默覆盖。
+        return !db.prepare("SELECT 1 FROM drafts WHERE chapter_number=? AND branch_id IS ? AND status='finalized' AND id<>?")
+          .get(draft.chapterNumber, draft.branchId, draft.id)
+      },
       markFinalized: (id, wordCount) => {
         const changed = db.prepare(
           "UPDATE drafts SET status='finalized', word_count=?, updated_at=unixepoch()*1000 WHERE id=? AND status NOT IN ('archived','finalized')",
         ).run(wordCount, id).changes === 1
-        if (changed) mirrorCurrentSqliteMemoryChapter(input.chapterNumber)
+        if (changed) {
+          mirrorCurrentSqliteMemoryChapter(input.chapterNumber)
+          // 定稿与后处理待办在同一事务出现。崩溃后仍能从正式稿重新执行未完成的步骤。
+          if (steps) postProcessRunId = PostProcessRepository.createRun({
+            triggerSourceType: 'chapter_finalize', triggerSourceId: String(input.chapterNumber),
+            sourceLabel: t('workflow.chapterFinalizeSource').replace('{n}', String(input.chapterNumber)), steps,
+          })
+        }
         return changed
       },
     })
@@ -68,7 +125,7 @@ export function commitDatabaseDraftFinalization(
       updateSqliteDraftWorkset(input.draftId)
       if (!result.alreadyFinalized) autoSnapshot(input.draftId)
     }
-    return result
+    return postProcessRunId ? { ...result, postProcessRunId } : result
   } catch (error) {
     return { success: false, error: String(error) }
   }
