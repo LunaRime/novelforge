@@ -21,6 +21,11 @@ const { handlers, project, temp, connections } = await vi.hoisted(async () => {
   }
 })
 vi.mock('electron', () => ({}))
+vi.mock('../utils/logger', async original => ({
+  ...await original<typeof import('../utils/logger')>(),
+  // 故障注入会产生警告。测试不启动异步日志流，以免 Windows 清理临时目录时仍在打开文件。
+  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}))
 vi.mock('node:os', async original => {
   const os = await original<typeof import('node:os')>()
   return { ...os, default: { ...os, homedir: () => join(temp, 'isolated-user') } }
