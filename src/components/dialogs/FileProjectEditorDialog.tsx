@@ -18,6 +18,9 @@ import { FileProjectAgent } from './FileProjectAgent'
 import StoryMemoryLedgerPanel from '../panels/sidebar/StoryMemoryLedgerPanel'
 import EvidenceIndexPanel from '../panels/EvidenceIndexPanel'
 import ExperienceLearningPanel from '../panels/ExperienceLearningPanel'
+import WritingReviewDialog from '../editor/WritingReviewDialog'
+import type { WritingReviewEvidence } from '../../core'
+import type { WritingFinalizationProof, WritingReviewAction, WritingReviewState } from '../../shared/writing-review-ipc'
 
 type Opened = ProjectChannels['project:file-editor-open']['return']
 type Workspace = Opened & { path: string; active: string }
@@ -69,6 +72,12 @@ export function FileProjectEditorDialog({ showTrigger = true }: { showTrigger?: 
   const [inferenceMode, setInferenceMode] = useState<'settings' | 'blueprints'>()
   const [blueprintProgress, setBlueprintProgress] = useState<{ completed: number; total: number }>()
   const [confirmation, setConfirmation] = useState<Confirmation>()
+  const [writingReview, setWritingReview] = useState<{
+    token: string
+    read(action: WritingReviewAction): Promise<WritingReviewState>
+    evidence(signal: AbortSignal): Promise<WritingReviewEvidence[]>
+    onFinalize(proof: WritingFinalizationProof, body: string): Promise<unknown>
+  }>()
   const [confirmationOrigin, setConfirmationOrigin] = useState<HTMLElement | null>(null)
   const pending = useRef(false)
   const inferenceRun = useRef<AbortController | undefined>(undefined)
@@ -389,8 +398,34 @@ export function FileProjectEditorDialog({ showTrigger = true }: { showTrigger?: 
     if (kind === 'merge') {
       if (!preview) return
       command = { ...base, kind, revisionId: preview.revisionId, proposalHash: preview.contentHash }
+    } else if (kind === 'finalize') {
+      if (!lifecycle?.canFinalize) return
+      const { token } = workspace
+      const { locator, number, revision } = active
+      setWritingReview({
+        token,
+        read: async action => {
+          const state = await ipc.invoke('project:file-editor-writing-review', token, chapterId, action)
+          if (state.snapshot.target.revision !== revision) throw new Error(t('tool.draftConflict'))
+          return state
+        },
+        evidence: async signal => {
+          if (number === undefined || number < 2) return []
+          signal.throwIfAborted()
+          const result = await ipc.invoke('retrieval-v2:query', {
+            query: active.name, purpose: 'audit', acceptedThroughSeq: number - 1,
+            mode: 'both', maxEvidenceTokens: 300, semantic: false,
+          }, token).catch(() => null)
+          signal.throwIfAborted()
+          return result?.hits ?? []
+        },
+        onFinalize: async review => {
+          if (!await persistCommit({ ...base, kind, review }, locator)) throw new Error(t('project.fileEditorOperationFailed'))
+        },
+      })
+      return
     } else {
-      if (!(kind === 'finalize' ? lifecycle?.canFinalize : lifecycle?.canArchive)) return
+      if (!lifecycle?.canArchive) return
       command = { ...base, kind }
     }
     await persistCommit(command, active.locator)
@@ -425,7 +460,7 @@ export function FileProjectEditorDialog({ showTrigger = true }: { showTrigger?: 
   }
 
   async function persistCommit(command: FileDraftCommand, locator: string) {
-    if (pending.current || dirty || !workspace) return
+    if (pending.current || dirty || !workspace) return false
     clearInference()
     pending.current = true
     setBusy(true)
@@ -456,6 +491,7 @@ export function FileProjectEditorDialog({ showTrigger = true }: { showTrigger?: 
       renderLog('error', 'Save:FileProjectEditor', String(error))
       toast.error(t(committed ? 'project.fileEditorReloadFailed' : 'project.fileEditorOperationFailed'))
     } finally { pending.current = false; setBusy(false) }
+    return committed
   }
 
   function changeOpen(next: boolean) {
@@ -682,7 +718,10 @@ export function FileProjectEditorDialog({ showTrigger = true }: { showTrigger?: 
             </>
           )}
         </div>
-        {/* Use a nested Radix dialog so the editor's focus trap yields to confirmation. */}
+        {writingReview?.token === workspace?.token && writingReview && (
+          <WritingReviewDialog {...writingReview} onClose={() => setWritingReview(undefined)} />
+        )}
+        {/* 使用嵌套 Radix 弹窗，将焦点交给确认操作。 */}
         <Dialog open={Boolean(confirmation)} onOpenChange={next => { if (!next) setConfirmation(undefined) }}>
           <DialogContent onCloseAutoFocus={event => {
             if (!confirmationOrigin?.isConnected) return
