@@ -179,6 +179,22 @@ def revoke(group: str) -> None:
     print(json.dumps({"status": manifest["status"]}, ensure_ascii=False))
 
 
+def route() -> str:
+    manifest_path = ARTIFACTS / "manifest.json"
+    evaluation_path = ARTIFACTS / "evaluation.json"
+    adapter_path = ARTIFACTS / "adapter" / "adapter_model.safetensors"
+    if not manifest_path.exists() or not evaluation_path.exists() or not adapter_path.exists():
+        return "baseline"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    evaluation = json.loads(evaluation_path.read_text(encoding="utf-8"))
+    # 路由只接受通过同一数据版本评估且未撤回的适配器。
+    if manifest.get("status") != "eligible" or evaluation.get("eligible") is not True:
+        return "baseline"
+    if manifest.get("datasetSha256") != evaluation.get("datasetSha256"):
+        return "baseline"
+    return "candidate"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["preview", "train", "evaluate", "revoke", "route"])
@@ -189,9 +205,7 @@ def main() -> None:
             parser.error("撤回需要 --group")
         revoke(options.group)
     elif options.action == "route":
-        path = ARTIFACTS / "manifest.json"
-        status = json.loads(path.read_text(encoding="utf-8"))["status"] if path.exists() else "baseline"
-        print("candidate" if status == "eligible" else "baseline")
+        print(route())
     else:
         rows = load_rows(DATASET)
         {"preview": preview, "train": train, "evaluate": evaluate}[options.action](rows, DATASET)
