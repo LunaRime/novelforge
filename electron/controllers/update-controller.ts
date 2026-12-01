@@ -25,6 +25,7 @@ import {
   LAUNCH_INSTALLER_NAME, readVerifiedInstaller, recordVerifiedInstaller, selectLegacyInstaller,
   stageVerifiedInstaller,
 } from '../update/legacy-package'
+import { advanceUpdateAttempt, beginUpdateAttempt, readUpdateAttempt } from '../update/attempt-store'
 import { awaitWindowReadiness, type PreparationResponse } from '../update/prepare-update'
 import { setLearningInstallPreparing } from '../learning/experiment-availability'
 import { logger } from '../utils/logger'
@@ -508,7 +509,19 @@ export function registerUpdateController(): void {
         return { success: false, error: t('status.noInstaller') }
       }
       await stageVerifiedInstaller(UPDATE_DIR, lastReceipt)
-      await runInstaller()
+      // 副本和安装尝试均先落盘，断电后仍能分辨“已启动安装器”与“新版已启动”。
+      const attempt = await beginUpdateAttempt(UPDATE_DIR, app.getVersion(), lastReceipt.version, lastReceipt.digest)
+      try {
+        await runInstaller()
+      } catch (error) {
+        await advanceUpdateAttempt(UPDATE_DIR, attempt.attemptId, 'launch-failed').catch(markError => {
+          logger.error('Update', safeErrorMessage(markError))
+        })
+        throw error
+      }
+      void advanceUpdateAttempt(UPDATE_DIR, attempt.attemptId, 'launched').catch(error => {
+        logger.error('Update', safeErrorMessage(error))
+      })
       return { success: true }
     } catch (err) {
       setLearningInstallPreparing(false)
@@ -529,6 +542,14 @@ export function registerUpdateController(): void {
     info: currentInfo ?? undefined,
     error: currentError ?? undefined,
   }))
+
+  guardedHandle('update:renderer-ready', async () => {
+    const attempt = await readUpdateAttempt(UPDATE_DIR)
+    if (!attempt || (attempt.phase !== 'launching' && attempt.phase !== 'launched') ||
+      app.getVersion() !== attempt.targetVersion) return { acknowledged: false }
+    await advanceUpdateAttempt(UPDATE_DIR, attempt.attemptId, 'renderer-ready')
+    return { acknowledged: true }
+  })
 
   // ---- 卸载 ----
 

@@ -1380,6 +1380,11 @@ export interface UpdateChannels {
     args: []
     return: { status: UpdateStatus; info?: UpdateInfo; progress?: UpdateProgressInfo; error?: string }
   }
+  /** 新版渲染层与全局配置可读后确认启动；项目级迁移仍单独验收。 */
+  'update:renderer-ready': {
+    args: []
+    return: { acknowledged: boolean }
+  }
   'uninstall:trigger': {
     args: []
     return: { success: boolean; error?: string }
