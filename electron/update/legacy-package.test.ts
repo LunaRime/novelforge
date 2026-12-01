@@ -3,7 +3,10 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { readVerifiedInstaller, recordVerifiedInstaller, selectLegacyInstaller } from './legacy-package'
+import {
+  LAUNCH_INSTALLER_NAME, readVerifiedInstaller, recordVerifiedInstaller, selectLegacyInstaller,
+  stageVerifiedInstaller,
+} from './legacy-package'
 
 const version = '0.1.8-beta.1'
 const fileName = `NovelForge-${version}-Installer.exe`
@@ -55,5 +58,21 @@ describe('已校验安装包回执', () => {
       await recordVerifiedInstaller(home, nextVersion, asset, installer)
       expect((await readVerifiedInstaller(home))?.version).toBe(nextVersion)
     }
+  })
+
+  it('安装前复制到固定启动路径并再次核验，不接受回执外路径', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'nf-update-'))
+    const bytes = Buffer.from('verified installer')
+    const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`
+    const packagePath = path.join(home, fileName)
+    await writeFile(packagePath, bytes)
+    await recordVerifiedInstaller(home, version,
+      { name: fileName, browser_download_url: url, size: bytes.length, digest }, packagePath)
+    const receipt = await readVerifiedInstaller(home)
+    expect(receipt).not.toBeNull()
+    await stageVerifiedInstaller(home, receipt!)
+    expect(await readFile(path.join(home, LAUNCH_INSTALLER_NAME))).toEqual(bytes)
+    await expect(stageVerifiedInstaller(home, { ...receipt!, path: path.join(home, 'other.exe') }))
+      .rejects.toThrow('路径无效')
   })
 })

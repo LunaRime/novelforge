@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream } from 'node:fs'
-import { lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { constants as fsConstants, createReadStream } from 'node:fs'
+import { copyFile, lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/
@@ -56,6 +56,8 @@ export interface VerifiedInstaller {
   url: string
 }
 
+export const LAUNCH_INSTALLER_NAME = 'NovelForge-Verified-Installer.exe'
+
 async function fileMatches(filePath: string, size: number, digest: string): Promise<boolean> {
   const expected = SHA256_RE.exec(digest)?.[1]?.toLowerCase()
   const info = await lstat(filePath)
@@ -104,5 +106,25 @@ export async function readVerifiedInstaller(home: string): Promise<VerifiedInsta
       : null
   } catch {
     return null
+  }
+}
+
+/** 从已核验回执创建固定启动副本；空间不足或任何散列不一致时保持原包和应用运行。 */
+export async function stageVerifiedInstaller(home: string, receipt: VerifiedInstaller): Promise<void> {
+  const sourceName = path.basename(receipt.path)
+  if (!VERSION_RE.test(receipt.version) || sourceName !== `NovelForge-${receipt.version}-Installer.exe` ||
+    path.resolve(receipt.path) !== path.resolve(home, sourceName)) {
+    throw new Error('待安装文件路径无效')
+  }
+  const temporary = path.join(home, `launch.${randomUUID()}.tmp`)
+  try {
+    await copyFile(path.join(home, sourceName), temporary, fsConstants.COPYFILE_EXCL)
+    if (!await fileMatches(temporary, receipt.size, receipt.digest)) throw new Error('待安装副本校验失败')
+    await rename(temporary, path.join(home, LAUNCH_INSTALLER_NAME))
+    if (!await fileMatches(path.join(home, LAUNCH_INSTALLER_NAME), receipt.size, receipt.digest)) {
+      throw new Error('待安装副本校验失败')
+    }
+  } finally {
+    await unlink(temporary).catch(() => {})
   }
 }

@@ -21,7 +21,10 @@ import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs'
 import { spawn } from 'node:child_process'
-import { readVerifiedInstaller, recordVerifiedInstaller, selectLegacyInstaller } from '../update/legacy-package'
+import {
+  LAUNCH_INSTALLER_NAME, readVerifiedInstaller, recordVerifiedInstaller, selectLegacyInstaller,
+  stageVerifiedInstaller,
+} from '../update/legacy-package'
 import { awaitWindowReadiness, type PreparationResponse } from '../update/prepare-update'
 import { setLearningInstallPreparing } from '../learning/experiment-availability'
 import { logger } from '../utils/logger'
@@ -42,6 +45,7 @@ import type { GlobalConfig, UpdateInfo, UpdateProgressInfo } from '../../src/sha
 
 const GITHUB_API_RELEASES = 'https://api.github.com/repos/LunaRime/novelforge/releases'
 const UPDATE_DIR = path.join(NOVELFORGE_HOME, 'updates')
+const LAUNCH_INSTALLER_PATH = path.join(UPDATE_DIR, LAUNCH_INSTALLER_NAME)
 
 /** 启动后首次检查的延迟（避免拖慢启动） */
 const STARTUP_CHECK_DELAY_MS = 10_000
@@ -279,13 +283,13 @@ async function downloadInstaller(
 
 // ===== 安装 =====
 
-/** 使用参数数组启动已核验安装包；不让发布版本或本机目录进入 shell。 */
-function runInstaller(installerPath: string): Promise<void> {
-  if (!fs.existsSync(installerPath)) {
-    throw new Error(`安装包不存在: ${installerPath}`)
+/** 只执行固定缓存路径的已核验副本；发布元数据不能决定命令路径。 */
+function runInstaller(): Promise<void> {
+  if (!fs.existsSync(LAUNCH_INSTALLER_PATH)) {
+    throw new Error(`安装包不存在: ${LAUNCH_INSTALLER_PATH}`)
   }
   return new Promise((resolve, reject) => {
-    const child = spawn(installerPath, [], { detached: true, stdio: 'ignore', windowsHide: true })
+    const child = spawn(LAUNCH_INSTALLER_PATH, [], { detached: true, stdio: 'ignore', windowsHide: true })
     child.once('spawn', () => {
       installerLaunched = true
       child.unref()
@@ -503,7 +507,8 @@ export function registerUpdateController(): void {
         releaseWindowPreparation()
         return { success: false, error: t('status.noInstaller') }
       }
-      await runInstaller(lastReceipt.path)
+      await stageVerifiedInstaller(UPDATE_DIR, lastReceipt)
+      await runInstaller()
       return { success: true }
     } catch (err) {
       setLearningInstallPreparing(false)
