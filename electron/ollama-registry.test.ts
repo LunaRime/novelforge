@@ -194,6 +194,48 @@ describe('downloadBlob', () => {
     expect(readFileSync(dest).equals(payload)).toBe(true)
   })
 
+  it('完整缓存存在但回执尚未登记时，本地散列通过即可恢复，不发送无效 Range', async () => {
+    writeFileSync(dest, payload)
+    let requests = 0
+    const transport: Transport = { request: async () => { requests++; throw new Error('不应访问网络') } }
+    const out = await downloadBlob(transport, { ...opts(), paths: [direct] })
+    expect(out.success).toBe(true)
+    expect(out.bytesWritten).toBe(payload.length)
+    expect(requests).toBe(0)
+  })
+
+  it('完整缓存散列错误时丢弃旧文件，从零下载受信内容', async () => {
+    writeFileSync(dest, Buffer.alloc(payload.length, 9))
+    const ranges: Array<string | undefined> = []
+    const transport: Transport = { request: async (_url, options) => {
+      ranges.push(options.headers?.Range)
+      return res({ status: 200, body: bodyOf([payload]) })
+    } }
+    const out = await downloadBlob(transport, { ...opts(), paths: [direct] })
+    expect(out.success).toBe(true)
+    expect(ranges).toEqual([undefined])
+    expect(readFileSync(dest).equals(payload)).toBe(true)
+  })
+
+  it.each([
+    ['起点不符', `bytes 0-32767/${payload.length}`],
+    ['总长不符', 'bytes 32768-65535/65537'],
+    ['缺少范围', undefined],
+  ])('拒绝%s的 206，不能把错误分块追加到已有前缀', async (_reason, contentRange) => {
+    const half = payload.subarray(0, 32768)
+    writeFileSync(dest, half)
+    let requests = 0
+    const transport: Transport = { request: async () => {
+      requests++
+      return res({ status: 206, headers: { 'content-range': contentRange },
+        body: bodyOf([payload.subarray(32768)]) })
+    } }
+    const out = await downloadBlob(transport, { ...opts(), paths: [direct] })
+    expect(out.success).toBe(false)
+    expect(requests).toBeLessThanOrEqual(5)
+    expect(readFileSync(dest).equals(half)).toBe(true)
+  })
+
   it('校验不符 → 失败并删除残缺文件（不留坏 blob 进模型库）', async () => {
     const bad = Buffer.alloc(payload.length, 9)
     const transport: Transport = {

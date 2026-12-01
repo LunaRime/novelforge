@@ -4,7 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
-  LAUNCH_INSTALLER_NAME, readVerifiedInstaller, recordVerifiedInstaller, selectLegacyInstaller,
+  LAUNCH_INSTALLER_NAME, readPendingInstaller, readVerifiedInstaller, recordPendingInstaller,
+  recordVerifiedInstaller, selectLegacyInstaller,
   stageVerifiedInstaller,
 } from './legacy-package'
 
@@ -74,5 +75,46 @@ describe('已校验安装包回执', () => {
     expect(await readFile(path.join(home, LAUNCH_INSTALLER_NAME))).toEqual(bytes)
     await expect(stageVerifiedInstaller(home, { ...receipt!, path: path.join(home, 'other.exe') }))
       .rejects.toThrow('路径无效')
+  })
+})
+
+describe('部分下载的重启恢复', () => {
+  it('仅恢复受信目标对应的受控部分文件', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'nf-update-pending-'))
+    const bytes = Buffer.from('partial installer')
+    const asset = { name: fileName, browser_download_url: url, size: bytes.length * 2,
+      digest: `sha256:${'a'.repeat(64)}` }
+    await writeFile(path.join(home, fileName), bytes)
+    await recordPendingInstaller(home, version, asset)
+    expect(await readPendingInstaller(home)).toMatchObject({ version, size: asset.size, digest: asset.digest })
+    const receiptPath = path.join(home, 'download.json')
+    const receipt = JSON.parse(await readFile(receiptPath, 'utf8')) as Record<string, unknown>
+    receipt.url = 'https://evil.example/installer.exe'
+    await writeFile(receiptPath, JSON.stringify(receipt))
+    expect(await readPendingInstaller(home)).toBeNull()
+  })
+
+  it('不存在、超出预期大小或非法来源的缓存不能恢复', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'nf-update-pending-'))
+    const asset = { name: fileName, browser_download_url: url, size: 4,
+      digest: `sha256:${'a'.repeat(64)}` }
+    await recordPendingInstaller(home, version, asset)
+    expect(await readPendingInstaller(home)).toBeNull()
+    await writeFile(path.join(home, fileName), 'oversized')
+    expect(await readPendingInstaller(home)).toBeNull()
+    await expect(recordPendingInstaller(home, version,
+      { ...asset, browser_download_url: 'https://evil.example/installer.exe' })).rejects.toThrow()
+  })
+
+  it('同版本发布资产身份改变时先丢弃旧前缀', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'nf-update-pending-'))
+    const asset = { name: fileName, browser_download_url: url, size: 100,
+      digest: `sha256:${'a'.repeat(64)}` }
+    const installer = path.join(home, fileName)
+    await writeFile(installer, 'old prefix')
+    await recordPendingInstaller(home, version, asset)
+    await recordPendingInstaller(home, version, { ...asset, digest: `sha256:${'b'.repeat(64)}` })
+    expect(await readPendingInstaller(home)).toBeNull()
+    await expect(readFile(installer)).rejects.toThrow()
   })
 })

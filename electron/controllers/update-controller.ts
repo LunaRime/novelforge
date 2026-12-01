@@ -22,8 +22,8 @@ import os from 'node:os'
 import fs from 'node:fs'
 import { spawn } from 'node:child_process'
 import {
-  LAUNCH_INSTALLER_NAME, readVerifiedInstaller, recordVerifiedInstaller, selectLegacyInstaller,
-  stageVerifiedInstaller,
+  LAUNCH_INSTALLER_NAME, readPendingInstaller, readVerifiedInstaller, recordPendingInstaller,
+  recordVerifiedInstaller, selectLegacyInstaller, stageVerifiedInstaller,
 } from '../update/legacy-package'
 import { advanceUpdateAttempt, beginUpdateAttempt, readUpdateAttempt } from '../update/attempt-store'
 import { awaitWindowReadiness, type PreparationResponse } from '../update/prepare-update'
@@ -248,8 +248,11 @@ async function downloadInstaller(
 ): Promise<string> {
   const file = info.files[0]
   if (!file) throw new Error('无下载文件')
-  fs.mkdirSync(UPDATE_DIR, { recursive: true })
-  const destPath = path.join(UPDATE_DIR, `NovelForge-${info.version}-Installer.exe`)
+  const asset = { name: `NovelForge-${info.version}-Installer.exe`, browser_download_url: file.url,
+    size: file.size, digest: file.digest ?? null }
+  if (!selectLegacyInstaller(info.version, [asset])) throw new Error('待下载资产身份无效')
+  const destPath = path.join(UPDATE_DIR, asset.name)
+  await recordPendingInstaller(UPDATE_DIR, info.version, asset)
 
   const transport = createElectronTransport()
   const candidates = buildPathCandidates(readProxyConfig())
@@ -275,10 +278,7 @@ async function downloadInstaller(
     },
   })
   if (!res.success) throw new Error(res.error ?? '下载失败')
-  await recordVerifiedInstaller(UPDATE_DIR, info.version, {
-    name: `NovelForge-${info.version}-Installer.exe`, browser_download_url: file.url,
-    size: file.size, digest: file.digest ?? null,
-  }, destPath)
+  await recordVerifiedInstaller(UPDATE_DIR, info.version, asset, destPath)
   return destPath
 }
 
@@ -355,18 +355,27 @@ async function checkOnce(manual: boolean): Promise<{ hasUpdate: boolean; info?: 
   }
 }
 
-/** 启动时只恢复版本更高且重新通过整包散列的安装包。 */
+/** 启动时优先恢复重验通过的安装包；部分文件仅恢复下载入口，不冒充 ready。 */
 async function restoreDownloadedState(): Promise<void> {
   if (process.platform !== 'win32' || process.arch !== 'x64') return
   const receipt = await readVerifiedInstaller(UPDATE_DIR)
-  if (!receipt || compareSemver(receipt.version, app.getVersion()) <= 0) return
-  sendStatusToRenderer('downloaded', {
-    version: receipt.version, releaseDate: '',
-    files: [{ url: receipt.url, size: receipt.size, digest: receipt.digest }],
-  })
+  if (receipt && compareSemver(receipt.version, app.getVersion()) > 0) {
+    sendStatusToRenderer('downloaded', {
+      version: receipt.version, releaseDate: '',
+      files: [{ url: receipt.url, size: receipt.size, digest: receipt.digest }],
+    })
+    return
+  }
+  const pending = await readPendingInstaller(UPDATE_DIR)
+  if (pending && compareSemver(pending.version, app.getVersion()) > 0) {
+    sendStatusToRenderer('available', {
+      version: pending.version, releaseDate: '',
+      files: [{ url: pending.url, size: pending.size, digest: pending.digest }],
+    })
+  }
 }
 
-/** 只接受主窗口同一 webContents 对本次随机令牌的回复。 */
+/** 只接受目标窗口的顶层 webContents 对其本次随机令牌的回复。 */
 async function prepareForUpdate(): Promise<'ready' | 'dirty' | 'busy' | 'timeout'> {
   const windows = BrowserWindow.getAllWindows().filter(win => !win.isDestroyed() && !win.webContents.isDestroyed())
   if (windows.length === 0) return 'timeout'
@@ -384,6 +393,12 @@ async function prepareForUpdate(): Promise<'ready' | 'dirty' | 'busy' | 'timeout
       return () => ipcMain.removeListener('update:prepare-response', listener)
     },
   )
+}
+
+function preparationError(readiness: Awaited<ReturnType<typeof prepareForUpdate>>): string | null {
+  if (readiness === 'ready') return null
+  return readiness === 'dirty' ? t('update.prepareDirty')
+    : readiness === 'busy' ? t('update.prepareBusy') : t('update.prepareTimeout')
 }
 
 // ===== 卸载 =====
@@ -493,12 +508,11 @@ export function registerUpdateController(): void {
       }
       setLearningInstallPreparing(true)
       const readiness = await prepareForUpdate()
-      if (readiness !== 'ready') {
+      const blocked = preparationError(readiness)
+      if (blocked) {
         setLearningInstallPreparing(false)
         releaseWindowPreparation()
-        const error = readiness === 'dirty' ? t('update.prepareDirty')
-          : readiness === 'busy' ? t('update.prepareBusy') : t('update.prepareTimeout')
-        return { success: false, error }
+        return { success: false, error: blocked }
       }
       // 等待窗口回执后再复核一次；屏障期间文件可能被外部进程改动。
       const lastReceipt = await readVerifiedInstaller(UPDATE_DIR)
@@ -509,6 +523,13 @@ export function registerUpdateController(): void {
         return { success: false, error: t('status.noInstaller') }
       }
       await stageVerifiedInstaller(UPDATE_DIR, lastReceipt)
+      // 复制与复验可能耗时；再次检查新窗口及在途写入，失败时不启动安装器。
+      const finalBlocked = preparationError(await prepareForUpdate())
+      if (finalBlocked) {
+        setLearningInstallPreparing(false)
+        releaseWindowPreparation()
+        return { success: false, error: finalBlocked }
+      }
       // 副本和安装尝试均先落盘，断电后仍能分辨“已启动安装器”与“新版已启动”。
       const attempt = await beginUpdateAttempt(UPDATE_DIR, app.getVersion(), lastReceipt.version, lastReceipt.digest)
       try {

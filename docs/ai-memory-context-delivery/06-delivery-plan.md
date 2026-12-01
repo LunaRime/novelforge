@@ -331,7 +331,7 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 ### U1：更新引擎原型、过桥与存稿屏障（5–8 人日）
 
 - [x] 先以现有旧安装包验证 release 发现限制，确定 stable/beta 两条过桥路线与可用资产命名。
-- [ ] 完成锁定 updater 版本原型；代理、缓存、全量、差分、签名和平台分流不通过时先保留 legacy backend。
+- [x] 完成锁定 updater 版本原型并作保留决策：`electron-updater@6.8.11` 能构造 NSIS 适配器，但当前无发布者签名校验配置，macOS 缺 ZIP/签名/公证；代理与真实差分尚未通过，因此 **× 不启用 updater backend，继续使用 legacy backend**。原型细节与未通过项见下方实施记录，不能把它计作新链路验收。
 - [ ] 写更新状态机与缓存重验测试，接入单飞检查、下载/安装互斥、重启恢复和渠道选择。
 - [ ] 接入多窗口 prepareForUpdate，验证未保存稿/写入中/满盘时不退出，恢复会话与任务。
 - [ ] 生成并验证平台/渠道元数据；编排构建不发布，所有资产名称、字节数和 hash 对照同次构建。
@@ -360,6 +360,16 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 - [x] PR #61 合并后的 [主线 CI](https://github.com/LunaRime/novelforge/actions/runs/46628643529) 已完成：`efe7e96` 的 macOS 1/2、2/2、Windows 三片、Ubuntu、静态检查、存储契约和构建冒烟均实际执行成功，工作流结论 `success`。这属于合并后的验证，不改变上一条合并时两片仍排队的记录。
 - [x] U1 重启恢复链路补漏：主进程恢复已下载缓存可能早于渲染层订阅更新事件；渲染层现先订阅再读取 `update:get-status` 快照，并让快照请求期间的新事件优先，避免已核验安装包在重启后消失于界面或旧快照覆盖新目标。安装器启动后等待 `launched` 回执写入结束再回复；写入失败只记日志，已启动的安装器不能假称可撤销。定向 3 文件 11 项、全量 426 文件 4,377 项通过（1 文件、2 项按原配置跳过），`typecheck`、`lint`、`typecheck:core`、`check:boundaries` 及存储契约 102 项通过。Windows `0.1.7` 不发布构建通过，安装包 212,724,421 字节、SHA-256 `1944f8eda3abb46a5dda4b55960e01adc2d77e56ba2060e5858a171959bae825`；blockmap 215,346 字节、`9ab706ef6ef2c8bbeccbe5ca1ced8307087405df5b44117f06083b7564f9d525`；Portable.7z 192,934,524 字节、`c989fe13c9e9ca82675510c81667ca52a9539bfc7de02dba8355e24446ada93e`。`latest.yml` 的名称、字节数和 SHA-512 与本次安装包一致，两份 package 清单构建前后无差异。完整状态机、实际旧版过桥、自动存稿及恢复健康验收仍未完成，U1 总项不勾选。
 - [x] [PR #62](https://github.com/LunaRime/novelforge/pull/62) 最终分支提交 `516f41f`：Windows 三片、Ubuntu、macOS 2/2、静态检查、存储契约、构建冒烟均通过；CodeQL 的 Actions、JavaScript/TypeScript、Python 分析通过，检查注释数 0，分支开放扫描告警 0。macOS 1/2 在合并时仍排队，按作者此前跳过等待该分片的指示合并，**不记为合并前通过**。合并提交 `bfa7ecf18b9d40fba9a9870cdb3a5fdabd7b91f3` 已快进同步到主项目文件夹 `master`；主线 CI 按实际完成结果另记。
+- [x] PR #62 合并后的 [主线 CI](https://github.com/LunaRime/novelforge/actions/runs/46632311965) 已完成：`bfa7ecf` 的 macOS 1/2 后来实际领取 runner 并成功，macOS 2/2、Windows 三片、Ubuntu、静态、存储契约和构建冒烟均成功，工作流结论 `success`。这是合并**之后**的证据，不改写合并时排队的记录。
+- [x] U1 中断下载恢复：下载器在已有文件大小等于预期大小时先复验完整 SHA-256，匹配则直接复用，避免回执落盘前中断后请求无效的 `Range: bytes=总长-`；散列错误则清理旧文件并从零下载。206 续传现在验证 `Content-Range` 的起点、终点和总长，拒绝缺头、起点或总长不符的响应，错误分块不追加。定向下载与模型安装回归 2 文件 34 项、`typecheck` 通过；完整门禁与 CodeQL 按作者要求在 U1 实现收尾后统一核对，状态机总项仍未勾选。
+- [x] U1 真实安装环境核对：作者提供的 Docker Desktop 本机守护进程经 `docker info` 实测为 `linux|Docker Desktop (containerized)|x86_64`，不能执行 Windows NSIS 覆盖安装。本机 Windows 可以直接运行 NSIS，但当前用户已有同一 appId 的 `0.1.7` 安装，直接测试会改动现有安装；按真机测试规范先编制测试文档，再做受控覆盖。代码签名证书未提供，签名发布准入保持未满足。
+- [x] 安装屏障补齐行内建议：编辑器标签含未结束的 `inlineSession` 时，即使正文 `dirty=false`，也向主进程回报 `dirty` 并保持应用运行，避免尚未裁决的建议在安装退出时丢失。此为保守拒绝路径，未实现自动保存该会话；统一门禁与多窗口验收在 U1 收尾时执行。
+- [x] U1 部分下载重启恢复：下载前原子写 `download.json`，只接受本仓库精确安装包名、可信 URL、正数字节数和 SHA-256；重启时还要求受控目录存在非空、未超出预期大小的普通文件，才恢复“可继续下载”入口，绝不把部分文件标为已校验 ready。同版本目标的散列、大小或 URL 改变时清理旧前缀；完整缓存的最终散列仍由下载器核验后才写 ready 回执。定向 3 文件 41 项及 `typecheck` 通过，完整门禁留待 U1 收尾统一执行。
+- [x] U1 安装准备期间输入锁：窗口回报 ready 前将 `body` 设为 inert 并保留原状态，安装失败、进程结束或组件卸载时恢复；安装包复制复验后再对所有当前窗口执行一次带新令牌的就绪检查，阻止新窗口与新在途写入绕过首轮屏障。定向安装屏障及 IPC 写入用例 2 文件 6 项、`typecheck` 通过。此处仍未实现自动 flush、文件项目恢复检查和完整升级健康回执，第四项保持未勾选。
+- [x] 2026-12-01 公开 Release 列表仍以 v0.1.7 为最高正式版、v0.1.7-beta.3 为最高预发布版；旧客户端目前没有更高公开目标可自动发现。本机手动运行候选 NSIS 只能验证覆盖安装与数据保留，不能冒充 stable/beta 真实过桥。真机步骤、回滚和结果表见 [U1 Windows 真机验收计划](../2026-12-01-u1-windows-real-machine-test-plan.md)，待测试文档批准后执行。
+- [x] 真机候选资产准备：从 U1 分支 `fffd6b4` 临时版本 `0.1.8` 完成 Windows stable 不发布构建，随后两份版本清单逐字节恢复且工作树干净。安装器 212,724,984 字节、SHA-256 `ed7796ba476721e88ca7d0af0ae4b5a8cb85898e49d9c280b4324aca2ab7b8e4`；blockmap 214,792 字节、`3cfb4af4ef28686ee19a4cd83c8e626b407c763d0b1ce38fc40af6703cd134cc`；Portable.7z 192,939,474 字节、`ae77b50bb117f4a9489de530c2e9ac9be25d142c79cfe47ec8b2e05c0cf35892`。独立复验 `latest.yml` 名称、字节数及 SHA-512 与安装器一致。官方旧 0.1.7 回退包亦复验为 229,656,173 字节、SHA-256 `770e4d6c8556e59b33c9851e16531d935b9e86db2fbc07810a822e710773924b`；两包 Authenticode 均为 `NotSigned`。未运行安装器，真机结果仍待执行。
+- [x] 上述恢复、输入屏障和资产准备模块的统一**本地**门禁：`pnpm run typecheck`、`lint`、`typecheck:core`、`check:boundaries` 均退出 0；全量 Vitest 426 文件、4,385 项通过，原有 1 文件、2 项跳过；存储契约 15 文件、102 项通过。构建与质量门禁使用本分支源码，临时打包版本只存在于不发布产物；远端 CI/CodeQL 待推送后按真实 SHA 核对。
+- [x] [PR #63](https://github.com/LunaRime/novelforge/pull/63) 首轮 CodeQL 反馈：Actions、JavaScript/TypeScript、Python 分析均成功，但 PR 检查在 `electron/ollama-registry.ts` 新增的动态缓存路径 `unlinkSync` 处报 1 条 high 告警，因此**不合并**该提交。已改为只归零偏移，由既有 `w` 模式写入路径在收到有效响应后覆盖旧缓存；下载失败时保留文件供下次重验。修正后定向 2 文件 30 项及 `typecheck` 通过；远端 CodeQL 待修正提交重新核对。
 
 ### U2：安装默认值、工具链与包验收（4–6 人日）
 

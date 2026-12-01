@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants as fsConstants, createReadStream } from 'node:fs'
-import { copyFile, lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/
@@ -56,7 +56,68 @@ export interface VerifiedInstaller {
   url: string
 }
 
+export interface PendingInstaller {
+  version: string
+  size: number
+  digest: string
+  url: string
+}
+
+interface PendingInstallerState extends PendingInstaller {
+  formatVersion: 1
+  appId: 'com.novelforge.ide'
+  platform: 'win32'
+  arch: 'x64'
+  packageKind: 'nsis'
+  channel: 'stable' | 'beta'
+  fileName: string
+}
+
 export const LAUNCH_INSTALLER_NAME = 'NovelForge-Verified-Installer.exe'
+
+/** 下载前写目标身份；重启后只有同目录的实际部分文件能恢复下载入口。 */
+export async function recordPendingInstaller(home: string, version: string, asset: LegacyInstallerAsset): Promise<void> {
+  if (!selectLegacyInstaller(version, [asset])) throw new Error('待下载资产身份无效')
+  const prior = await readPendingInstaller(home)
+  if (prior?.version === version && (prior.digest !== asset.digest || prior.size !== asset.size ||
+    prior.url !== asset.browser_download_url)) {
+    // 同名发布资产的身份改变时，旧前缀不能被下一次请求误当成同一下载继续追加。
+    await rm(path.join(home, asset.name), { force: true })
+  }
+  const state: PendingInstallerState = {
+    formatVersion: 1, appId: 'com.novelforge.ide', platform: 'win32', arch: 'x64', packageKind: 'nsis',
+    channel: version.includes('-') ? 'beta' : 'stable', version, fileName: asset.name,
+    size: asset.size, digest: asset.digest!, url: asset.browser_download_url,
+  }
+  await mkdir(home, { recursive: true })
+  const temporary = path.join(home, `download.${randomUUID()}.tmp`)
+  try {
+    await writeFile(temporary, JSON.stringify(state), { flag: 'wx' })
+    await rename(temporary, path.join(home, 'download.json'))
+  } finally {
+    await unlink(temporary).catch(() => {})
+  }
+}
+
+/** 损坏回执、无文件和超大文件一律不可恢复；完整性仍由下载器在 ready 前重验。 */
+export async function readPendingInstaller(home: string): Promise<PendingInstaller | null> {
+  try {
+    const state = JSON.parse(await readFile(path.join(home, 'download.json'), 'utf8')) as Partial<PendingInstallerState>
+    if (state.formatVersion !== 1 || state.appId !== 'com.novelforge.ide' ||
+      state.platform !== 'win32' || state.arch !== 'x64' || state.packageKind !== 'nsis' ||
+      typeof state.version !== 'string' || typeof state.fileName !== 'string' ||
+      typeof state.url !== 'string' || typeof state.size !== 'number' ||
+      typeof state.digest !== 'string' ||
+      state.channel !== (state.version.includes('-') ? 'beta' : 'stable') ||
+      !selectLegacyInstaller(state.version, [{ name: state.fileName, browser_download_url: state.url,
+        size: state.size, digest: state.digest }])) return null
+    const file = await lstat(path.join(home, state.fileName))
+    if (!file.isFile() || file.size <= 0 || file.size > state.size) return null
+    return { version: state.version, size: state.size, digest: state.digest, url: state.url }
+  } catch {
+    return null
+  }
+}
 
 async function fileMatches(filePath: string, size: number, digest: string): Promise<boolean> {
   const expected = SHA256_RE.exec(digest)?.[1]?.toLowerCase()
