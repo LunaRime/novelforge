@@ -362,6 +362,7 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 - [x] [PR #62](https://github.com/LunaRime/novelforge/pull/62) 最终分支提交 `516f41f`：Windows 三片、Ubuntu、macOS 2/2、静态检查、存储契约、构建冒烟均通过；CodeQL 的 Actions、JavaScript/TypeScript、Python 分析通过，检查注释数 0，分支开放扫描告警 0。macOS 1/2 在合并时仍排队，按作者此前跳过等待该分片的指示合并，**不记为合并前通过**。合并提交 `bfa7ecf18b9d40fba9a9870cdb3a5fdabd7b91f3` 已快进同步到主项目文件夹 `master`；主线 CI 按实际完成结果另记。
 - [x] U1 中断下载恢复：下载器在已有文件大小等于预期大小时先复验完整 SHA-256，匹配则直接复用，避免回执落盘前中断后请求无效的 `Range: bytes=总长-`；散列错误则清理旧文件并从零下载。206 续传现在验证 `Content-Range` 的起点、终点和总长，拒绝缺头、起点或总长不符的响应，错误分块不追加。定向下载与模型安装回归 2 文件 34 项、`typecheck` 通过；完整门禁与 CodeQL 按作者要求在 U1 实现收尾后统一核对，状态机总项仍未勾选。
 - [x] U1 真实安装环境核对：作者提供的 Docker Desktop 本机守护进程经 `docker info` 实测为 `linux|Docker Desktop (containerized)|x86_64`。此环境可用于 Linux 构建核对，不能执行 Windows NSIS 覆盖安装；真实 Windows 旧 stable/beta 升级验收仍需隔离的 Windows 环境。代码签名证书未提供，签名发布准入保持未满足。
+- [x] 安装屏障补齐行内建议：编辑器标签含未结束的 `inlineSession` 时，即使正文 `dirty=false`，也向主进程回报 `dirty` 并保持应用运行，避免尚未裁决的建议在安装退出时丢失。此为保守拒绝路径，未实现自动保存该会话；统一门禁与多窗口验收在 U1 收尾时执行。
 
 ### U2：安装默认值、工具链与包验收（4–6 人日）
 
