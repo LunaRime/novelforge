@@ -519,7 +519,8 @@ export function registerUpdateController(): void {
         })
         throw error
       }
-      void advanceUpdateAttempt(UPDATE_DIR, attempt.attemptId, 'launched').catch(error => {
+      // 等“已启动”回执写入结束再回复；写失败只记日志，安装器已启动，不能假称可撤销。
+      await advanceUpdateAttempt(UPDATE_DIR, attempt.attemptId, 'launched').catch(error => {
         logger.error('Update', safeErrorMessage(error))
       })
       return { success: true }

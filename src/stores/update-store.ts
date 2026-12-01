@@ -52,16 +52,11 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   loading: false,
 
   init: () => {
-    // 获取当前版本
-    ipc.invoke('update:get-version').then((result) => {
-      set({ currentVersion: result.currentVersion, appName: result.appName })
-    }).catch(() => {
-      // IPC 失败时回退到构建时注入的版本号（禁止硬编码）
-      set({ currentVersion: __APP_VERSION__, appName: 'NovelForge' })
-    })
-
-    // 监听状态变化
+    let disposed = false
+    let receivedStatusEvent = false
+    // 先订阅再读取主进程快照；请求期间的新事件优先，避免旧快照覆盖新状态。
     const cleanup = ipc.on('update:status-changed', (data) => {
+      receivedStatusEvent = true
       set({
         status: data.status,
         updateInfo: data.info ?? get().updateInfo,
@@ -74,7 +69,24 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       set({ downloadProgress: data.progress })
     })
 
+    void ipc.invoke('update:get-status').then((snapshot) => {
+      if (!disposed && !receivedStatusEvent) {
+        set({ status: snapshot.status, updateInfo: snapshot.info ?? null, error: snapshot.error ?? null,
+          downloadProgress: snapshot.progress ?? null })
+      }
+    }).catch(() => {
+      // 快照失败时保留事件状态；后续检查仍可重新获取更新信息。
+    })
+
+    void ipc.invoke('update:get-version').then((result) => {
+      if (!disposed) set({ currentVersion: result.currentVersion, appName: result.appName })
+    }).catch(() => {
+      // IPC 失败时回退到构建时注入的版本号（禁止硬编码）。
+      if (!disposed) set({ currentVersion: __APP_VERSION__, appName: 'NovelForge' })
+    })
+
     return () => {
+      disposed = true
       cleanup()
       cleanupProgress()
     }
