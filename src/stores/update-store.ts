@@ -97,6 +97,8 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
     try {
       const result = await ipc.invoke('update:check')
       set({ loading: false })
+      // 检查结果可能晚于下载事件；已进入下载链路时由主进程事件决定状态。
+      if (get().status === 'downloading' || get().status === 'downloaded') return result.hasUpdate
       if (result.hasUpdate && result.info) {
         // 双保险：主进程事件推送 'available' 之外，invoke 结果直接落状态
         set({ updateInfo: result.info, status: 'available' })
@@ -112,7 +114,8 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       set({ status: 'no-update' })
       return false
     } catch (err) {
-      set({ loading: false, error: String(err), status: 'error' })
+      if (get().status === 'downloading' || get().status === 'downloaded') set({ loading: false })
+      else set({ loading: false, error: String(err), status: 'error' })
       return false
     }
   },

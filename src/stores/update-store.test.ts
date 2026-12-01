@@ -17,7 +17,7 @@ beforeEach(() => {
     if (channel === 'update:status-changed') statusEvent = callback
     return () => {}
   })
-  useUpdateStore.setState({ status: 'available', updateInfo: { version: '9.9.9' } as never })
+  useUpdateStore.setState({ status: 'available', updateInfo: { version: '9.9.9' } as never, error: null })
 })
 
 describe('更新状态重启恢复', () => {
@@ -63,5 +63,35 @@ describe('checkForUpdates 错误语义', () => {
     expect(ok).toBe(false)
     expect(useUpdateStore.getState().status).toBe('error')
     expect(useUpdateStore.getState().error).toBe('network down')
+  })
+
+  it('下载完成后再次检查仍保留已下载状态', async () => {
+    useUpdateStore.setState({ status: 'downloaded', updateInfo: { version: '0.1.8' } as never })
+    invokeMock.mockResolvedValue({ hasUpdate: true, info: { version: '0.1.8' } })
+    const ok = await useUpdateStore.getState().checkForUpdates()
+    expect(ok).toBe(true)
+    expect(useUpdateStore.getState().status).toBe('downloaded')
+  })
+
+  it('检查请求期间下载完成时，旧检查结果不能降级状态', async () => {
+    let reply: (value: { hasUpdate: boolean; info: { version: string } }) => void = () => {}
+    invokeMock.mockImplementation(() => new Promise(resolve => { reply = resolve }))
+    const checking = useUpdateStore.getState().checkForUpdates()
+    useUpdateStore.setState({ status: 'downloaded', updateInfo: { version: '0.1.9' } as never })
+    reply({ hasUpdate: true, info: { version: '0.1.8' } })
+    expect(await checking).toBe(true)
+    expect(useUpdateStore.getState().status).toBe('downloaded')
+    expect(useUpdateStore.getState().updateInfo?.version).toBe('0.1.9')
+  })
+
+  it('检查请求失败晚于下载事件时，保留下载状态', async () => {
+    let fail: (reason: Error) => void = () => {}
+    invokeMock.mockImplementation(() => new Promise((_, reject) => { fail = reject }))
+    const checking = useUpdateStore.getState().checkForUpdates()
+    useUpdateStore.setState({ status: 'downloading', updateInfo: { version: '0.1.8' } as never })
+    fail(new Error('network down'))
+    expect(await checking).toBe(false)
+    expect(useUpdateStore.getState().status).toBe('downloading')
+    expect(useUpdateStore.getState().error).toBeNull()
   })
 })
