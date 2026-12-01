@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/
@@ -24,6 +24,7 @@ export function selectLegacyInstaller(version: string, assets: LegacyInstallerAs
     try {
       const url = new URL(asset.browser_download_url)
       return url.protocol === 'https:' && url.hostname === 'github.com' &&
+        url.username === '' && url.password === '' && url.port === '' &&
         url.pathname === expectedPath && url.search === '' && url.hash === ''
     } catch {
       return false
@@ -57,7 +58,9 @@ export interface VerifiedInstaller {
 
 async function fileMatches(filePath: string, size: number, digest: string): Promise<boolean> {
   const expected = SHA256_RE.exec(digest)?.[1]?.toLowerCase()
-  if (!expected || (await stat(filePath)).size !== size) return false
+  const info = await lstat(filePath)
+  // 缓存内只允许普通文件，拒绝链接到受控目录外的同名字节。
+  if (!expected || !info.isFile() || info.size !== size) return false
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(filePath)) hash.update(chunk)
   return hash.digest('hex') === expected

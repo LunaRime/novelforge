@@ -13,7 +13,34 @@ vi.mock('electron', () => ({
   shell: { openExternal: () => {} },
 }))
 
-import { compareSemver, parseSemver } from './update-controller'
+import { compareSemver, findUpdate, parseSemver } from './update-controller'
+
+function release(version: string, prerelease: boolean, validAsset = true) {
+  const name = `NovelForge-${version}-Installer.exe`
+  return {
+    tag_name: `v${version}`, prerelease, draft: false, published_at: '', body: null,
+    assets: validAsset ? [{ name, size: 10, digest: `sha256:${'a'.repeat(64)}`,
+      browser_download_url: `https://github.com/LunaRime/novelforge/releases/download/v${version}/${name}` }] : [],
+  }
+}
+
+describe('渠道选择', () => {
+  const releases = [release('0.1.8-beta.2', true), release('0.1.8', false), release('0.1.9-beta.1', true)]
+
+  it('正式版只接受正式发布', () => {
+    expect(findUpdate('0.1.7', releases, 'stable')?.release.tag_name).toBe('v0.1.8')
+  })
+
+  it('公测版可升级到更高 beta，也可在同 base 选择正式版', () => {
+    expect(findUpdate('0.1.7-beta.3', releases, 'beta')?.release.tag_name).toBe('v0.1.9-beta.1')
+    expect(findUpdate('0.1.8-beta.2', releases.slice(0, 2), 'beta')?.release.tag_name).toBe('v0.1.8')
+  })
+
+  it('最高 release 缺少受信安装包时回退较低有效版本', () => {
+    expect(findUpdate('0.1.7', [release('0.1.9', false, false), release('0.1.8', false)], 'stable')
+      ?.release.tag_name).toBe('v0.1.8')
+  })
+})
 
 describe('compareSemver', () => {
   it('正式版大于其 prerelease', () => {

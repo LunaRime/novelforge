@@ -12,6 +12,7 @@ import type {
   EventChannel,
 } from '../shared/ipc-channels'
 import { t } from '../shared/locale'
+import { IPC_CHANNEL_POLICY } from '../shared/ipc-policy'
 
 /** 从 preload 暴露的 novelforgeAPI */
 interface NovelForgeAPI {
@@ -46,6 +47,16 @@ function getAPI(): NovelForgeAPI {
 /** IPC 调用默认超时（毫秒），防止主进程挂起时渲染进程永久等待 */
 const IPC_TIMEOUT_MS = 30000
 
+let pendingUpdateWrites = 0
+let updateWritesFrozen = false
+
+/** 安装屏障只冻结会写数据或新启动生成的调用，检查与安装控制通道仍可运行。 */
+function requiresUpdateWritePermit(channel: InvokeChannel): boolean {
+  const authority = IPC_CHANNEL_POLICY[channel].authority
+  return authority === 'write-project' || authority === 'write-global' || authority === 'destructive' ||
+    channel === 'llm:generate' || channel === 'llm:generate-stream' || channel === 'mcp:call-tool'
+}
+
 /** 超时错误 */
 class IPCTimeoutError extends Error {
   constructor(channel: string, timeoutMs: number) {
@@ -68,6 +79,16 @@ export const ipc = {
     channel: C,
     ...args: AllInvokeChannels[C]['args']
   ): Promise<AllInvokeChannels[C]['return']> => {
+    const tracked = requiresUpdateWritePermit(channel)
+    if (tracked && updateWritesFrozen) throw new Error(t('update.preparing'))
+    if (tracked) pendingUpdateWrites++
+    let request: Promise<AllInvokeChannels[C]['return']>
+    try { request = Promise.resolve(getAPI().invoke(channel, ...args) as Promise<AllInvokeChannels[C]['return']>) }
+    catch (error) { request = Promise.reject(error) }
+    if (tracked) {
+      // 超时只结束调用方等待，不会取消主进程写入；计数必须等真实请求结束才下降。
+      void request.then(() => { pendingUpdateWrites-- }, () => { pendingUpdateWrites-- })
+    }
     // 仅在开发模式下记录详细 IPC 日志，避免生产环境日志噪音和敏感数据泄露
     if (process.env.NODE_ENV === 'development') {
       performance.mark(`ipc:${channel}:start`)
@@ -78,7 +99,7 @@ export const ipc = {
     let result: AllInvokeChannels[C]['return']
     try {
       result = await Promise.race([
-        getAPI().invoke(channel, ...args) as Promise<AllInvokeChannels[C]['return']>,
+        request,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new IPCTimeoutError(channel, IPC_TIMEOUT_MS)), IPC_TIMEOUT_MS)
         }),
@@ -122,6 +143,15 @@ export const ipc = {
   send: (channel: string, ...args: unknown[]) => {
     getAPI().send(channel, ...args)
   },
+
+  /** 所有在途写入完成后才可冻结新的写入，防止安装与保存竞跑。 */
+  freezeUpdateWrites: (): boolean => {
+    if (pendingUpdateWrites > 0) return false
+    updateWritesFrozen = true
+    return true
+  },
+  releaseUpdateWrites: (): void => { updateWritesFrozen = false },
+  get pendingUpdateWrites(): number { return pendingUpdateWrites },
 
   /** 是否在 Electron 环境中 */
   get isElectron(): boolean {

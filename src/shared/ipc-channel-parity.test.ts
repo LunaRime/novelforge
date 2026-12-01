@@ -99,9 +99,9 @@ describe('IPC 通道对账（L4 §6 第 1 类）', () => {
   })
 
   it('④ 通道数量快照（防无声增删；新增通道时同步更新）', () => {
-    // 类型声明另包含八个主进程事件。
+    // 类型声明另包含十一个更新及其他主进程事件。
     expect(registered.size).toBe(329)
-    expect(declared.size).toBe(337)
+    expect(declared.size).toBe(340)
   })
 
   it('⑤ 策略表与已注册集合双向一致', () => {

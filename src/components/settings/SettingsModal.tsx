@@ -809,6 +809,38 @@ function AboutSection() {
     checkForUpdates, openReleasesPage, triggerUninstall,
   } = useUpdateStore()
   const [checking, setChecking] = useState(false)
+  const [updateChannel, setUpdateChannel] = useState<'stable' | 'beta' | 'alpha'>(
+    () => __APP_VERSION__.includes('-alpha') ? 'alpha' : __APP_VERSION__.includes('-') ? 'beta' : 'stable',
+  )
+
+  useEffect(() => {
+    let mounted = true
+    void ipc.invoke('config:get').then(config => {
+      if (mounted && (config.updateChannel === 'stable' || config.updateChannel === 'beta' || config.updateChannel === 'alpha')) {
+        setUpdateChannel(config.updateChannel)
+      }
+    }).catch(() => {})
+    return () => { mounted = false }
+  }, [])
+
+  const saveUpdateChannel = async (value: string) => {
+    if (value !== 'stable' && value !== 'beta' && value !== 'alpha') return
+    const previous = updateChannel
+    const started = performance.now()
+    setUpdateChannel(value)
+    try {
+      const result = await ipc.invoke('config:set', { updateChannel: value })
+      if (!result.success) throw new Error(result.error ?? t('status.unknown'))
+      renderLog('info', 'Save:Settings', `${t('update.channel')} ${t('save.success')} (${Math.round(performance.now() - started)}ms)`)
+      toast.success(t('save.success'))
+      void checkForUpdates()
+    } catch (error) {
+      setUpdateChannel(previous)
+      const message = t('save.failed').replace('{error}', () => String(error))
+      renderLog('error', 'Save:Settings', message)
+      toast.error(message)
+    }
+  }
 
   const isChecking = checking || status === 'checking'
 
@@ -887,6 +919,18 @@ function AboutSection() {
               : <RefreshCw size={13} />}
             {isChecking ? t('status.checking') : t('settings.checkUpdate')}
           </Button>
+        </div>
+
+        <div className="flex items-center justify-between gap-3">
+          <Label htmlFor="update-channel">{t('update.channel')}</Label>
+          <Select value={updateChannel} onValueChange={value => { void saveUpdateChannel(value) }}>
+            <SelectTrigger id="update-channel" className="w-40"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="stable">{t('update.channelStable')}</SelectItem>
+              <SelectItem value="beta">{t('update.channelBeta')}</SelectItem>
+              <SelectItem value="alpha">{t('update.channelAlpha')}</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
 
         {/* 更新状态反馈 */}

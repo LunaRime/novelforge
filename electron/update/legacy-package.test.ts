@@ -15,6 +15,7 @@ describe('旧更新入口的发布资产', () => {
     expect(selectLegacyInstaller(version, [asset])).toEqual(asset)
     expect(selectLegacyInstaller(version, [{ ...asset, name: '../evil.exe' }])).toBeNull()
     expect(selectLegacyInstaller(version, [{ ...asset, browser_download_url: 'https://evil.example/installer.exe' }])).toBeNull()
+    expect(selectLegacyInstaller(version, [{ ...asset, browser_download_url: url.replace('github.com', 'user:pass@github.com') }])).toBeNull()
     expect(selectLegacyInstaller(version, [{ ...asset, digest: null }])).toBeNull()
   })
 })
@@ -37,5 +38,22 @@ describe('已校验安装包回执', () => {
     state.fileName = '../escape.exe'
     await writeFile(statePath, JSON.stringify(state))
     expect(await readVerifiedInstaller(home)).toBeNull()
+  })
+
+  it('较新版本可以原子替换已有回执', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'nf-update-'))
+    for (const nextVersion of ['0.1.8-beta.1', '0.1.8-beta.2']) {
+      const nextName = `NovelForge-${nextVersion}-Installer.exe`
+      const bytes = Buffer.from(nextVersion)
+      const asset = {
+        name: nextName, size: bytes.length,
+        digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}`,
+        browser_download_url: `https://github.com/LunaRime/novelforge/releases/download/v${nextVersion}/${nextName}`,
+      }
+      const installer = path.join(home, nextName)
+      await writeFile(installer, bytes)
+      await recordVerifiedInstaller(home, nextVersion, asset, installer)
+      expect((await readVerifiedInstaller(home))?.version).toBe(nextVersion)
+    }
   })
 })

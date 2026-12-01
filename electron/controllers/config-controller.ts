@@ -63,6 +63,10 @@ export function registerConfigController() {
   guardedHandle('config:set', async (_event, config: Partial<GlobalConfig>, fixedRules?: FixedCompressionRuleSettings) => {
     try {
       const existing = readJsonFile<GlobalConfig>(GLOBAL_CONFIG_PATH, DEFAULT_GLOBAL_CONFIG)
+      if (config.updateChannel !== undefined &&
+        !['stable', 'beta', 'alpha'].includes(config.updateChannel)) {
+        return { success: false, error: t('update.invalidChannel') }
+      }
       const updated: GlobalConfig = { ...existing, ...config }
       // 收费授权通过学习配置入口保存，该入口在变更后立即停止影子任务。
       updated.learningExperiments = existing.learningExperiments

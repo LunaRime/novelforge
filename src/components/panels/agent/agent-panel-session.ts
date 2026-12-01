@@ -21,6 +21,13 @@ interface DraftState {
 
 const useDrafts = create<DraftState>(() => ({ scope: '', drafts: new Map() }))
 
+/** 尚未发送的聊天输入只在内存中，安装重启前必须作为未保存内容拦下。 */
+export function hasUnsentAgentDraft(): boolean {
+  const state = useDrafts.getState()
+  return state.scope === projectScope(useProjectStore.getState()) &&
+    [...state.drafts.values()].some(text => text.trim().length > 0)
+}
+
 export function useAgentComposerDraft() {
   const scope = useAgentPanelScope()
   const id = useAgentStore(state => state.activeConversationId)

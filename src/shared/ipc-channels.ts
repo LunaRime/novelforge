@@ -66,6 +66,8 @@ export interface GlobalConfig {
   editorFontSize: number
   editorFontFamily: string
   autoSaveInterval: number
+  /** 更新订阅偏好；旧版首次启动按已安装版本初始化并持久化。 */
+  updateChannel?: 'stable' | 'beta' | 'alpha'
   /** Agent 空状态显示的最近会话条数（默认 3） */
   recentConversationCount?: number
   /**
@@ -1397,6 +1399,9 @@ export type UpdateStatus = 'idle' | 'checking' | 'available' | 'downloading' | '
 export interface UpdateEvents {
   'update:status-changed': { status: UpdateStatus; info?: UpdateInfo; error?: string }
   'update:download-progress': { progress: UpdateProgressInfo }
+  'update:prepare-request': { requestId: string }
+  'update:prepare-response': { requestId: string; readiness: 'ready' | 'dirty' | 'busy' }
+  'update:prepare-finished': void
 }
 
 // ===== 导出频道 =====

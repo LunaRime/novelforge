@@ -124,6 +124,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   installUpdate: async () => {
     try {
       const result = await ipc.invoke('update:install')
+      if (!result.success) set({ error: result.error ?? null })
       return result.success
     } catch (err) {
       set({ error: String(err) })

@@ -33,12 +33,28 @@ import { loadCustomPrompts } from './services/prompt-templates'
 import GlobalTitleTooltip from './components/ui/GlobalTitleTooltip'
 import CommandPalette from './components/command-palette/CommandPalette'
 import { useCommandStore } from './stores/command-store'
+import { useEditorStore } from './stores/editor-store'
+import { hasUnsentAgentDraft } from './components/panels/agent/agent-panel-session'
 
 // L2 任务6：恢复前加载所有 workflow 模块，触发顶层 registerWorkflow（须在 restoreCheckpoint 调用之前，
 // 否则恢复时 registry 空 → 所有 run 走降级）。
 import './services/workflows/workflow-registry-init'
 
 export default function App() {
+  useEffect(() => {
+    // 安装屏障覆盖当前窗口；未保存页签、进行中的生成和模态编辑均阻止启动安装器。
+    const stopRequest = ipc.on('update:prepare-request', ({ requestId }) => {
+      const dirty = useEditorStore.getState().tabs.some(tab => tab.dirty) || hasUnsentAgentDraft()
+      const agent = useAgentStore.getState()
+      const busy = agent.generating || Boolean(agent.pendingToolApproval) || Boolean(agent.pendingSubAgentConfirmation) ||
+        useWorkflowStore.getState().activeRuns.length > 0 ||
+        Boolean(document.querySelector('[role="dialog"]'))
+      const readiness = dirty ? 'dirty' : busy ? 'busy' : ipc.freezeUpdateWrites() ? 'ready' : 'busy'
+      ipc.send('update:prepare-response', { requestId, readiness })
+    })
+    const stopFinish = ipc.on('update:prepare-finished', () => ipc.releaseUpdateWrites())
+    return () => { stopRequest(); stopFinish(); ipc.releaseUpdateWrites() }
+  }, [])
   const initTheme = useThemeStore((s) => s.initTheme)
   // 合并 layout selector 为单次 subscribe（useShallow 浅比较），避免过度订阅导致全树重渲染
   const {
