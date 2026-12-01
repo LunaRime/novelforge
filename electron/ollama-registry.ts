@@ -207,12 +207,15 @@ function primeHash(hash: ReturnType<typeof createHash>, filePath: string, bytes:
   }
 }
 
-/** 从 content-range（`bytes 0-99/1000`）里取总长 */
-function totalFromContentRange(value: string | undefined): number | undefined {
-  const m = value?.match(/\/(\d+)\s*$/)
-  if (!m) return undefined
-  const total = Number(m[1])
-  return Number.isFinite(total) && total > 0 ? total : undefined
+/** 206 必须声明完整且自洽的字节范围，不能仅取总长后盲目追加。 */
+function parseContentRange(value: string | undefined): { start: number; end: number; total: number } | null {
+  const match = /^bytes\s+(\d+)-(\d+)\/(\d+)$/.exec(value?.trim() ?? '')
+  if (!match) return null
+  const start = Number(match[1])
+  const end = Number(match[2])
+  const total = Number(match[3])
+  return Number.isSafeInteger(start) && Number.isSafeInteger(end) && Number.isSafeInteger(total) &&
+    start >= 0 && end >= start && total > end ? { start, end, total } : null
 }
 
 export interface BlobProgress {
@@ -268,6 +271,20 @@ export async function downloadBlob(
     hash = createHash('sha256')
   }
 
+  if (opts.expectedSize !== undefined && written >= opts.expectedSize) {
+    // 完整文件可能在写 ready 回执前断电；先校验本地字节，避免请求 bytes=总长- 得到 416。
+    if (written === opts.expectedSize && expectedHex && hash.copy().digest('hex') === expectedHex) {
+      return { success: true, bytesWritten: written }
+    }
+    try {
+      unlinkSync(opts.destPath)
+    } catch {
+      return { success: false, error: '无法清理不可信的完整缓存' }
+    }
+    written = 0
+    hash = createHash('sha256')
+  }
+
   let pathIndex = 0
   let triedCount = 1
   let consecutiveErrors = 0
@@ -317,7 +334,12 @@ export async function downloadBlob(
         throw new Error(`blob HTTP ${res.status}`)
       }
 
-      const total = opts.expectedSize ?? totalFromContentRange(res.headers['content-range'])
+      const range = res.status === 206 ? parseContentRange(res.headers['content-range']) : null
+      if (res.status === 206 && (!range || range.start !== written ||
+        (opts.expectedSize !== undefined && range.total !== opts.expectedSize))) {
+        throw new Error('blob Content-Range 与请求断点或目标大小不符')
+      }
+      const total = opts.expectedSize ?? range?.total
       if (written > 0 && res.status === 200) {
         // 服务端忽略了 Range：已有前缀作废，从头写
         written = 0
@@ -329,6 +351,9 @@ export async function downloadBlob(
       try {
         for await (const chunk of res.body) {
           const buf = Buffer.from(chunk)
+          if (range && written + buf.length > range.end + 1) {
+            throw new Error('blob 响应超出 Content-Range 声明范围')
+          }
           writeSync(fd, buf)
           hash.update(buf)
           written += buf.length
@@ -339,6 +364,9 @@ export async function downloadBlob(
         closeSync(fd)
       }
 
+      if (range && written < range.end + 1) {
+        throw new Error(`blob 206 流被截断：${written}/${range.end + 1}`)
+      }
       if (total !== undefined && written < total) {
         throw new Error(`blob 流被截断：${written}/${total}`)
       }
