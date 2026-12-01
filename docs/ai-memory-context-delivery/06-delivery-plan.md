@@ -369,6 +369,7 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 - [x] 2026-12-01 公开 Release 列表仍以 v0.1.7 为最高正式版、v0.1.7-beta.3 为最高预发布版；旧客户端目前没有更高公开目标可自动发现。本机手动运行候选 NSIS 只能验证覆盖安装与数据保留，不能冒充 stable/beta 真实过桥。真机步骤、回滚和结果表见 [U1 Windows 真机验收计划](../2026-12-01-u1-windows-real-machine-test-plan.md)，待测试文档批准后执行。
 - [x] 真机候选资产准备：从 U1 分支 `fffd6b4` 临时版本 `0.1.8` 完成 Windows stable 不发布构建，随后两份版本清单逐字节恢复且工作树干净。安装器 212,724,984 字节、SHA-256 `ed7796ba476721e88ca7d0af0ae4b5a8cb85898e49d9c280b4324aca2ab7b8e4`；blockmap 214,792 字节、`3cfb4af4ef28686ee19a4cd83c8e626b407c763d0b1ce38fc40af6703cd134cc`；Portable.7z 192,939,474 字节、`ae77b50bb117f4a9489de530c2e9ac9be25d142c79cfe47ec8b2e05c0cf35892`。独立复验 `latest.yml` 名称、字节数及 SHA-512 与安装器一致。官方旧 0.1.7 回退包亦复验为 229,656,173 字节、SHA-256 `770e4d6c8556e59b33c9851e16531d935b9e86db2fbc07810a822e710773924b`；两包 Authenticode 均为 `NotSigned`。未运行安装器，真机结果仍待执行。
 - [x] 上述恢复、输入屏障和资产准备模块的统一**本地**门禁：`pnpm run typecheck`、`lint`、`typecheck:core`、`check:boundaries` 均退出 0；全量 Vitest 426 文件、4,385 项通过，原有 1 文件、2 项跳过；存储契约 15 文件、102 项通过。构建与质量门禁使用本分支源码，临时打包版本只存在于不发布产物；远端 CI/CodeQL 待推送后按真实 SHA 核对。
+- [x] [PR #63](https://github.com/LunaRime/novelforge/pull/63) 首轮 CodeQL 反馈：Actions、JavaScript/TypeScript、Python 分析均成功，但 PR 检查在 `electron/ollama-registry.ts` 新增的动态缓存路径 `unlinkSync` 处报 1 条 high 告警，因此**不合并**该提交。已改为只归零偏移，由既有 `w` 模式写入路径在收到有效响应后覆盖旧缓存；下载失败时保留文件供下次重验。修正后定向 2 文件 30 项及 `typecheck` 通过；远端 CodeQL 待修正提交重新核对。
 
 ### U2：安装默认值、工具链与包验收（4–6 人日）
 
