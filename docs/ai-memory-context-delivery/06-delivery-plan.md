@@ -330,7 +330,7 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 
 ### U1：更新引擎原型、过桥与存稿屏障（5–8 人日）
 
-- [ ] 先以现有旧安装包验证 release 发现限制，确定 stable/beta 两条过桥路线与可用资产命名。
+- [x] 先以现有旧安装包验证 release 发现限制，确定 stable/beta 两条过桥路线与可用资产命名。
 - [ ] 完成锁定 updater 版本原型；代理、缓存、全量、差分、签名和平台分流不通过时先保留 legacy backend。
 - [ ] 写更新状态机与缓存重验测试，接入单飞检查、下载/安装互斥、重启恢复和渠道选择。
 - [ ] 接入多窗口 prepareForUpdate，验证未保存稿/写入中/满盘时不退出，恢复会话与任务。
@@ -338,6 +338,12 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 - [ ] 在实际旧 stable 和 beta 环境完成过桥验收，再开放新链路；签名条件尚未建立时如实列为发布准入依赖。
 
 交付：已安装用户可按受验证路径升级；此线可独立于 P1–P4 提前发布。
+
+#### U1 实施记录
+
+- [x] 2026-12-01 从主线 `e5fb63d` 在 `codex/novel-ai-update-u1` 开工。GitHub 公开 v0.1.7 stable 安装包为 `NovelForge-0.1.7-Installer.exe`，229,656,173 字节，SHA-256 `770e4d6c8556e59b33c9851e16531d935b9e86db2fbc07810a822e710773924b`，本地留存与之逐字节一致。公开 v0.1.7-beta.3 安装包为 `NovelForge-0.1.7-beta.3-Installer.exe`，236,944,144 字节，SHA-256 `2f05e66d77426b47649e527d59fa6936f1b781e22e603263af2a8efea27e9097`，重新下载并核验；此前本地同名 beta 包与公开资产不一致，未拿它代表公开版本。
+- [x] 从上述**公开 beta 安装包**提取 `resources/app.asar`，和公开 stable 的同版本本地包分别检查编译后的 `findUpdate`：两者均以当前版本是否含 `-` 严格匹配 release 的 `prerelease`，然后只接受更高版本与 `-Installer.exe` 资产。故旧 stable 需要正式版过桥 Release，旧 beta 需要**独立的更高版本 beta 过桥 Release**；两条路径都保留旧客户端可识别的 `NovelForge-{version}-Installer.exe` 名称、正式/预发布标记及 GitHub asset digest。过桥版本号待发布时按已有 tag 决定，尚未发布或执行真实升级。
+- [x] PR #59 的后续 CI 更正：`03feb5c` 的 PR 运行和 `f19b6e3` 的合并运行里，macOS 第二分片均为 `cancelled`，runner 名为空、步骤列表为空；分别在合并及后续推送时被同 ref 并发取消。工作流总结果显示 failure，**没有 macOS 断言失败日志，也不能记为 macOS 通过**。U1 PR 将等待实际分片结束再核对。
 
 ### U2：安装默认值、工具链与包验收（4–6 人日）
 
