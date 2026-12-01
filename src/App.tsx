@@ -42,6 +42,14 @@ import './services/workflows/workflow-registry-init'
 
 export default function App() {
   useEffect(() => {
+    let mounted = true
+    // 渲染层、preload 与配置通道能响应后才回报启动成功；项目迁移另由项目入口验证。
+    void ipc.invoke('config:get').then(async () => {
+      if (mounted) await ipc.invoke('update:renderer-ready')
+    }).catch(error => console.warn('[Update] 启动回执写入失败:', error))
+    return () => { mounted = false }
+  }, [])
+  useEffect(() => {
     // 安装屏障覆盖当前窗口；未保存页签、进行中的生成和模态编辑均阻止启动安装器。
     const stopRequest = ipc.on('update:prepare-request', ({ requestId }) => {
       const dirty = useEditorStore.getState().tabs.some(tab => tab.dirty) || hasUnsentAgentDraft()
