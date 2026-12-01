@@ -1,19 +1,19 @@
 # U1 Windows NSIS 真机验收计划
 
-日期：2026-12-01。状态：待候选包构建核对与作者批准；以下步骤尚未执行。
+日期：2026-12-01。状态：候选包已构建核对，待作者批准；以下真机步骤尚未执行。
 
 ## 环境与边界
 
 - 测试主机：当前 Windows 桌面。现有安装位于 `E:\Projects\NovelForge\app`，当前用户卸载项显示 NovelForge 0.1.7。安装目录约 725 MB，`%USERPROFILE%\.novelforge` 约 552 KB；C、E 盘剩余空间分别约 341 GB、260 GB。
 - Docker Desktop 守护进程是 Linux x64 容器，不能运行 Windows NSIS。当前未确认 Windows Sandbox 可用。
-- 候选包必须是从本次 U1 最终源码以 `--publish never` 构建、版本高于 0.1.7 的 Windows x64 NSIS 安装器。执行前在下表填入精确路径、字节数、SHA-256、Authenticode 结果，并复核 `latest.yml` 与安装包来自同一次构建。
+- 候选包从 U1 分支提交 `fffd6b44cbadcc4ca2f0f6cfe1cc093e1263f8cc` 临时改两份版本清单为 0.1.8 后以 `--publish never` 构建，构建后两份清单已逐字节恢复；此包仅供本地验收，不是已发布的 0.1.8。`latest.yml` 的名称、字节数和 Base64 SHA-512 与同次构建的安装器一致。
 - 公开 Release 当前没有比 v0.1.7 更高的正式版；此计划先验证**本机手动覆盖安装**。旧版更新入口的自动发现、下载和 stable/beta 过桥须在相应发布资产就绪后另行验收，不以手动安装代替。
 - 不打开或迁移真实作品，不调用 AI 服务，不清理用户数据。测试数据使用独立的临时作品。安装前关闭 NovelForge；若发现仍有活动写入或无法完整备份，停止。
 
 | 资产 | 路径 | 字节数 | SHA-256 | 签名状态 |
 | --- | --- | ---: | --- | --- |
-| 当前官方 0.1.7 安装器（回退用） | 待定位并复核 | 229,656,173 | `770e4d6c8556e59b33c9851e16531d935b9e86db2fbc07810a822e710773924b` | 待记录 |
-| U1 候选 NSIS 安装器 | 待构建 | 待核对 | 待核对 | 待核对 |
+| 当前官方 0.1.7 安装器（回退用） | `E:\Projects\NovelForge\repo\release\stable\0.1.7\NovelForge-0.1.7-Installer\NovelForge-0.1.7-Installer.exe` | 229,656,173 | `770e4d6c8556e59b33c9851e16531d935b9e86db2fbc07810a822e710773924b` | NotSigned |
+| U1 候选 NSIS 安装器 | `E:\Projects\NovelForge\cache\novel-ai-update-u1\release\stable\0.1.8\NovelForge-0.1.8-Installer\NovelForge-0.1.8-Installer.exe` | 212,724,984 | `ed7796ba476721e88ca7d0af0ae4b5a8cb85898e49d9c280b4324aca2ab7b8e4` | NotSigned |
 
 ## 批准后执行的操作
 
