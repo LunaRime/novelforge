@@ -1,0 +1,105 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+
+const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/
+const SHA256_RE = /^sha256:([a-fA-F0-9]{64})$/
+
+export interface LegacyInstallerAsset {
+  name: string
+  browser_download_url: string
+  size: number
+  digest: string | null
+}
+
+/** 旧安装器只认精确名称；发布元数据不能决定本机路径或任意下载源。 */
+export function selectLegacyInstaller(version: string, assets: LegacyInstallerAsset[]): LegacyInstallerAsset | null {
+  if (!VERSION_RE.test(version)) return null
+  const name = `NovelForge-${version}-Installer.exe`
+  const expectedPath = `/LunaRime/novelforge/releases/download/v${version}/${name}`
+  return assets.find(asset => {
+    if (asset.name !== name || !Number.isSafeInteger(asset.size) || asset.size <= 0 ||
+      !asset.digest || !SHA256_RE.test(asset.digest)) return false
+    try {
+      const url = new URL(asset.browser_download_url)
+      return url.protocol === 'https:' && url.hostname === 'github.com' &&
+        url.pathname === expectedPath && url.search === '' && url.hash === ''
+    } catch {
+      return false
+    }
+  }) ?? null
+}
+
+interface VerifiedInstallerState {
+  formatVersion: 1
+  phase: 'ready'
+  appId: 'com.novelforge.ide'
+  platform: 'win32'
+  arch: 'x64'
+  packageKind: 'nsis'
+  channel: 'stable' | 'beta'
+  version: string
+  fileName: string
+  size: number
+  digest: string
+  url: string
+  verifiedAt: string
+}
+
+export interface VerifiedInstaller {
+  path: string
+  version: string
+  size: number
+  digest: string
+  url: string
+}
+
+async function fileMatches(filePath: string, size: number, digest: string): Promise<boolean> {
+  const expected = SHA256_RE.exec(digest)?.[1]?.toLowerCase()
+  if (!expected || (await stat(filePath)).size !== size) return false
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(filePath)) hash.update(chunk)
+  return hash.digest('hex') === expected
+}
+
+/** 下载完成后从磁盘重新核对实际字节，再原子登记待安装回执。 */
+export async function recordVerifiedInstaller(
+  home: string, version: string, asset: LegacyInstallerAsset, installerPath: string,
+): Promise<void> {
+  if (!selectLegacyInstaller(version, [asset])) throw new Error('发布资产身份无效')
+  if (path.resolve(installerPath) !== path.resolve(home, asset.name)) throw new Error('安装包路径不属于受控目录')
+  if (!await fileMatches(installerPath, asset.size, asset.digest!)) throw new Error('安装包字节校验失败')
+  const state: VerifiedInstallerState = {
+    formatVersion: 1, phase: 'ready', appId: 'com.novelforge.ide', platform: 'win32', arch: 'x64',
+    packageKind: 'nsis', channel: version.includes('-') ? 'beta' : 'stable', version,
+    fileName: asset.name, size: asset.size, digest: asset.digest!,
+    url: asset.browser_download_url, verifiedAt: new Date().toISOString(),
+  }
+  await mkdir(home, { recursive: true })
+  const temporary = path.join(home, `state.${randomUUID()}.tmp`)
+  try {
+    await writeFile(temporary, JSON.stringify(state), { flag: 'wx' })
+    await rename(temporary, path.join(home, 'state.json'))
+  } finally {
+    await unlink(temporary).catch(() => {})
+  }
+}
+
+/** 重启后与安装前均复验，损坏状态或缓存只返回不可用，不从文件存在推断 ready。 */
+export async function readVerifiedInstaller(home: string): Promise<VerifiedInstaller | null> {
+  try {
+    const state = JSON.parse(await readFile(path.join(home, 'state.json'), 'utf8')) as VerifiedInstallerState
+    if (state.formatVersion !== 1 || state.phase !== 'ready' || state.appId !== 'com.novelforge.ide' ||
+      state.platform !== 'win32' || state.arch !== 'x64' || state.packageKind !== 'nsis' ||
+      state.channel !== (state.version.includes('-') ? 'beta' : 'stable') ||
+      !selectLegacyInstaller(state.version, [{ name: state.fileName, browser_download_url: state.url,
+        size: state.size, digest: state.digest }])) return null
+    const installerPath = path.join(home, state.fileName)
+    return await fileMatches(installerPath, state.size, state.digest)
+      ? { path: installerPath, version: state.version, size: state.size, digest: state.digest, url: state.url }
+      : null
+  } catch {
+    return null
+  }
+}

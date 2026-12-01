@@ -1,0 +1,41 @@
+import { createHash } from 'node:crypto'
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { readVerifiedInstaller, recordVerifiedInstaller, selectLegacyInstaller } from './legacy-package'
+
+const version = '0.1.8-beta.1'
+const fileName = `NovelForge-${version}-Installer.exe`
+const url = `https://github.com/LunaRime/novelforge/releases/download/v${version}/${fileName}`
+
+describe('旧更新入口的发布资产', () => {
+  it('只接受本仓库、精确版本、体积及 SHA-256', () => {
+    const asset = { name: fileName, browser_download_url: url, size: 4, digest: `sha256:${'a'.repeat(64)}` }
+    expect(selectLegacyInstaller(version, [asset])).toEqual(asset)
+    expect(selectLegacyInstaller(version, [{ ...asset, name: '../evil.exe' }])).toBeNull()
+    expect(selectLegacyInstaller(version, [{ ...asset, browser_download_url: 'https://evil.example/installer.exe' }])).toBeNull()
+    expect(selectLegacyInstaller(version, [{ ...asset, digest: null }])).toBeNull()
+  })
+})
+
+describe('已校验安装包回执', () => {
+  it('重启后重验文件；改动字节或回执时拒绝安装', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'nf-update-'))
+    const bytes = Buffer.from('safe installer')
+    const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`
+    const asset = { name: fileName, browser_download_url: url, size: bytes.length, digest }
+    const packagePath = path.join(home, fileName)
+    await writeFile(packagePath, bytes)
+    await recordVerifiedInstaller(home, version, asset, packagePath)
+    expect(await readVerifiedInstaller(home)).toEqual(expect.objectContaining({ path: packagePath, version }))
+    await writeFile(packagePath, 'other installer')
+    expect(await readVerifiedInstaller(home)).toBeNull()
+    await writeFile(packagePath, bytes)
+    const statePath = path.join(home, 'state.json')
+    const state = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>
+    state.fileName = '../escape.exe'
+    await writeFile(statePath, JSON.stringify(state))
+    expect(await readVerifiedInstaller(home)).toBeNull()
+  })
+})

@@ -20,7 +20,8 @@ import { app, BrowserWindow, dialog, shell } from 'electron'
 import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs'
-import { exec } from 'node:child_process'
+import { exec, spawn } from 'node:child_process'
+import { readVerifiedInstaller, recordVerifiedInstaller, selectLegacyInstaller } from '../update/legacy-package'
 import { setLearningInstallPreparing } from '../learning/experiment-availability'
 import { logger } from '../utils/logger'
 import { t } from '../../src/shared/locale'
@@ -53,10 +54,16 @@ let currentStatus: UpdateStatus = 'idle'
 let currentInfo: UpdateInfo | null = null
 let currentError: string | null = null
 let downloadInProgress = false
+let installInProgress = false
+let checkInFlight: Promise<{ hasUpdate: boolean; info?: UpdateInfo; error?: string }> | null = null
+let restoreInFlight: Promise<void> | null = null
 
 /** 仅测试用：重置下载守卫 */
 export function resetDownloadStateForTest(): void {
   downloadInProgress = false
+  installInProgress = false
+  checkInFlight = null
+  restoreInFlight = null
 }
 
 /**
@@ -153,7 +160,7 @@ async function fetchReleases(): Promise<GitHubRelease[]> {
 }
 
 /**
- * 在当前版本类型（beta/正式）的最新 release 里找更高版本。
+ * 在当前版本类型（beta/正式）的 release 里找带有效安装包的更高版本。
  * 返回更新目标 + 其 Installer.exe 资产；无可更新 / 缺安装包 → null。
  */
 function findUpdate(currentVersion: string, releases: GitHubRelease[]): { release: GitHubRelease; installer: GitHubAsset } | null {
@@ -163,10 +170,11 @@ function findUpdate(currentVersion: string, releases: GitHubRelease[]): { releas
     .filter((r) => compareSemver(r.tag_name.replace(/^v/, ''), currentVersion) > 0)
     .sort((a, b) => compareSemver(b.tag_name.replace(/^v/, ''), a.tag_name.replace(/^v/, '')))
   if (candidates.length === 0) return null
-  const release = candidates[0]
-  const installer = release.assets.find((a) => a.name.endsWith('-Installer.exe'))
-  if (!installer) return null
-  return { release, installer }
+  for (const release of candidates) {
+    const installer = selectLegacyInstaller(release.tag_name.replace(/^v/, ''), release.assets)
+    if (installer) return { release, installer }
+  }
+  return null
 }
 
 function toUpdateInfo(release: GitHubRelease, installer: GitHubAsset): UpdateInfo {
@@ -222,30 +230,60 @@ async function downloadInstaller(
     },
   })
   if (!res.success) throw new Error(res.error ?? '下载失败')
+  await recordVerifiedInstaller(UPDATE_DIR, info.version, {
+    name: `NovelForge-${info.version}-Installer.exe`, browser_download_url: file.url,
+    size: file.size, digest: file.digest ?? null,
+  }, destPath)
   return destPath
 }
 
 // ===== 安装 =====
 
-/** 运行下载好的 Installer.exe（NSIS 负责退出旧版 + 安装新版） */
-function runInstaller(installerPath: string): void {
+/** 使用参数数组启动已核验安装包；不让发布版本或本机目录进入 shell。 */
+function runInstaller(installerPath: string): Promise<void> {
   if (!fs.existsSync(installerPath)) {
     throw new Error(`安装包不存在: ${installerPath}`)
   }
-  exec(`"${installerPath}"`, (err) => {
-    setLearningInstallPreparing(false)
-    if (err) logger.error('Update', t('log.update.installFailed').replace('{err}', err.message))
+  return new Promise((resolve, reject) => {
+    const child = spawn(installerPath, [], { detached: true, stdio: 'ignore', windowsHide: true })
+    child.once('spawn', () => {
+      child.unref()
+      resolve()
+    })
+    child.once('error', (err) => {
+      setLearningInstallPreparing(false)
+      logger.error('Update', t('log.update.installFailed').replace('{err}', err.message))
+      reject(err)
+    })
+    child.once('exit', () => setLearningInstallPreparing(false))
   })
 }
 
 // ===== 检查 / 下载 / 安装 流程 =====
 
-async function runCheck(): Promise<{ hasUpdate: boolean; info?: UpdateInfo; error?: string }> {
+function runCheck(): Promise<{ hasUpdate: boolean; info?: UpdateInfo; error?: string }> {
+  // 多窗口和定时检查共用同一次请求；下载、安装期间不改写当前目标。
+  if (checkInFlight) return checkInFlight
+  if (downloadInProgress || installInProgress || currentStatus === 'downloaded') {
+    return Promise.resolve({ hasUpdate: Boolean(currentInfo), info: currentInfo ?? undefined })
+  }
+  checkInFlight = checkOnce().finally(() => { checkInFlight = null })
+  return checkInFlight
+}
+
+async function checkOnce(): Promise<{ hasUpdate: boolean; info?: UpdateInfo; error?: string }> {
   try {
+    if (restoreInFlight) await restoreInFlight
+    if (currentStatus === 'downloaded') return { hasUpdate: true, info: currentInfo ?? undefined }
+    if (process.platform !== 'win32' || process.arch !== 'x64') {
+      sendStatusToRenderer('no-update')
+      return { hasUpdate: false }
+    }
     sendStatusToRenderer('checking')
     const currentVersion = app.getVersion()
     const releases = await fetchReleases()
     const found = findUpdate(currentVersion, releases)
+    if (downloadInProgress || installInProgress) return { hasUpdate: Boolean(currentInfo), info: currentInfo ?? undefined }
     if (!found) {
       sendStatusToRenderer('no-update')
       return { hasUpdate: false }
@@ -256,9 +294,20 @@ async function runCheck(): Promise<{ hasUpdate: boolean; info?: UpdateInfo; erro
     return { hasUpdate: true, info }
   } catch (err) {
     const msg = safeErrorMessage(err)
-    sendStatusToRenderer('error', null, msg)
+    if (!downloadInProgress && !installInProgress) sendStatusToRenderer('error', null, msg)
     return { hasUpdate: false, error: msg }
   }
+}
+
+/** 启动时只恢复版本更高且重新通过整包散列的安装包。 */
+async function restoreDownloadedState(): Promise<void> {
+  if (process.platform !== 'win32' || process.arch !== 'x64') return
+  const receipt = await readVerifiedInstaller(UPDATE_DIR)
+  if (!receipt || compareSemver(receipt.version, app.getVersion()) <= 0) return
+  sendStatusToRenderer('downloaded', {
+    version: receipt.version, releaseDate: '',
+    files: [{ url: receipt.url, size: receipt.size, digest: receipt.digest }],
+  })
 }
 
 // ===== 卸载 =====
@@ -321,11 +370,17 @@ async function confirmDestructive(message: string, title: string): Promise<boole
 // ===== 注册 IPC =====
 
 export function registerUpdateController(): void {
+  restoreInFlight = restoreDownloadedState().catch(err => {
+    logger.error('Update', safeErrorMessage(err))
+  }).finally(() => { restoreInFlight = null })
   guardedHandle('update:check', async () => runCheck())
 
   guardedHandle('update:download', async () => {
     const info = currentInfo
-    if (!info) return { success: false, error: t('status.noUpdateInfo') }
+    if (!info || checkInFlight || installInProgress || currentStatus === 'downloaded' ||
+      process.platform !== 'win32' || process.arch !== 'x64') {
+      return { success: false, error: t('status.noUpdateInfo') }
+    }
     const started = beginDownloadOnce(async () => {
       sendStatusToRenderer('downloading', info)
       try {
@@ -340,20 +395,30 @@ export function registerUpdateController(): void {
     return { success: true }
   })
 
-  guardedHandle('update:install', () => {
+  guardedHandle('update:install', async () => {
+    if (downloadInProgress || installInProgress || checkInFlight) {
+      return { success: false, error: t('status.noInstaller') }
+    }
+    installInProgress = true
     try {
-      // 优先用上次下载的安装包；缺包则报错让用户重新下载
-      const version = currentInfo?.version ?? app.getVersion()
-      const installerPath = path.join(UPDATE_DIR, `NovelForge-${version}-Installer.exe`)
-      if (!fs.existsSync(installerPath)) {
+      if (restoreInFlight) await restoreInFlight
+      if (process.platform !== 'win32' || process.arch !== 'x64') {
+        return { success: false, error: t('status.noInstaller') }
+      }
+      // 安装前重新读取并散列实际文件；仅存在同名文件不能获得安装资格。
+      const receipt = await readVerifiedInstaller(UPDATE_DIR)
+      if (!receipt || compareSemver(receipt.version, app.getVersion()) <= 0 ||
+        (currentInfo && receipt.version !== currentInfo.version)) {
         return { success: false, error: t('status.noInstaller') }
       }
       setLearningInstallPreparing(true)
-      runInstaller(installerPath)
+      await runInstaller(receipt.path)
       return { success: true }
     } catch (err) {
       setLearningInstallPreparing(false)
       return { success: false, error: safeErrorMessage(err) }
+    } finally {
+      installInProgress = false
     }
   })
 

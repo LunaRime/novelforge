@@ -344,6 +344,7 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 - [x] 2026-12-01 从主线 `e5fb63d` 在 `codex/novel-ai-update-u1` 开工。GitHub 公开 v0.1.7 stable 安装包为 `NovelForge-0.1.7-Installer.exe`，229,656,173 字节，SHA-256 `770e4d6c8556e59b33c9851e16531d935b9e86db2fbc07810a822e710773924b`，本地留存与之逐字节一致。公开 v0.1.7-beta.3 安装包为 `NovelForge-0.1.7-beta.3-Installer.exe`，236,944,144 字节，SHA-256 `2f05e66d77426b47649e527d59fa6936f1b781e22e603263af2a8efea27e9097`，重新下载并核验；此前本地同名 beta 包与公开资产不一致，未拿它代表公开版本。
 - [x] 从上述**公开 beta 安装包**提取 `resources/app.asar`，和公开 stable 的同版本本地包分别检查编译后的 `findUpdate`：两者均以当前版本是否含 `-` 严格匹配 release 的 `prerelease`，然后只接受更高版本与 `-Installer.exe` 资产。故旧 stable 需要正式版过桥 Release，旧 beta 需要**独立的更高版本 beta 过桥 Release**；两条路径都保留旧客户端可识别的 `NovelForge-{version}-Installer.exe` 名称、正式/预发布标记及 GitHub asset digest。过桥版本号待发布时按已有 tag 决定，尚未发布或执行真实升级。
 - [x] PR #59 的后续 CI 更正：`03feb5c` 的 PR 运行和 `f19b6e3` 的合并运行里，macOS 第二分片均为 `cancelled`，runner 名为空、步骤列表为空；分别在合并及后续推送时被同 ref 并发取消。工作流总结果显示 failure，**没有 macOS 断言失败日志，也不能记为 macOS 通过**。U1 PR 将等待实际分片结束再核对。
+- [x] 旧版 Windows NSIS 下载入口先做安全收口：仅选择本仓库精确版本名、正数字节数和 GitHub SHA-256 齐全的公开资产；下载后复核磁盘字节并原子写待安装回执，重启和安装前再次散列。安装器用参数数组启动，不经 shell；Windows x64 以外暂不提供旧版自动安装。定向测试覆盖伪造来源、损坏缓存、篡改回执，应用类型检查通过。完整状态机和存稿屏障仍在后续条目验收。
 
 ### U2：安装默认值、工具链与包验收（4–6 人日）
 
