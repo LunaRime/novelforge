@@ -2,7 +2,7 @@
  * 应用更新 & 卸载控制器
  *
  * 功能：
- * 1. 自动更新 — GitHub Release 检查最新同类型版本，复用自建下载器
+ * 1. 自动更新 — 按保存的渠道选择 GitHub Release，复用自建下载器
  *    （多路径测速选路 / 断点续传 / sha256 校验）下载完整安装包，运行 NSIS 升级。
  * 2. 卸载 — 触发 NSIS 卸载程序 + 清理用户数据
  *
@@ -12,15 +12,20 @@
  * - 下载复用 `electron/ollama-registry.ts` 的 `downloadBlob`（断点续传 + 停顿换路）
  *   与 `electron/net-path.ts` 的候选路径（直连 / 代理测速排序）——与模型下载同一套。
  * - 校验用 GitHub 为 asset 自动计算的 `sha256` digest（`sha256:hex` 格式，直接喂 downloadBlob）。
- * - 安装 = 运行下载好的 Installer.exe（NSIS 处理退出旧版 + 装新版）。
+ * - 安装 = 窗口与写入屏障通过后运行已校验的 Installer.exe；程序退出由安装器处理。
  * - 检查时机：启动后延迟 + 运行中定时（「发布推送到用户」）。
  */
 
-import { app, BrowserWindow, dialog, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs'
-import { exec } from 'node:child_process'
+import { spawn } from 'node:child_process'
+import {
+  LAUNCH_INSTALLER_NAME, readVerifiedInstaller, recordVerifiedInstaller, selectLegacyInstaller,
+  stageVerifiedInstaller,
+} from '../update/legacy-package'
+import { awaitWindowReadiness, type PreparationResponse } from '../update/prepare-update'
 import { setLearningInstallPreparing } from '../learning/experiment-availability'
 import { logger } from '../utils/logger'
 import { t } from '../../src/shared/locale'
@@ -29,6 +34,7 @@ import {
   DEFAULT_GLOBAL_CONFIG,
   GLOBAL_CONFIG_PATH,
   readJsonFile,
+  writeJsonFile,
 } from '../utils/config-utils'
 import { guardedHandle } from '../security/ipc-guard'
 import { createElectronTransport } from '../net/electron-net-transport'
@@ -39,6 +45,7 @@ import type { GlobalConfig, UpdateInfo, UpdateProgressInfo } from '../../src/sha
 
 const GITHUB_API_RELEASES = 'https://api.github.com/repos/LunaRime/novelforge/releases'
 const UPDATE_DIR = path.join(NOVELFORGE_HOME, 'updates')
+const LAUNCH_INSTALLER_PATH = path.join(UPDATE_DIR, LAUNCH_INSTALLER_NAME)
 
 /** 启动后首次检查的延迟（避免拖慢启动） */
 const STARTUP_CHECK_DELAY_MS = 10_000
@@ -53,10 +60,18 @@ let currentStatus: UpdateStatus = 'idle'
 let currentInfo: UpdateInfo | null = null
 let currentError: string | null = null
 let downloadInProgress = false
+let installInProgress = false
+let installerLaunched = false
+let checkInFlight: Promise<{ hasUpdate: boolean; info?: UpdateInfo; error?: string }> | null = null
+let restoreInFlight: Promise<void> | null = null
 
 /** 仅测试用：重置下载守卫 */
 export function resetDownloadStateForTest(): void {
   downloadInProgress = false
+  installInProgress = false
+  installerLaunched = false
+  checkInFlight = null
+  restoreInFlight = null
 }
 
 /**
@@ -85,6 +100,14 @@ function sendProgressToRenderer(progress: UpdateProgressInfo) {
   const windows = BrowserWindow.getAllWindows()
   for (const win of windows) {
     win.webContents.send('update:download-progress', { progress })
+  }
+}
+
+function releaseWindowPreparation(): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send('update:prepare-finished')
+    }
   }
 }
 
@@ -144,29 +167,58 @@ interface GitHubRelease {
   assets: GitHubAsset[]
 }
 
+type UpdateChannel = NonNullable<GlobalConfig['updateChannel']>
+
+/** 首次读取将旧版本的渠道偏好写入配置；损坏配置保留原件并只在内存中回退。 */
+function readUpdateChannel(currentVersion: string): UpdateChannel {
+  const config = readJsonFile<GlobalConfig>(GLOBAL_CONFIG_PATH, DEFAULT_GLOBAL_CONFIG)
+  if (config.updateChannel === 'stable' || config.updateChannel === 'beta' || config.updateChannel === 'alpha') {
+    return config.updateChannel
+  }
+  const channel: UpdateChannel = currentVersion.includes('-alpha') ? 'alpha'
+    : currentVersion.includes('-') ? 'beta' : 'stable'
+  try {
+    if (fs.existsSync(GLOBAL_CONFIG_PATH)) JSON.parse(fs.readFileSync(GLOBAL_CONFIG_PATH, 'utf8'))
+    writeJsonFile(GLOBAL_CONFIG_PATH, { ...config, updateChannel: channel })
+  } catch (error) {
+    logger.error('Update', safeErrorMessage(error))
+  }
+  return channel
+}
+
 async function fetchReleases(): Promise<GitHubRelease[]> {
   const res = await fetch(`${GITHUB_API_RELEASES}?per_page=30`, {
     headers: { Accept: 'application/vnd.github+json' },
+    signal: AbortSignal.timeout(15_000),
   })
   if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`)
   return (await res.json()) as GitHubRelease[]
 }
 
 /**
- * 在当前版本类型（beta/正式）的最新 release 里找更高版本。
+ * 按用户订阅渠道在 release 中找带有效安装包的更高版本。
  * 返回更新目标 + 其 Installer.exe 资产；无可更新 / 缺安装包 → null。
  */
-function findUpdate(currentVersion: string, releases: GitHubRelease[]): { release: GitHubRelease; installer: GitHubAsset } | null {
-  const isPrerelease = currentVersion.includes('-')
+export function findUpdate(
+  currentVersion: string, releases: GitHubRelease[], channel: UpdateChannel,
+): { release: GitHubRelease; installer: GitHubAsset } | null {
   const candidates = releases
-    .filter((r) => !r.draft && r.prerelease === isPrerelease)
+    .filter(r => {
+      if (r.draft) return false
+      const version = r.tag_name.replace(/^v/, '')
+      const isStable = !r.prerelease && !version.includes('-')
+      const isBeta = r.prerelease && /-beta(?:\.|$)/.test(version)
+      const isAlpha = r.prerelease && /-alpha(?:\.|$)/.test(version)
+      return channel === 'stable' ? isStable : channel === 'beta' ? isStable || isBeta : isAlpha
+    })
     .filter((r) => compareSemver(r.tag_name.replace(/^v/, ''), currentVersion) > 0)
     .sort((a, b) => compareSemver(b.tag_name.replace(/^v/, ''), a.tag_name.replace(/^v/, '')))
   if (candidates.length === 0) return null
-  const release = candidates[0]
-  const installer = release.assets.find((a) => a.name.endsWith('-Installer.exe'))
-  if (!installer) return null
-  return { release, installer }
+  for (const release of candidates) {
+    const installer = selectLegacyInstaller(release.tag_name.replace(/^v/, ''), release.assets)
+    if (installer) return { release, installer }
+  }
+  return null
 }
 
 function toUpdateInfo(release: GitHubRelease, installer: GitHubAsset): UpdateInfo {
@@ -222,30 +274,71 @@ async function downloadInstaller(
     },
   })
   if (!res.success) throw new Error(res.error ?? '下载失败')
+  await recordVerifiedInstaller(UPDATE_DIR, info.version, {
+    name: `NovelForge-${info.version}-Installer.exe`, browser_download_url: file.url,
+    size: file.size, digest: file.digest ?? null,
+  }, destPath)
   return destPath
 }
 
 // ===== 安装 =====
 
-/** 运行下载好的 Installer.exe（NSIS 负责退出旧版 + 安装新版） */
-function runInstaller(installerPath: string): void {
-  if (!fs.existsSync(installerPath)) {
-    throw new Error(`安装包不存在: ${installerPath}`)
+/** 只执行固定缓存路径的已核验副本；发布元数据不能决定命令路径。 */
+function runInstaller(): Promise<void> {
+  if (!fs.existsSync(LAUNCH_INSTALLER_PATH)) {
+    throw new Error(`安装包不存在: ${LAUNCH_INSTALLER_PATH}`)
   }
-  exec(`"${installerPath}"`, (err) => {
-    setLearningInstallPreparing(false)
-    if (err) logger.error('Update', t('log.update.installFailed').replace('{err}', err.message))
+  return new Promise((resolve, reject) => {
+    const child = spawn(LAUNCH_INSTALLER_PATH, [], { detached: true, stdio: 'ignore', windowsHide: true })
+    child.once('spawn', () => {
+      installerLaunched = true
+      child.unref()
+      resolve()
+    })
+    child.once('error', (err) => {
+      installerLaunched = false
+      setLearningInstallPreparing(false)
+      releaseWindowPreparation()
+      logger.error('Update', t('log.update.installFailed').replace('{err}', err.message))
+      reject(err)
+    })
+    child.once('exit', () => {
+      installerLaunched = false
+      setLearningInstallPreparing(false)
+      releaseWindowPreparation()
+    })
   })
 }
 
 // ===== 检查 / 下载 / 安装 流程 =====
 
-async function runCheck(): Promise<{ hasUpdate: boolean; info?: UpdateInfo; error?: string }> {
+function runCheck(manual = false): Promise<{ hasUpdate: boolean; info?: UpdateInfo; error?: string }> {
+  // 多窗口和定时检查共用同一次请求；下载、安装期间不改写当前目标。
+  if (checkInFlight) return checkInFlight
+  if (downloadInProgress || installInProgress || installerLaunched || currentStatus === 'downloaded') {
+    return Promise.resolve({ hasUpdate: Boolean(currentInfo), info: currentInfo ?? undefined })
+  }
+  checkInFlight = checkOnce(manual).finally(() => { checkInFlight = null })
+  return checkInFlight
+}
+
+async function checkOnce(manual: boolean): Promise<{ hasUpdate: boolean; info?: UpdateInfo; error?: string }> {
   try {
-    sendStatusToRenderer('checking')
+    if (restoreInFlight) await restoreInFlight
+    if (currentStatus === 'downloaded') return { hasUpdate: true, info: currentInfo ?? undefined }
+    if (process.platform !== 'win32' || process.arch !== 'x64') {
+      sendStatusToRenderer('no-update')
+      return { hasUpdate: false }
+    }
     const currentVersion = app.getVersion()
+    const channel = readUpdateChannel(currentVersion)
+    if (channel === 'alpha' && !manual) return { hasUpdate: false }
+    sendStatusToRenderer('checking')
     const releases = await fetchReleases()
-    const found = findUpdate(currentVersion, releases)
+    const found = findUpdate(currentVersion, releases, channel)
+    if (downloadInProgress || installInProgress || installerLaunched) {
+      return { hasUpdate: Boolean(currentInfo), info: currentInfo ?? undefined }
+    }
     if (!found) {
       sendStatusToRenderer('no-update')
       return { hasUpdate: false }
@@ -256,27 +349,62 @@ async function runCheck(): Promise<{ hasUpdate: boolean; info?: UpdateInfo; erro
     return { hasUpdate: true, info }
   } catch (err) {
     const msg = safeErrorMessage(err)
-    sendStatusToRenderer('error', null, msg)
+    if (!downloadInProgress && !installInProgress) sendStatusToRenderer('error', null, msg)
     return { hasUpdate: false, error: msg }
   }
 }
 
+/** 启动时只恢复版本更高且重新通过整包散列的安装包。 */
+async function restoreDownloadedState(): Promise<void> {
+  if (process.platform !== 'win32' || process.arch !== 'x64') return
+  const receipt = await readVerifiedInstaller(UPDATE_DIR)
+  if (!receipt || compareSemver(receipt.version, app.getVersion()) <= 0) return
+  sendStatusToRenderer('downloaded', {
+    version: receipt.version, releaseDate: '',
+    files: [{ url: receipt.url, size: receipt.size, digest: receipt.digest }],
+  })
+}
+
+/** 只接受主窗口同一 webContents 对本次随机令牌的回复。 */
+async function prepareForUpdate(): Promise<'ready' | 'dirty' | 'busy' | 'timeout'> {
+  const windows = BrowserWindow.getAllWindows().filter(win => !win.isDestroyed() && !win.webContents.isDestroyed())
+  if (windows.length === 0) return 'timeout'
+  return awaitWindowReadiness(
+    windows.map(win => ({ id: win.webContents.id, request: requestId => {
+      win.webContents.send('update:prepare-request', { requestId })
+    } })),
+    accept => {
+      const listener = (event: Electron.IpcMainEvent, response: PreparationResponse) => {
+        if (event.senderFrame?.parent !== null || !response || typeof response.requestId !== 'string' ||
+          !['ready', 'dirty', 'busy'].includes(response.readiness)) return
+        accept({ senderId: event.sender.id, requestId: response.requestId, readiness: response.readiness })
+      }
+      ipcMain.on('update:prepare-response', listener)
+      return () => ipcMain.removeListener('update:prepare-response', listener)
+    },
+  )
+}
+
 // ===== 卸载 =====
 
-function triggerUninstall(): { success: boolean; error?: string } {
+async function triggerUninstall(): Promise<{ success: boolean; error?: string }> {
   try {
     const appDir = path.dirname(app.getPath('exe'))
     const uninstallerPath = path.join(appDir, 'Uninstall NovelForge.exe')
     if (!fs.existsSync(uninstallerPath)) {
-      return { success: false, error: `未找到卸载程序: ${uninstallerPath}。请通过系统控制面板卸载。` }
+      return { success: false, error: t('update.uninstallerMissing').replace('{path}', () => uninstallerPath) }
     }
-    exec(`"${uninstallerPath}"`, (err) => {
-      if (err) logger.error('Uninstall', t('log.uninstall.launchFailed').replace('{err}', err.message))
+    await new Promise<void>((resolve, reject) => {
+      // 安装目录可能包含空格或特殊字符；直接以可执行路径启动，不拼接命令行。
+      const child = spawn(uninstallerPath, [], { detached: true, stdio: 'ignore', windowsHide: true })
+      child.once('spawn', () => { child.unref(); resolve() })
+      child.once('error', reject)
     })
     setTimeout(() => { app.quit() }, 500)
     return { success: true }
   } catch (err) {
-    return { success: false, error: `触发卸载失败: ${String(err)}` }
+    logger.error('Uninstall', t('log.uninstall.launchFailed').replace('{err}', () => safeErrorMessage(err)))
+    return { success: false, error: t('update.uninstallFailed').replace('{error}', () => safeErrorMessage(err)) }
   }
 }
 
@@ -321,11 +449,17 @@ async function confirmDestructive(message: string, title: string): Promise<boole
 // ===== 注册 IPC =====
 
 export function registerUpdateController(): void {
-  guardedHandle('update:check', async () => runCheck())
+  restoreInFlight = restoreDownloadedState().catch(err => {
+    logger.error('Update', safeErrorMessage(err))
+  }).finally(() => { restoreInFlight = null })
+  guardedHandle('update:check', async () => runCheck(true))
 
   guardedHandle('update:download', async () => {
     const info = currentInfo
-    if (!info) return { success: false, error: t('status.noUpdateInfo') }
+    if (!info || checkInFlight || installInProgress || installerLaunched || currentStatus === 'downloaded' ||
+      process.platform !== 'win32' || process.arch !== 'x64') {
+      return { success: false, error: t('status.noUpdateInfo') }
+    }
     const started = beginDownloadOnce(async () => {
       sendStatusToRenderer('downloading', info)
       try {
@@ -340,20 +474,48 @@ export function registerUpdateController(): void {
     return { success: true }
   })
 
-  guardedHandle('update:install', () => {
+  guardedHandle('update:install', async () => {
+    if (downloadInProgress || installInProgress || installerLaunched || checkInFlight) {
+      return { success: false, error: t('status.noInstaller') }
+    }
+    installInProgress = true
     try {
-      // 优先用上次下载的安装包；缺包则报错让用户重新下载
-      const version = currentInfo?.version ?? app.getVersion()
-      const installerPath = path.join(UPDATE_DIR, `NovelForge-${version}-Installer.exe`)
-      if (!fs.existsSync(installerPath)) {
+      if (restoreInFlight) await restoreInFlight
+      if (process.platform !== 'win32' || process.arch !== 'x64') {
+        return { success: false, error: t('status.noInstaller') }
+      }
+      // 安装前重新读取并散列实际文件；仅存在同名文件不能获得安装资格。
+      const receipt = await readVerifiedInstaller(UPDATE_DIR)
+      if (!receipt || compareSemver(receipt.version, app.getVersion()) <= 0 ||
+        (currentInfo && receipt.version !== currentInfo.version)) {
         return { success: false, error: t('status.noInstaller') }
       }
       setLearningInstallPreparing(true)
-      runInstaller(installerPath)
+      const readiness = await prepareForUpdate()
+      if (readiness !== 'ready') {
+        setLearningInstallPreparing(false)
+        releaseWindowPreparation()
+        const error = readiness === 'dirty' ? t('update.prepareDirty')
+          : readiness === 'busy' ? t('update.prepareBusy') : t('update.prepareTimeout')
+        return { success: false, error }
+      }
+      // 等待窗口回执后再复核一次；屏障期间文件可能被外部进程改动。
+      const lastReceipt = await readVerifiedInstaller(UPDATE_DIR)
+      if (!lastReceipt || lastReceipt.version !== receipt.version || lastReceipt.digest !== receipt.digest ||
+        lastReceipt.size !== receipt.size || lastReceipt.url !== receipt.url) {
+        setLearningInstallPreparing(false)
+        releaseWindowPreparation()
+        return { success: false, error: t('status.noInstaller') }
+      }
+      await stageVerifiedInstaller(UPDATE_DIR, lastReceipt)
+      await runInstaller()
       return { success: true }
     } catch (err) {
       setLearningInstallPreparing(false)
+      releaseWindowPreparation()
       return { success: false, error: safeErrorMessage(err) }
+    } finally {
+      installInProgress = false
     }
   })
 
@@ -373,7 +535,7 @@ export function registerUpdateController(): void {
   guardedHandle('uninstall:trigger', async () => {
     const ok = await confirmDestructive(t('settings.uninstallConfirmMsg'), t('settings.uninstall'))
     if (!ok) return { success: false, error: t('status.cancelled') }
-    return triggerUninstall()
+    return await triggerUninstall()
   })
 
   guardedHandle('uninstall:clean-user-data', async () => {

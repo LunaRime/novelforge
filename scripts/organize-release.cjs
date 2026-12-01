@@ -27,6 +27,7 @@ const {
   VERSION_TYPE_LABELS,
   find7zaExecutable,
 } = require('./version-utils.cjs');
+const { normalizeInstallerManifest } = require('./update-manifest.cjs');
 
 // 从 electron-builder.json5 读取 productName（JSON5 兼容）
 const configRaw = fs.readFileSync(path.join(__dirname, '..', 'electron-builder.json5'), 'utf-8');
@@ -35,9 +36,25 @@ const productName = productNameMatch ? productNameMatch[1] : 'NovelForge';
 
 const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf-8'));
 const version = pkg.version;
+// 归位和清理会改动文件；在拼接任何产物路径前先拒绝越界版本或产品名。
+if (!/^\d+\.\d+\.\d+(?:-(?:(?:alpha|beta)\.\d+|\d{8}))?$/.test(version) ||
+  !/^[A-Za-z0-9]+$/.test(productName)) {
+  throw new Error('无效的构建产品或版本号');
+}
 const releaseDir = path.join(__dirname, '..', 'release', version);
 const winUnpacked = path.join(releaseDir, 'win-unpacked');
 const portableDir = path.join(releaseDir, `${productName}-${version}-Portable`);
+fs.mkdirSync(path.join(__dirname, '..', 'release'), { recursive: true });
+const releaseRoot = fs.realpathSync(path.join(__dirname, '..', 'release'));
+
+function assertReleaseChild(candidate) {
+  const absolute = fs.existsSync(candidate) ? fs.realpathSync(candidate)
+    : path.join(fs.realpathSync(path.dirname(candidate)), path.basename(candidate));
+  const relative = path.relative(releaseRoot, absolute);
+  if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    throw new Error(`产物路径越界：${candidate}`);
+  }
+}
 
 // ===== 版本三分类 =====
 const versionType = parseVersionType(version);
@@ -56,6 +73,9 @@ function sleepSync(ms) {
 }
 
 function moveWithRetry(src, dest, label) {
+  // 删除旧目标和跨盘复制回退前，确认真实路径仍在本仓库 release 目录中。
+  assertReleaseChild(src);
+  assertReleaseChild(dest);
   if (!fs.existsSync(src)) return false;
   if (fs.existsSync(dest)) fs.rmSync(dest, { recursive: true, force: true });
 
@@ -87,7 +107,7 @@ if (fs.existsSync(winUnpacked)) {
   moveWithRetry(winUnpacked, portableDir, 'win-unpacked');
 }
 
-// 2. 清理构建调试文件（⚠️ 保留 latest.yml 与 .blockmap — electron-updater 自动更新的必需元数据，发布时必须一并上传）
+// 2. 清理构建调试文件（保留渠道 yml 与 .blockmap，供发布资产核对和后续 updater 原型使用）
 const cleanupFiles = ['builder-debug.yml', 'builder-effective-config.yaml'];
 for (const file of cleanupFiles) {
   const filePath = path.join(releaseDir, file);
@@ -97,11 +117,13 @@ for (const file of cleanupFiles) {
   }
 }
 
-// 3. 列出 installer 目录内容（blockmap 保留，供增量更新）
+// 3. 列出 installer 目录内容（blockmap 保留，供发布核验及后续差分下载原型）
 const installerDir = path.join(releaseDir, `${productName}-${version}-Installer`);
 if (fs.existsSync(installerDir)) {
   const files = fs.readdirSync(installerDir);
   console.log(`[organize] ${productName}-${version}-Installer/: ${files.join(', ')}`);
+  // builder 的渠道 yml 仍可能写 novelforge-setup 默认名；归位前按实际安装包核对并规范化。
+  normalizeInstallerManifest(releaseDir, version, productName);
 }
 
 // 4. 便携版压缩（按版本类型分流）
@@ -144,6 +166,12 @@ if (moveWithRetry(releaseDir, targetDir, '产物归位')) {
   const movedPortable = path.join(targetDir, `${productName}-${version}-Portable`);
   if (fs.existsSync(movedPortable)) {
     console.log(`[organize] ${productName}-${version}-Portable/: ${fs.readdirSync(movedPortable).length} 个文件/目录`);
+  }
+  if (versionType !== 'alpha' && process.platform === 'win32') {
+    const verify = spawnSync(process.execPath, [path.join(__dirname, 'verify-update-assets.cjs')], {
+      stdio: 'inherit', shell: false,
+    });
+    if (verify.status !== 0) throw new Error('更新资产清单与本次构建不一致');
   }
 }
 

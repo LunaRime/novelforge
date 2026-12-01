@@ -93,7 +93,9 @@ export default function StatusBarUpdate() {
         {
           label: 'Restart',
           i18nKey: 'action.restart',
-          onClick: () => { void installUpdate() },
+          onClick: () => { void installUpdate().then(ok => {
+            if (!ok) toast.error(useUpdateStore.getState().error ?? t('update.unknownError'))
+          }) },
         },
         { label: 'Later', i18nKey: 'update.restartLater', variant: 'ghost' },
       ],
@@ -114,7 +116,9 @@ export default function StatusBarUpdate() {
   }
 
   const handleInstall = () => {
-    void installUpdate()
+    void installUpdate().then(ok => {
+      if (!ok) toast.error(useUpdateStore.getState().error ?? t('update.unknownError'))
+    })
   }
 
   const summary = (() => {

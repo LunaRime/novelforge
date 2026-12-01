@@ -48,6 +48,14 @@ try {
   }
   run('vite build')
   run('node scripts/check-public-console.mjs')
+  if (process.platform === 'win32') {
+    // NSIS 不会代建 artifactName 中的子目录；先创建，避免 makensis 无法写入输出文件。
+    const version = JSON.parse(fs.readFileSync(PKG, 'utf8')).version
+    if (!/^\d+\.\d+\.\d+(?:-(?:(?:alpha|beta)\.\d+|\d{8}))?$/.test(version)) {
+      throw new Error(`Invalid installer version: ${version}`)
+    }
+    fs.mkdirSync(path.join(ROOT, 'release', version, `NovelForge-${version}-Installer`), { recursive: true })
+  }
   // 构建只生成文件。发布由已验证的 GitHub Release 流程显式执行。
   run('electron-builder --publish never')
   run('node scripts/verify-packed-app.cjs')
