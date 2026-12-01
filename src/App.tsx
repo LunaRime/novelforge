@@ -50,9 +50,9 @@ export default function App() {
     return () => { mounted = false }
   }, [])
   useEffect(() => {
-    // 安装屏障覆盖当前窗口；未保存页签、进行中的生成和模态编辑均阻止启动安装器。
+    // 安装屏障覆盖当前窗口；未保存页签、待裁决的行内建议、进行中的生成和模态编辑均阻止启动安装器。
     const stopRequest = ipc.on('update:prepare-request', ({ requestId }) => {
-      const dirty = useEditorStore.getState().tabs.some(tab => tab.dirty) || hasUnsentAgentDraft()
+      const dirty = useEditorStore.getState().tabs.some(tab => tab.dirty || Boolean(tab.inlineSession)) || hasUnsentAgentDraft()
       const agent = useAgentStore.getState()
       const busy = agent.generating || Boolean(agent.pendingToolApproval) || Boolean(agent.pendingSubAgentConfirmation) ||
         useWorkflowStore.getState().activeRuns.length > 0 ||
