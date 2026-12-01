@@ -4,11 +4,13 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { verifyUpdateAssets } from './verify-update-assets.mjs'
 
 const created: string[] = []
 const { normalizeInstallerManifest } = createRequire(import.meta.url)('./update-manifest.cjs') as {
   normalizeInstallerManifest: (dir: string, version: string) => void
+}
+const { verifyUpdateAssets } = createRequire(import.meta.url)('./verify-update-assets.cjs') as {
+  verifyUpdateAssets: (dir: string, root: string) => Promise<{ version: string; kind: string }>
 }
 afterEach(async () => {
   for (const dir of created.splice(0)) await rm(dir, { recursive: true, force: true })

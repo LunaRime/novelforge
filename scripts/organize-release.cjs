@@ -168,7 +168,7 @@ if (moveWithRetry(releaseDir, targetDir, '产物归位')) {
     console.log(`[organize] ${productName}-${version}-Portable/: ${fs.readdirSync(movedPortable).length} 个文件/目录`);
   }
   if (versionType !== 'alpha' && process.platform === 'win32') {
-    const verify = spawnSync(process.execPath, [path.join(__dirname, 'verify-update-assets.mjs'), targetDir], {
+    const verify = spawnSync(process.execPath, [path.join(__dirname, 'verify-update-assets.cjs')], {
       stdio: 'inherit', shell: false,
     });
     if (verify.status !== 0) throw new Error('更新资产清单与本次构建不一致');

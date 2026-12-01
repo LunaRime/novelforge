@@ -1,16 +1,14 @@
 #!/usr/bin/env node
 /**
  * 核对同一次本地构建的 Windows 更新资产；只读文件，不上传或改写发布清单。
- * 用法：node scripts/verify-update-assets.mjs <release/{stable|beta}/{version}>
+ * 用法：node scripts/verify-update-assets.cjs（读取当前 package 版本）
  */
-import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
-import { lstat, readFile, realpath } from 'node:fs/promises'
-import path from 'node:path'
-import process from 'node:process'
-import { fileURLToPath } from 'node:url'
+const { createHash } = require('node:crypto')
+const { createReadStream } = require('node:fs')
+const { lstat, readFile, realpath } = require('node:fs/promises')
+const path = require('node:path')
 
-const defaultReleaseRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'release')
+const defaultReleaseRoot = path.resolve(__dirname, '..', 'release')
 
 async function hashes(file) {
   const sha256 = createHash('sha256')
@@ -25,7 +23,7 @@ async function hashes(file) {
 }
 
 /** 先验证真实目录属于 release，再读取资产，避免命令行参数指向仓库外文件。 */
-export async function verifyUpdateAssets(inputDir, releaseRoot = defaultReleaseRoot) {
+async function verifyUpdateAssets(inputDir, releaseRoot = defaultReleaseRoot) {
   const root = await realpath(releaseRoot)
   const dir = await realpath(inputDir)
   const relative = path.relative(root, dir)
@@ -65,7 +63,18 @@ export async function verifyUpdateAssets(inputDir, releaseRoot = defaultReleaseR
   return { version, kind, assets }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const result = await verifyUpdateAssets(process.argv[2] ?? '')
-  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
+module.exports = { verifyUpdateAssets }
+
+if (require.main === module) {
+  // 命令行不接受目录参数，避免调用方把核验器导向任意文件。
+  readFile(path.join(__dirname, '..', 'package.json'), 'utf8')
+    .then(text => {
+      const version = JSON.parse(text).version
+      if (typeof version !== 'string' ||
+        !/^\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(version)) throw new Error('无效的构建版本号')
+      const kind = version.includes('-beta.') ? 'beta' : 'stable'
+      return verifyUpdateAssets(path.join(defaultReleaseRoot, kind, version))
+    })
+    .then(result => { process.stdout.write(`${JSON.stringify(result, null, 2)}\n`) })
+    .catch(error => { console.error(error); process.exitCode = 1 })
 }
