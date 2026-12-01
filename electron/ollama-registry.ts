@@ -276,11 +276,8 @@ export async function downloadBlob(
     if (written === opts.expectedSize && expectedHex && hash.copy().digest('hex') === expectedHex) {
       return { success: true, bytesWritten: written }
     }
-    try {
-      unlinkSync(opts.destPath)
-    } catch {
-      return { success: false, error: '无法清理不可信的完整缓存' }
-    }
+    // 先归零下载偏移；拿到有效响应后，既有写入路径会以 w 模式覆盖旧文件。
+    // 下载失败时保留原文件供下次重验，不对外部传入的路径执行删除。
     written = 0
     hash = createHash('sha256')
   }
