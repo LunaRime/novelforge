@@ -51,6 +51,14 @@ export default function App() {
   }, [])
   useEffect(() => {
     // 安装屏障覆盖当前窗口；未保存页签、待裁决的行内建议、进行中的生成和模态编辑均阻止启动安装器。
+    let previousInert: boolean | null = null
+    const releasePreparation = () => {
+      if (previousInert !== null) {
+        document.body.inert = previousInert
+        previousInert = null
+      }
+      ipc.releaseUpdateWrites()
+    }
     const stopRequest = ipc.on('update:prepare-request', ({ requestId }) => {
       const dirty = useEditorStore.getState().tabs.some(tab => tab.dirty || Boolean(tab.inlineSession)) || hasUnsentAgentDraft()
       const agent = useAgentStore.getState()
@@ -58,10 +66,15 @@ export default function App() {
         useWorkflowStore.getState().activeRuns.length > 0 ||
         Boolean(document.querySelector('[role="dialog"]'))
       const readiness = dirty ? 'dirty' : busy ? 'busy' : ipc.freezeUpdateWrites() ? 'ready' : 'busy'
+      if (readiness === 'ready' && previousInert === null) {
+        // 回报就绪前锁住当前窗口的输入，避免复制安装包期间又产生未保存的本地改动。
+        previousInert = document.body.inert
+        document.body.inert = true
+      }
       ipc.send('update:prepare-response', { requestId, readiness })
     })
-    const stopFinish = ipc.on('update:prepare-finished', () => ipc.releaseUpdateWrites())
-    return () => { stopRequest(); stopFinish(); ipc.releaseUpdateWrites() }
+    const stopFinish = ipc.on('update:prepare-finished', releasePreparation)
+    return () => { stopRequest(); stopFinish(); releasePreparation() }
   }, [])
   const initTheme = useThemeStore((s) => s.initTheme)
   // 合并 layout selector 为单次 subscribe（useShallow 浅比较），避免过度订阅导致全树重渲染

@@ -375,7 +375,7 @@ async function restoreDownloadedState(): Promise<void> {
   }
 }
 
-/** 只接受主窗口同一 webContents 对本次随机令牌的回复。 */
+/** 只接受目标窗口的顶层 webContents 对其本次随机令牌的回复。 */
 async function prepareForUpdate(): Promise<'ready' | 'dirty' | 'busy' | 'timeout'> {
   const windows = BrowserWindow.getAllWindows().filter(win => !win.isDestroyed() && !win.webContents.isDestroyed())
   if (windows.length === 0) return 'timeout'
@@ -393,6 +393,12 @@ async function prepareForUpdate(): Promise<'ready' | 'dirty' | 'busy' | 'timeout
       return () => ipcMain.removeListener('update:prepare-response', listener)
     },
   )
+}
+
+function preparationError(readiness: Awaited<ReturnType<typeof prepareForUpdate>>): string | null {
+  if (readiness === 'ready') return null
+  return readiness === 'dirty' ? t('update.prepareDirty')
+    : readiness === 'busy' ? t('update.prepareBusy') : t('update.prepareTimeout')
 }
 
 // ===== 卸载 =====
@@ -502,12 +508,11 @@ export function registerUpdateController(): void {
       }
       setLearningInstallPreparing(true)
       const readiness = await prepareForUpdate()
-      if (readiness !== 'ready') {
+      const blocked = preparationError(readiness)
+      if (blocked) {
         setLearningInstallPreparing(false)
         releaseWindowPreparation()
-        const error = readiness === 'dirty' ? t('update.prepareDirty')
-          : readiness === 'busy' ? t('update.prepareBusy') : t('update.prepareTimeout')
-        return { success: false, error }
+        return { success: false, error: blocked }
       }
       // 等待窗口回执后再复核一次；屏障期间文件可能被外部进程改动。
       const lastReceipt = await readVerifiedInstaller(UPDATE_DIR)
@@ -518,6 +523,13 @@ export function registerUpdateController(): void {
         return { success: false, error: t('status.noInstaller') }
       }
       await stageVerifiedInstaller(UPDATE_DIR, lastReceipt)
+      // 复制与复验可能耗时；再次检查新窗口及在途写入，失败时不启动安装器。
+      const finalBlocked = preparationError(await prepareForUpdate())
+      if (finalBlocked) {
+        setLearningInstallPreparing(false)
+        releaseWindowPreparation()
+        return { success: false, error: finalBlocked }
+      }
       // 副本和安装尝试均先落盘，断电后仍能分辨“已启动安装器”与“新版已启动”。
       const attempt = await beginUpdateAttempt(UPDATE_DIR, app.getVersion(), lastReceipt.version, lastReceipt.digest)
       try {
