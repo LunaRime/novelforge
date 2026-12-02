@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const { handlers, windows, readVerifiedInstallerMock, readPendingInstallerMock, stageInstallerMock, readinessMock, fileReadyMock } = vi.hoisted(() => ({
+const { handlers, windows, readVerifiedInstallerMock, readPendingInstallerMock, stageInstallerMock, readinessMock,
+  fileReadyMock, readAttemptMock, advanceAttemptMock, projectDatabase } = vi.hoisted(() => ({
   handlers: new Map<string, () => unknown>(),
   windows: [] as Array<{ isDestroyed: () => boolean; webContents: {
     id: number; isDestroyed: () => boolean; send: ReturnType<typeof vi.fn>
@@ -10,6 +11,9 @@ const { handlers, windows, readVerifiedInstallerMock, readPendingInstallerMock, 
   stageInstallerMock: vi.fn(),
   readinessMock: vi.fn().mockResolvedValue('ready'),
   fileReadyMock: vi.fn().mockResolvedValue(true),
+  readAttemptMock: vi.fn().mockResolvedValue(null),
+  advanceAttemptMock: vi.fn(),
+  projectDatabase: { path: 'project-a', db: { pragma: vi.fn(() => 'ok') } },
 }))
 
 vi.mock('electron', () => ({
@@ -31,6 +35,10 @@ vi.mock('../update/legacy-package', () => ({
 }))
 vi.mock('../update/prepare-update', () => ({ awaitWindowReadiness: readinessMock }))
 vi.mock('../update/file-project-readiness', () => ({ prepareFileProjectForUpdate: fileReadyMock }))
+vi.mock('../update/attempt-store', () => ({
+  readUpdateAttempt: readAttemptMock, advanceUpdateAttempt: advanceAttemptMock, beginUpdateAttempt: vi.fn(),
+}))
+vi.mock('../database', () => ({ getCurrentProjectPath: () => projectDatabase.path, getProjectDb: () => projectDatabase.db }))
 vi.mock('../utils/config-utils', () => ({
   NOVELFORGE_HOME: 'test-home', GLOBAL_CONFIG_PATH: 'test-config.json', DEFAULT_GLOBAL_CONFIG: {},
   readJsonFile: () => ({ updateChannel: 'stable' }), writeJsonFile: vi.fn(),
@@ -55,6 +63,10 @@ afterEach(() => {
   stageInstallerMock.mockReset()
   readinessMock.mockReset().mockResolvedValue('ready')
   fileReadyMock.mockReset().mockResolvedValue(true)
+  readAttemptMock.mockReset().mockResolvedValue(null)
+  advanceAttemptMock.mockReset()
+  projectDatabase.path = 'project-a'
+  projectDatabase.db.pragma.mockReset().mockReturnValue('ok')
   resetDownloadStateForTest()
   vi.unstubAllGlobals()
 })
@@ -193,4 +205,20 @@ describe('安装前缓存失效后的恢复', () => {
       Object.defineProperty(process, 'arch', arch)
     }
   })
+})
+
+it('项目健康回执只接受目标版本与同一已恢复数据库', async () => {
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(() => 0 as unknown as NodeJS.Timeout)
+  vi.spyOn(globalThis, 'setInterval').mockImplementation(() => 0 as unknown as NodeJS.Timeout)
+  readPendingInstallerMock.mockResolvedValue(null)
+  readAttemptMock.mockResolvedValue({ phase: 'renderer-ready', targetVersion: '0.1.7', attemptId: 'attempt',
+    projectSnapshot: { projectPath: 'project-a' } })
+  registerUpdateController()
+  const ready = handlers.get('update:project-ready')! as (_event: unknown, path: string) => Promise<{ acknowledged: boolean }>
+  expect(await ready({}, 'project-b')).toEqual({ acknowledged: false })
+  projectDatabase.db.pragma.mockReturnValue('corrupt')
+  expect(await ready({}, 'project-a')).toEqual({ acknowledged: false })
+  projectDatabase.db.pragma.mockReturnValue('ok')
+  expect(await ready({}, 'project-a')).toEqual({ acknowledged: true })
+  expect(advanceAttemptMock).toHaveBeenCalledWith(expect.stringMatching(/updates$/), 'attempt', 'project-ready')
 })

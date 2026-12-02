@@ -151,8 +151,11 @@ export async function onProjectOpened(): Promise<void> {
   } catch (error) {
     // 恢复失败保留原检查点供下次重试，不能把作品打开误报为失败。
     console.warn('[Workflow] checkpoint 恢复失败:', error)
+    return
   }
   if (useProjectStore.getState().projectSession !== projectSession) return
+  // 主进程再次核对实际项目库和安装尝试身份；回执失败不撤销已打开的作品。
+  void ipc.invoke('update:project-ready', project.path).catch(error => console.warn('[Update] 项目健康回执失败:', error))
 
   console.log('[ProjectService] 项目数据加载完成:', project.path)
 }

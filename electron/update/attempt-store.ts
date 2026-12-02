@@ -7,7 +7,7 @@ const VERSION_RE = /^\d+\.\d+\.\d+(?:-(?:(?:alpha|beta)\.\d+|\d{8}))?$/
 const DIGEST_RE = /^sha256:[a-fA-F0-9]{64}$/
 const ATTEMPT_FILE = 'attempt.json'
 
-export type UpdateAttemptPhase = 'launching' | 'launched' | 'launch-failed' | 'renderer-ready'
+export type UpdateAttemptPhase = 'launching' | 'launched' | 'launch-failed' | 'renderer-ready' | 'project-ready'
 
 export interface UpdateAttempt {
   formatVersion: 1
@@ -38,7 +38,7 @@ function isAttempt(value: unknown): value is UpdateAttempt {
     state.fromVersion !== state.targetVersion &&
     typeof state.digest === 'string' && DIGEST_RE.test(state.digest) &&
     (state.phase === 'launching' || state.phase === 'launched' ||
-      state.phase === 'launch-failed' || state.phase === 'renderer-ready') &&
+      state.phase === 'launch-failed' || state.phase === 'renderer-ready' || state.phase === 'project-ready') &&
     typeof state.startedAt === 'string' && Number.isFinite(Date.parse(state.startedAt)) &&
     typeof state.updatedAt === 'string' && Number.isFinite(Date.parse(state.updatedAt)) &&
     (state.projectSnapshot === undefined || isProjectSnapshot(state.projectSnapshot))
@@ -105,6 +105,7 @@ export async function advanceUpdateAttempt(
   const allowed = current.phase === 'launching'
     ? phase === 'launched' || phase === 'launch-failed' || phase === 'renderer-ready'
     : current.phase === 'launched' && phase === 'renderer-ready'
+      || current.phase === 'renderer-ready' && phase === 'project-ready'
   if (!allowed) throw new Error('更新尝试状态不可回退')
   const next = { ...current, phase, updatedAt: new Date().toISOString() }
   await writeAttempt(home, next)

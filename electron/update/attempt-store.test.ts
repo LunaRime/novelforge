@@ -28,6 +28,7 @@ describe('更新尝试回执', () => {
     await advanceUpdateAttempt(home, started.attemptId, 'launched')
     const completed = await advanceUpdateAttempt(home, started.attemptId, 'renderer-ready')
     expect(completed).toMatchObject({ phase: 'renderer-ready', targetVersion: '0.1.8-beta.1' })
+    expect((await advanceUpdateAttempt(home, started.attemptId, 'project-ready')).phase).toBe('project-ready')
     await expect(advanceUpdateAttempt(home, started.attemptId, 'launch-failed')).rejects.toThrow()
   })
 

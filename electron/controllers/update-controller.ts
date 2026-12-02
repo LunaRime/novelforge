@@ -585,6 +585,22 @@ export function registerUpdateController(): void {
     return { acknowledged: true }
   })
 
+  guardedHandle('update:project-ready', async (_event, projectPath: string) => {
+    const attempt = await readUpdateAttempt(UPDATE_DIR)
+    if (!attempt || attempt.phase !== 'renderer-ready' || !attempt.projectSnapshot ||
+      app.getVersion() !== attempt.targetVersion || projectPath !== attempt.projectSnapshot.projectPath) {
+      return { acknowledged: false }
+    }
+    // 作品打开入口已经完成迁移与渲染层任务恢复；主进程独立核对同一连接的健康状态。
+    const { getCurrentProjectPath, getProjectDb } = await import('../database')
+    const db = getProjectDb()
+    if (!db || getCurrentProjectPath() !== projectPath || db.pragma('quick_check', { simple: true }) !== 'ok') {
+      return { acknowledged: false }
+    }
+    await advanceUpdateAttempt(UPDATE_DIR, attempt.attemptId, 'project-ready')
+    return { acknowledged: true }
+  })
+
   // ---- 卸载 ----
 
   guardedHandle('uninstall:trigger', async () => {

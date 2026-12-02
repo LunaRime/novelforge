@@ -1385,6 +1385,11 @@ export interface UpdateChannels {
     args: []
     return: { acknowledged: boolean }
   }
+  /** 项目迁移、基础数据与工作流检查点恢复完成后登记第二层健康回执。 */
+  'update:project-ready': {
+    args: [projectPath: string]
+    return: { acknowledged: boolean }
+  }
   'uninstall:trigger': {
     args: []
     return: { success: boolean; error?: string }

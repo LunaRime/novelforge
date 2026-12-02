@@ -407,6 +407,7 @@ export const IPC_CHANNEL_POLICY: Record<InvokeChannel, ChannelPolicy> = {
   'update:download': { authority: 'spawn' },
   'update:get-status': { authority: 'read-global' },
   'update:renderer-ready': { authority: 'write-global' },
+  'update:project-ready': { authority: 'write-global' },
   'update:get-version': { authority: 'read-global' },
   'update:install': { authority: 'spawn' },
   'update:open-releases': { authority: 'write-global' },
