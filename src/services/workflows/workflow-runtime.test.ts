@@ -200,6 +200,8 @@ it('恢复待作者任务只重试当前步骤，保留此前草稿回执', asyn
   })
   await restored.store.getState().restoreCheckpoint()
   expect(restored.store.getState().activeRuns[0]).toMatchObject({ id: 'same-run', status: 'waiting' })
+  await restored.store.getState().restoreCheckpoint()
+  expect(restored.store.getState().activeRuns).toHaveLength(1)
   approved = true
   restored.store.getState().confirmContinue('same-run')
   await vi.waitFor(() => expect(restored.store.getState().history[0]).toMatchObject({ id: 'same-run', status: 'completed' }))

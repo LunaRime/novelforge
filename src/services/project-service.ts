@@ -16,6 +16,7 @@ import { globalEventBus } from '../shared/event-bus'
 import { useProjectStore } from '../stores/project-store'
 import { useCharacterStore } from '../stores/character-store'
 import { useDraftStore } from '../stores/draft-store'
+import { useWorkflowStore } from '../stores/workflow-store'
 import { isVelaProtocol } from './vela-protocol'
 import { ipc } from './ipc-client'
 
@@ -138,6 +139,20 @@ export async function onProjectOpened(): Promise<void> {
   if (useProjectStore.getState().projectSession !== projectSession) return
   // 广播当前作品已就绪事件。
   globalEventBus.emit('PROJECT_CHANGED', { projectPath: project.path })
+
+  // 项目主连接和草稿已就绪后再读检查点，避免启动首屏的空库读跳过任务恢复。
+  try {
+    const checkpoint = await useWorkflowStore.getState().restoreCheckpoint()
+    if (useProjectStore.getState().projectSession !== projectSession) return
+    if (checkpoint?.activeRuns.length) {
+      console.log(`[Workflow] 检测到 ${checkpoint.activeRuns.length} 个未完成工作流，保存时间: ${checkpoint.savedAt}`)
+    }
+    await useWorkflowStore.getState().hydrateInterruptedOutputs()
+  } catch (error) {
+    // 恢复失败保留原检查点供下次重试，不能把作品打开误报为失败。
+    console.warn('[Workflow] checkpoint 恢复失败:', error)
+  }
+  if (useProjectStore.getState().projectSession !== projectSession) return
 
   console.log('[ProjectService] 项目数据加载完成:', project.path)
 }
