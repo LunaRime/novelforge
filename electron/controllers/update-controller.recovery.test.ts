@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const { handlers, windows, readVerifiedInstallerMock, readPendingInstallerMock, stageInstallerMock, readinessMock } = vi.hoisted(() => ({
+const { handlers, windows, readVerifiedInstallerMock, readPendingInstallerMock, stageInstallerMock, readinessMock, fileReadyMock } = vi.hoisted(() => ({
   handlers: new Map<string, () => unknown>(),
   windows: [] as Array<{ isDestroyed: () => boolean; webContents: {
     id: number; isDestroyed: () => boolean; send: ReturnType<typeof vi.fn>
@@ -9,6 +9,7 @@ const { handlers, windows, readVerifiedInstallerMock, readPendingInstallerMock, 
   readPendingInstallerMock: vi.fn(),
   stageInstallerMock: vi.fn(),
   readinessMock: vi.fn().mockResolvedValue('ready'),
+  fileReadyMock: vi.fn().mockResolvedValue(true),
 }))
 
 vi.mock('electron', () => ({
@@ -29,6 +30,7 @@ vi.mock('../update/legacy-package', () => ({
   selectLegacyInstaller: (_version: string, assets: unknown[]) => assets[0] ?? null,
 }))
 vi.mock('../update/prepare-update', () => ({ awaitWindowReadiness: readinessMock }))
+vi.mock('../update/file-project-readiness', () => ({ prepareFileProjectForUpdate: fileReadyMock }))
 vi.mock('../utils/config-utils', () => ({
   NOVELFORGE_HOME: 'test-home', GLOBAL_CONFIG_PATH: 'test-config.json', DEFAULT_GLOBAL_CONFIG: {},
   readJsonFile: () => ({ updateChannel: 'stable' }), writeJsonFile: vi.fn(),
@@ -52,6 +54,7 @@ afterEach(() => {
   readPendingInstallerMock.mockReset()
   stageInstallerMock.mockReset()
   readinessMock.mockReset().mockResolvedValue('ready')
+  fileReadyMock.mockReset().mockResolvedValue(true)
   resetDownloadStateForTest()
   vi.unstubAllGlobals()
 })
@@ -119,6 +122,29 @@ describe('检查、下载和安装的互斥状态', () => {
 })
 
 describe('安装前缓存失效后的恢复', () => {
+  it('文件项目恢复失败时不复制或启动安装器', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const arch = Object.getOwnPropertyDescriptor(process, 'arch')!
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    Object.defineProperty(process, 'arch', { value: 'x64', configurable: true })
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(() => 0 as unknown as NodeJS.Timeout)
+    vi.spyOn(globalThis, 'setInterval').mockImplementation(() => 0 as unknown as NodeJS.Timeout)
+    windows.push({ isDestroyed: () => false, webContents: { id: 1, isDestroyed: () => false, send: vi.fn() } })
+    try {
+      readVerifiedInstallerMock.mockResolvedValue(receipt)
+      readPendingInstallerMock.mockResolvedValue(null)
+      fileReadyMock.mockResolvedValue(false)
+      registerUpdateController()
+      await vi.waitFor(async () => expect(await handlers.get('update:get-status')!()).toMatchObject({ status: 'downloaded' }))
+      expect(await handlers.get('update:install')!()).toMatchObject({ success: false })
+      expect(fileReadyMock).toHaveBeenCalledOnce()
+      expect(stageInstallerMock).not.toHaveBeenCalled()
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      Object.defineProperty(process, 'arch', arch)
+    }
+  })
+
   it('重验发现安装包损坏时退出已下载状态，允许再次检查', async () => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
     const arch = Object.getOwnPropertyDescriptor(process, 'arch')!
