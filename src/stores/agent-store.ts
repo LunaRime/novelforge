@@ -420,6 +420,11 @@ let archiveLoadSeq = 0
 let persistTimer: { id: string; handle: ReturnType<typeof setTimeout> } | null = null
 const pendingArchiveMutations = new Map<string, Promise<boolean>>()
 
+function cancelArchivePersistTimer(): void {
+  if (persistTimer) clearTimeout(persistTimer.handle)
+  persistTimer = null
+}
+
 /** 同一会话的归档写入和删除按调用顺序执行，防止旧快照覆盖已确认的新快照。 */
 async function mutateArchive(id: string, action: () => Promise<{ success: boolean }>): Promise<boolean> {
   const pending = pendingArchiveMutations.get(id)
@@ -2975,6 +2980,34 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     return write
   },
 }))
+
+/** 安装屏障不能自动提交的聊天状态；试点账本的未知回执不可由普通归档覆盖。 */
+export function hasUnsettledAgentUpdateWork(): boolean {
+  const state = useAgentStore.getState()
+  return state.generating || Boolean(state.ledgerActivationId) ||
+    Boolean(state.manualCompaction && state.manualCompaction.stage !== 'error' && state.manualCompaction.stage !== 'notice') ||
+    [...state.ledgerSessions.values()].some(session => Boolean(session.pending || session.pendingFork || session.blocked))
+}
+
+/** 安装前重写已加载会话的最新快照，并取消旧的 500ms 补写计时器。 */
+export async function flushAgentArchivesForUpdate(): Promise<boolean> {
+  if (hasUnsettledAgentUpdateWork()) return false
+  const conversations = useAgentStore.getState().conversations.map(conversation => ({ id: conversation.id, snapshot: conversation }))
+  const prior = [...pendingArchiveMutations.values()]
+  cancelArchivePersistTimer()
+  try {
+    const writes = conversations.map(({ id }) => useAgentStore.getState().persistCurrent(id))
+    // persistCurrent 会排一条补写；本次已显式提交最新快照，无须在冻结后再次触发。
+    cancelArchivePersistTimer()
+    const [saved, earlier] = await Promise.all([Promise.all(writes), Promise.all(prior)])
+    const current = useAgentStore.getState().conversations
+    return saved.every(Boolean) && earlier.every(Boolean) && !hasUnsettledAgentUpdateWork() &&
+      pendingArchiveMutations.size === 0 && persistTimer === null && current.length === conversations.length &&
+      conversations.every(({ id, snapshot }) => current.find(item => item.id === id) === snapshot)
+  } catch {
+    return false
+  }
+}
 
 useAgentStore.subscribe((state, previous) => {
   if (state.activeConversationId !== previous.activeConversationId && state.manualCompaction) state.cancelManualCompaction()

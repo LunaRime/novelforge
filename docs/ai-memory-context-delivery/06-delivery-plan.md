@@ -383,6 +383,9 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 - [x] [PR #67](https://github.com/LunaRime/novelforge/pull/67) 安全存稿模块合并为 `414734d0c40a6062a6879ec8bdf3549394c28654`，主项目文件夹已快进同步。[合并后 CodeQL](https://github.com/LunaRime/novelforge/actions/runs/46858694848) 的 Actions、JavaScript/TypeScript、Python 三项均成功；[主线 CI](https://github.com/LunaRime/novelforge/actions/runs/46858696027) 的 Windows 三片、Ubuntu、macOS 1/2、静态检查、存储契约及构建冒烟成功。记录时 macOS 2/2 仍为 `queued`，无测试结果，按作者跳过等待的指示继续，**不记为通过**。
 - [x] U1 在途写入等待：安装请求先锁窗口输入，最多等待 10 秒让已发出的 IPC 写入真实结束，再保存 SQLite 配置和草稿；调用方超时不会减少在途计数。等待超时回报 `busy` 并解锁，取消安装时旧等待结果不能补发 ready。定向 2 文件 13 项、`typecheck` 和 `lint` 通过。文件项目写入恢复、工作流快照/聊天 flush 与升级后健康验收仍未完成，第四项保持未勾选。
 - [x] U1 状态机矩阵收口：新增并发检查单飞、检查期间拒绝下载、安装准备期间拒绝并发安装、检查不覆盖已下载目标的主进程回归。与既有 stable/beta 渠道选择、部分/完整缓存重启恢复、失效重验、安装回执及多窗口令牌用例合跑，8 文件 43 项通过；`typecheck`、`lint` 通过。第三项按其列明的状态机与缓存范围勾选；文件项目恢复和升级后健康验收继续由第四项负责。
+- [x] [PR #68](https://github.com/LunaRime/novelforge/pull/68) 在途写入等待模块最终分支 `47fe9ef` 的 Windows 三片、Ubuntu、静态检查、契约、构建及 CodeQL 均成功；macOS 两片在合并时仍排队，未记为通过。合并提交 `06290a2deddcb8b0462445058df264bee8803146` 已快进同步主项目文件夹。[合并后 CodeQL](https://github.com/LunaRime/novelforge/actions/runs/46861194258) 三项成功；[主线 CI](https://github.com/LunaRime/novelforge/actions/runs/46861194858) 的 Windows 三片、Ubuntu、静态检查、契约和构建成功，macOS 两片尚排队时被后续主线推送取消，不能记为 macOS 通过。
+- [x] [PR #69](https://github.com/LunaRime/novelforge/pull/69) 状态机矩阵最终分支 `c11d82c` 的 Windows 三片、Ubuntu、macOS 2/2、静态检查、契约、构建及 CodeQL 成功；合并时 macOS 1/2 仍排队，未记为通过。合并提交 `a29e7699ee6ad597aedc59de972b47f709f84f8b` 已快进同步主项目文件夹。[合并后 CodeQL](https://github.com/LunaRime/novelforge/actions/runs/46862436188) 三项成功；[主线 CI](https://github.com/LunaRime/novelforge/actions/runs/46862436230) 在本条记录时仍运行，结论待补。
+- [x] U1 Agent 会话归档 flush：安装前取消旧 500ms 补写计时器，按既有单会话写入队列保存所有已加载会话的最新快照，并等待已有归档操作；写失败、试点账本有未知回执或会话在保存途中变化则拒绝退出。复制安装包后的二次询问复核聊天与账本快照身份，改变时撤销先前 ready。定向 2 文件 150 项、`typecheck`、`lint` 通过。文件项目恢复、工作流快照与升级后健康验收尚未完成，第四项保持未勾选。
 
 ### U2：安装默认值、工具链与包验收（4–6 人日）
 
