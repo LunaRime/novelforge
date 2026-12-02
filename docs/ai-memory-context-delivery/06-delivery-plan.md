@@ -375,6 +375,8 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 - [x] PR #63 已合并为 `6125d7ac5531a0623285948139a06189cdf28cae`，主项目文件夹 `master` 已快进到该提交。合并后的 [CodeQL](https://github.com/LunaRime/novelforge/actions/runs/46679815767) 三项分析均成功；[主线 CI](https://github.com/LunaRime/novelforge/actions/runs/46679816788) 的 Windows 三片、Ubuntu、静态检查、存储契约和构建冒烟均成功。记录时 macOS 1/2、2/2 仍排队，无 runner 和断言结果；按作者跳过等待的指示继续，**不记为通过**。真机验收记录已同步到主项目文件夹，U1 未完成项保持未勾选。
 - [x] U1 检查与下载事件竞态：已下载的缓存再次手动检查时，主进程会返回同一目标，但渲染层此前强制改成 `available`，使安装入口退回下载入口；检查请求进行中收到下载完成事件也会被旧结果覆盖。渲染层现在于结果及异常到达时保留 `downloading`/`downloaded` 状态和新目标，由主进程事件决定下载链路。两个回归用例先失败后通过，新增第三例覆盖旧检查失败晚于下载事件；定向 1 文件 7 项、`typecheck` 和 `lint` 均通过。完整持久状态机仍未验收，U1 第三项保持未勾选。
 - [x] [PR #64](https://github.com/LunaRime/novelforge/pull/64) 最终分支 `40aca20` 的 Windows 三片、Ubuntu、静态检查、存储契约、构建冒烟及 CodeQL 均成功，CodeQL 的 Actions、JavaScript/TypeScript、Python 分析均成功。合并提交 `007ef4d56926975d215f2fa55ae14e1a7ff0150e` 已同步到主项目文件夹 `master`。[合并后主线 CI](https://github.com/LunaRime/novelforge/actions/runs/46681922591) 的 Windows 三片、Ubuntu、macOS 2/2、静态检查、存储契约和构建均已实际执行成功；记录时 macOS 1/2 仍排队，**不记为通过**。[合并后 CodeQL](https://github.com/LunaRime/novelforge/actions/runs/46681921238) 三项分析均成功。U1 尚余完整状态机、自动存稿和恢复健康、真实发布过桥与签名准入。
+- [x] PR #64 的上述主线 CI 后续完成：`007ef4d` 的 macOS 1/2 实际领取 runner 并通过，macOS 2/2 与其余七项均成功，工作流结论 `success`；这属于合并后的证据，不改写合并时排队的事实。
+- [x] U1 安装前缓存失效恢复：主进程在首次安装重验发现缓存损坏、过期或目标不匹配时，原先仅回复错误而仍保留 `downloaded`，后续检查被阻断；窗口准备期间二次重验失败也有同样问题。现两处均向窗口发布错误并解除已下载状态，用户可重新检查、下载；复制副本因满盘失败仍保留可重试的已下载缓存。两条 IPC 回归用例覆盖首次和二次重验，首条先失败后通过；定向 3 文件 14 项、`typecheck` 和 `lint` 均通过。完整 U1 状态机总项仍未勾选。
 
 ### U2：安装默认值、工具链与包验收（4–6 人日）
 

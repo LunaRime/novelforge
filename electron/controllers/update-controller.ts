@@ -504,7 +504,10 @@ export function registerUpdateController(): void {
       const receipt = await readVerifiedInstaller(UPDATE_DIR)
       if (!receipt || compareSemver(receipt.version, app.getVersion()) <= 0 ||
         (currentInfo && receipt.version !== currentInfo.version)) {
-        return { success: false, error: t('status.noInstaller') }
+        const error = t('status.noInstaller')
+        // 缓存失效后不可继续显示“已下载”，否则检查入口会被该状态永久拦截。
+        if (currentStatus === 'downloaded') sendStatusToRenderer('error', null, error)
+        return { success: false, error }
       }
       setLearningInstallPreparing(true)
       const readiness = await prepareForUpdate()
@@ -520,7 +523,10 @@ export function registerUpdateController(): void {
         lastReceipt.size !== receipt.size || lastReceipt.url !== receipt.url) {
         setLearningInstallPreparing(false)
         releaseWindowPreparation()
-        return { success: false, error: t('status.noInstaller') }
+        const error = t('status.noInstaller')
+        // 准备期间缓存被改动时也要解除“已下载”状态，允许重新检查与下载。
+        if (currentStatus === 'downloaded') sendStatusToRenderer('error', null, error)
+        return { success: false, error }
       }
       await stageVerifiedInstaller(UPDATE_DIR, lastReceipt)
       // 复制与复验可能耗时；再次检查新窗口及在途写入，失败时不启动安装器。
