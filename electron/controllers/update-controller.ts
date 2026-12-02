@@ -27,6 +27,7 @@ import {
 } from '../update/legacy-package'
 import { advanceUpdateAttempt, beginUpdateAttempt, readUpdateAttempt } from '../update/attempt-store'
 import { awaitWindowReadiness, type PreparationResponse } from '../update/prepare-update'
+import { prepareFileProjectForUpdate } from '../update/file-project-readiness'
 import { setLearningInstallPreparing } from '../learning/experiment-availability'
 import { logger } from '../utils/logger'
 import { t } from '../../src/shared/locale'
@@ -379,7 +380,7 @@ async function restoreDownloadedState(): Promise<void> {
 async function prepareForUpdate(): Promise<'ready' | 'dirty' | 'busy' | 'timeout'> {
   const windows = BrowserWindow.getAllWindows().filter(win => !win.isDestroyed() && !win.webContents.isDestroyed())
   if (windows.length === 0) return 'timeout'
-  return awaitWindowReadiness(
+  const readiness = await awaitWindowReadiness(
     windows.map(win => ({ id: win.webContents.id, request: requestId => {
       win.webContents.send('update:prepare-request', { requestId })
     } })),
@@ -393,6 +394,7 @@ async function prepareForUpdate(): Promise<'ready' | 'dirty' | 'busy' | 'timeout
       return () => ipcMain.removeListener('update:prepare-response', listener)
     },
   )
+  return readiness === 'ready' && !await prepareFileProjectForUpdate() ? 'dirty' : readiness
 }
 
 function preparationError(readiness: Awaited<ReturnType<typeof prepareForUpdate>>): string | null {

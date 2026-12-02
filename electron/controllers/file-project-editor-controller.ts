@@ -21,6 +21,7 @@ import { assertProjectWriteHasNoLinks } from '../security/project-write-path'
 import { projectEditorDraftWorkset } from '../story-memory/draft-worksets'
 import type { WritingReviewAction } from '../../src/shared/writing-review-ipc'
 import { applyWritingReviewAction, fileWritingEvidenceIsCurrent, writingEvidenceHash, writingReviewTransaction } from '../services/writing-review-dossier'
+import { registerFileProjectUpdateReadiness } from '../update/file-project-readiness'
 
 const candidateRecord = '.novelforge/file-editor.json'
 const identityFile = '.novelforge/draft-identity.json'
@@ -72,6 +73,27 @@ export function registerFileProjectEditorController() {
   const sessions = new Map<number, FileEditorSession>()
   const observed = new WeakSet<object>()
   const requests = new Map<number, string>()
+
+  registerFileProjectUpdateReadiness(async () => {
+    try {
+      for (const [senderId, session] of [...sessions]) {
+        if (requests.get(senderId) !== session.token) return false
+        await session.assertCandidate()
+        // 恢复流程内部会获取文件提交锁，先恢复再检查，避免同一锁重入。
+        if (session.withLifecycle) await session.withLifecycle(async lifecycle => { await lifecycle.recover() })
+        await session.repo.withCommitLock(async () => {
+          await session.assertCandidate()
+          // 保留库连接只在本次检查中打开；未决意图不允许退出安装。
+          if (session.withLifecycle) await session.withLifecycle(async lifecycle => { lifecycle.assertIdle() })
+        })
+        if (sessions.get(senderId) !== session || requests.get(senderId) !== session.token) return false
+      }
+      return true
+    } catch (error) {
+      logger.error('Update', `文件项目安装准备失败: ${String(error)}`)
+      return false
+    }
+  })
 
   guardedHandle('project:file-editor-open', async ({ sender }, projectPath: string, locators: string[]): Promise<OpenResult> => {
     if (!Array.isArray(locators) || locators.length > 100 || locators.some(locator => typeof locator !== 'string' || locator.length > 200)) {
