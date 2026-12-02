@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const { handlers, windows, readVerifiedInstallerMock, readPendingInstallerMock, stageInstallerMock } = vi.hoisted(() => ({
+const { handlers, windows, readVerifiedInstallerMock, readPendingInstallerMock, stageInstallerMock, readinessMock } = vi.hoisted(() => ({
   handlers: new Map<string, () => unknown>(),
   windows: [] as Array<{ isDestroyed: () => boolean; webContents: {
     id: number; isDestroyed: () => boolean; send: ReturnType<typeof vi.fn>
@@ -8,6 +8,7 @@ const { handlers, windows, readVerifiedInstallerMock, readPendingInstallerMock, 
   readVerifiedInstallerMock: vi.fn(),
   readPendingInstallerMock: vi.fn(),
   stageInstallerMock: vi.fn(),
+  readinessMock: vi.fn().mockResolvedValue('ready'),
 }))
 
 vi.mock('electron', () => ({
@@ -25,13 +26,18 @@ vi.mock('../update/legacy-package', () => ({
   readVerifiedInstaller: readVerifiedInstallerMock,
   readPendingInstaller: readPendingInstallerMock,
   stageVerifiedInstaller: stageInstallerMock,
+  selectLegacyInstaller: (_version: string, assets: unknown[]) => assets[0] ?? null,
 }))
-vi.mock('../update/prepare-update', () => ({ awaitWindowReadiness: vi.fn().mockResolvedValue('ready') }))
+vi.mock('../update/prepare-update', () => ({ awaitWindowReadiness: readinessMock }))
+vi.mock('../utils/config-utils', () => ({
+  NOVELFORGE_HOME: 'test-home', GLOBAL_CONFIG_PATH: 'test-config.json', DEFAULT_GLOBAL_CONFIG: {},
+  readJsonFile: () => ({ updateChannel: 'stable' }), writeJsonFile: vi.fn(),
+}))
 vi.mock('../utils/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('../ollama-registry', () => ({ downloadBlob: vi.fn(), probePath: vi.fn() }))
 vi.mock('../net-path', () => ({ buildPathCandidates: vi.fn(() => []), rankPaths: vi.fn(() => []) }))
 
-import { registerUpdateController } from './update-controller'
+import { registerUpdateController, resetDownloadStateForTest } from './update-controller'
 
 const receipt = {
   version: '0.1.8', size: 16, digest: `sha256:${'a'.repeat(64)}`,
@@ -45,6 +51,71 @@ afterEach(() => {
   readVerifiedInstallerMock.mockReset()
   readPendingInstallerMock.mockReset()
   stageInstallerMock.mockReset()
+  readinessMock.mockReset().mockResolvedValue('ready')
+  resetDownloadStateForTest()
+  vi.unstubAllGlobals()
+})
+
+describe('检查、下载和安装的互斥状态', () => {
+  it('并发检查共用一次 Release 请求，检查未结束时拒绝下载', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const arch = Object.getOwnPropertyDescriptor(process, 'arch')!
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    Object.defineProperty(process, 'arch', { value: 'x64', configurable: true })
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(() => 0 as unknown as NodeJS.Timeout)
+    vi.spyOn(globalThis, 'setInterval').mockImplementation(() => 0 as unknown as NodeJS.Timeout)
+    readVerifiedInstallerMock.mockResolvedValue(null)
+    readPendingInstallerMock.mockResolvedValue(null)
+    let reply: (value: unknown) => void = () => {}
+    const fetchMock = vi.fn(() => new Promise(resolve => { reply = resolve }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      registerUpdateController()
+      const first = handlers.get('update:check')!()
+      const second = handlers.get('update:check')!()
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+      expect(await handlers.get('update:download')!()).toMatchObject({ success: false })
+      reply({ ok: true, json: async () => [{
+        tag_name: 'v0.1.8', prerelease: false, draft: false, published_at: '', body: null,
+        assets: [{ name: 'NovelForge-0.1.8-Installer.exe', size: 16, digest: receipt.digest,
+          browser_download_url: receipt.url }],
+      }] })
+      expect(await first).toMatchObject({ hasUpdate: true, info: { version: '0.1.8' } })
+      expect(await second).toMatchObject({ hasUpdate: true, info: { version: '0.1.8' } })
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      Object.defineProperty(process, 'arch', arch)
+    }
+  })
+
+  it('安装准备未结束时拒绝第二次安装且检查不覆盖已下载目标', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const arch = Object.getOwnPropertyDescriptor(process, 'arch')!
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    Object.defineProperty(process, 'arch', { value: 'x64', configurable: true })
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(() => 0 as unknown as NodeJS.Timeout)
+    vi.spyOn(globalThis, 'setInterval').mockImplementation(() => 0 as unknown as NodeJS.Timeout)
+    windows.push({ isDestroyed: () => false, webContents: { id: 2, isDestroyed: () => false, send: vi.fn() } })
+    readVerifiedInstallerMock.mockResolvedValue(receipt)
+    readPendingInstallerMock.mockResolvedValue(null)
+    let finish: (value: string) => void = () => {}
+    readinessMock.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    try {
+      registerUpdateController()
+      await vi.waitFor(async () => expect(await handlers.get('update:get-status')!()).toMatchObject({ status: 'downloaded' }))
+      const installing = handlers.get('update:install')!()
+      await vi.waitFor(() => expect(readinessMock).toHaveBeenCalledTimes(1))
+      expect(await handlers.get('update:install')!()).toMatchObject({ success: false })
+      expect(await handlers.get('update:check')!()).toMatchObject({ hasUpdate: true, info: { version: '0.1.8' } })
+      finish('busy')
+      expect(await installing).toMatchObject({ success: false })
+      expect(stageInstallerMock).not.toHaveBeenCalled()
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      Object.defineProperty(process, 'arch', arch)
+    }
+  })
 })
 
 describe('安装前缓存失效后的恢复', () => {
