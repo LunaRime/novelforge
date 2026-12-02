@@ -1,6 +1,6 @@
 import { useEditorStore, type EditorTab } from '../stores/editor-store'
 import { useProjectStore } from '../stores/project-store'
-import { useAgentStore } from '../stores/agent-store'
+import { flushAgentArchivesForUpdate, hasUnsettledAgentUpdateWork, useAgentStore } from '../stores/agent-store'
 import { useWorkflowStore } from '../stores/workflow-store'
 import { useCharacterStore } from '../stores/character-store'
 import type { NovelConfig } from '../shared/ipc-channels'
@@ -41,11 +41,15 @@ export async function flushUpdateWork(): Promise<'ready' | 'dirty'> {
   const project = state.currentProject
   const dirtyTabs = useEditorStore.getState().tabs.filter(tab => tab.dirty || tab.inlineSession)
   if (dirtyTabs.some(tab => !isFlushableDraft(tab))) return 'dirty'
-  if (!project) return dirtyTabs.length ? 'dirty' : 'ready'
 
   const session = state.projectSession
   const versions = { ...state.configFieldVersions }
   try {
+    if (!project) {
+      if (dirtyTabs.length || !await flushAgentArchivesForUpdate()) return 'dirty'
+      const current = useProjectStore.getState()
+      return current.projectSession === session && !current.currentProject ? 'ready' : 'dirty'
+    }
     // 配置面板直接修改作品 Store；即使页签没有 dirty 标记，也必须先提交当前配置。
     if (!await state.saveProject()) return 'dirty'
     if (!projectStillCurrent(project.id, project.path, session, versions)) return 'dirty'
@@ -61,6 +65,8 @@ export async function flushUpdateWork(): Promise<'ready' | 'dirty'> {
       if (!latest || latest.inlineSession || latest.content !== tab.content) return 'dirty'
       useEditorStore.getState().markTabSaved(tab.id)
     }
+    if (!await flushAgentArchivesForUpdate()) return 'dirty'
+    if (!projectStillCurrent(project.id, project.path, session, versions)) return 'dirty'
     return useEditorStore.getState().tabs.some(tab => tab.dirty || tab.inlineSession) ? 'dirty' : 'ready'
   } catch (error) {
     renderLog('error', 'Save:Update', String(error))
@@ -74,11 +80,15 @@ export function registerRendererUpdatePreparation(): () => void {
   let preparing = false
   let prepared = false
   let generation = 0
+  let preparedConversations: ReturnType<typeof useAgentStore.getState>['conversations'] | null = null
+  let preparedLedgers: ReturnType<typeof useAgentStore.getState>['ledgerSessions'] | null = null
 
   const release = () => {
     generation++
     preparing = false
     prepared = false
+    preparedConversations = null
+    preparedLedgers = null
     if (previousInert !== null) {
       document.body.inert = previousInert
       previousInert = null
@@ -89,7 +99,7 @@ export function registerRendererUpdatePreparation(): () => void {
     if (hasUnsentAgentDraft() || useEditorStore.getState().tabs.some(tab => Boolean(tab.inlineSession)) ||
       useCharacterStore.getState().dirty || [...localDirtyProbes].some(probe => probe())) return 'dirty'
     const agent = useAgentStore.getState()
-    if (agent.generating || agent.pendingToolApproval || agent.pendingSubAgentConfirmation ||
+    if (hasUnsettledAgentUpdateWork() || agent.pendingToolApproval || agent.pendingSubAgentConfirmation ||
       useWorkflowStore.getState().activeRuns.length > 0 || useProjectStore.getState().loading ||
       useCharacterStore.getState().saving ||
       document.querySelector('[role="dialog"]')) return 'busy'
@@ -102,7 +112,9 @@ export function registerRendererUpdatePreparation(): () => void {
   const stopRequest = ipc.on('update:prepare-request', ({ requestId }) => {
     if (preparing) return respond(requestId, 'busy')
     const blocked = pending()
-    if (blocked || (prepared && useEditorStore.getState().tabs.some(tab => tab.dirty))) {
+    const agent = useAgentStore.getState()
+    const changedAfterFlush = prepared && (agent.conversations !== preparedConversations || agent.ledgerSessions !== preparedLedgers)
+    if (blocked || (prepared && (changedAfterFlush || useEditorStore.getState().tabs.some(tab => tab.dirty)))) {
       if (prepared) release()
       return respond(requestId, blocked ?? 'dirty')
     }
@@ -130,7 +142,12 @@ export function registerRendererUpdatePreparation(): () => void {
       const dirty = flushed === 'dirty' || useEditorStore.getState().tabs.some(tab => tab.dirty || tab.inlineSession)
       const readiness = dirty ? 'dirty' : flushed === 'busy' ? 'busy'
         : blocked ?? (ipc.freezeUpdateWrites() ? 'ready' : 'busy')
-      if (readiness === 'ready') prepared = true
+      if (readiness === 'ready') {
+        prepared = true
+        const agent = useAgentStore.getState()
+        preparedConversations = agent.conversations
+        preparedLedgers = agent.ledgerSessions
+      }
       else release()
       respond(requestId, readiness)
     }).catch(error => {

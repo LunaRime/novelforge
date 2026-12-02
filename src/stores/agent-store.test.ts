@@ -1,7 +1,7 @@
 import { installRendererAgentPorts } from '../services/agent-adapters/renderer-agent-ports'
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { useAgentStore } from './agent-store'
+import { flushAgentArchivesForUpdate, hasUnsettledAgentUpdateWork, useAgentStore } from './agent-store'
 import { useProjectStore } from './project-store'
 import { useLLMStore } from './llm-store'
 import { useThinkingStore } from './thinking-store'
@@ -533,6 +533,27 @@ describe('/compact 命令会话', () => {
 })
 
 describe('agent-store 持久化', () => {
+  it('安装屏障提交会话的最新快照，覆盖延迟补写前的旧归档', async () => {
+    const store = useAgentStore.getState()
+    const first = store.createConversation({ title: '初稿' })
+    const second = store.createConversation({ title: '另一会话' })
+    store.renameConversation(first.id, '安装前的新标题')
+    expect(await flushAgentArchivesForUpdate()).toBe(true)
+    expect(parseArchive(archiveFiles.get(first.id)!)?.title).toBe('安装前的新标题')
+    expect(parseArchive(archiveFiles.get(second.id)!)?.title).toBe('另一会话')
+  })
+
+  it('归档落盘失败或账本有待确认回执时拒绝安装', async () => {
+    const store = useAgentStore.getState()
+    const conversation = store.createConversation({ title: '待保存' })
+    rejectArchiveWrite = () => true
+    expect(await flushAgentArchivesForUpdate()).toBe(false)
+    rejectArchiveWrite = undefined
+    useAgentStore.setState({ ledgerSessions: new Map([[conversation.id, { blocked: 'uncertain' }]]) } as never)
+    expect(hasUnsettledAgentUpdateWork()).toBe(true)
+    expect(await flushAgentArchivesForUpdate()).toBe(false)
+  })
+
   it('createConversation 写入项目快照并落盘', async () => {
     const conv = useAgentStore.getState().createConversation({ title: 'T' })
     expect(conv.projectPath).toBeDefined()

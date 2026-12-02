@@ -39,7 +39,8 @@ beforeEach(() => {
   useEditorStore.setState({ tabs: [], activeTabId: null })
   useProjectStore.setState({ currentProject: { id: 'project-1', path: 'project-a' } as never,
     projectSession: 3, configFieldVersions: {}, loading: false, saveProject: vi.fn().mockResolvedValue(true) } as never)
-  useAgentStore.setState({ generating: false, pendingToolApproval: null, pendingSubAgentConfirmation: null } as never)
+  useAgentStore.setState({ generating: false, pendingToolApproval: null, pendingSubAgentConfirmation: null,
+    conversations: [], ledgerSessions: new Map(), ledgerActivationId: null, manualCompaction: null } as never)
   useWorkflowStore.setState({ activeRuns: [] })
   useCharacterStore.setState({ dirty: false, saving: false })
 })
@@ -135,9 +136,26 @@ describe('窗口安装屏障', () => {
     expect(document.body.inert).toBe(false)
     stop()
   })
+
+  it('二次询问发现聊天快照变化时撤销先前的 ready', async () => {
+    const stop = registerRendererUpdatePreparation()
+    listeners.get('update:prepare-request')!({ requestId: 'first' })
+    await vi.waitFor(() => expect(send).toHaveBeenCalledWith('update:prepare-response',
+      { requestId: 'first', readiness: 'ready' }))
+    useAgentStore.setState({ conversations: [...useAgentStore.getState().conversations] })
+    listeners.get('update:prepare-request')!({ requestId: 'second' })
+    expect(send).toHaveBeenCalledWith('update:prepare-response', { requestId: 'second', readiness: 'dirty' })
+    expect(document.body.inert).toBe(false)
+    stop()
+  })
 })
 
 describe('安装前草稿与配置落盘', () => {
+  it('聊天账本的未知回执阻止安装', async () => {
+    useAgentStore.setState({ ledgerSessions: new Map([['chat', { blocked: 'uncertain' }]]) } as never)
+    expect(await flushUpdateWork()).toBe('dirty')
+  })
+
   it('保存全部未存草稿与当前配置后才回报就绪', async () => {
     useEditorStore.setState({ tabs: [draft(1, '第一章'), draft(2, '第二章')] })
     expect(await flushUpdateWork()).toBe('ready')
