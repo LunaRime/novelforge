@@ -538,8 +538,12 @@ export function registerUpdateController(): void {
         releaseWindowPreparation()
         return { success: false, error: finalBlocked }
       }
+      // 先生成并校验 SQLite 一致性副本；失败时不登记安装尝试，也不启动安装器。
+      const { prepareProjectSnapshotForUpdate } = await import('../update/project-snapshot-adapter')
+      const projectSnapshot = await prepareProjectSnapshotForUpdate()
       // 副本和安装尝试均先落盘，断电后仍能分辨“已启动安装器”与“新版已启动”。
-      const attempt = await beginUpdateAttempt(UPDATE_DIR, app.getVersion(), lastReceipt.version, lastReceipt.digest)
+      const attempt = await beginUpdateAttempt(UPDATE_DIR, app.getVersion(), lastReceipt.version, lastReceipt.digest,
+        projectSnapshot ?? undefined)
       try {
         await runInstaller()
       } catch (error) {
