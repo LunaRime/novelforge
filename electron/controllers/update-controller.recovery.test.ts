@@ -50,7 +50,9 @@ afterEach(() => {
 describe('安装前缓存失效后的恢复', () => {
   it('重验发现安装包损坏时退出已下载状态，允许再次检查', async () => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const arch = Object.getOwnPropertyDescriptor(process, 'arch')!
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    Object.defineProperty(process, 'arch', { value: 'x64', configurable: true })
     vi.spyOn(globalThis, 'setTimeout').mockImplementation(() => 0 as unknown as NodeJS.Timeout)
     vi.spyOn(globalThis, 'setInterval').mockImplementation(() => 0 as unknown as NodeJS.Timeout)
     try {
@@ -66,12 +68,15 @@ describe('安装前缓存失效后的恢复', () => {
       expect(await handlers.get('update:get-status')!()).toMatchObject({ status: 'error' })
     } finally {
       Object.defineProperty(process, 'platform', platform)
+      Object.defineProperty(process, 'arch', arch)
     }
   })
 
   it('窗口准备期间安装包发生变化时同样解除已下载状态', async () => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const arch = Object.getOwnPropertyDescriptor(process, 'arch')!
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    Object.defineProperty(process, 'arch', { value: 'x64', configurable: true })
     vi.spyOn(globalThis, 'setTimeout').mockImplementation(() => 0 as unknown as NodeJS.Timeout)
     vi.spyOn(globalThis, 'setInterval').mockImplementation(() => 0 as unknown as NodeJS.Timeout)
     windows.push({ isDestroyed: () => false, webContents: { id: 1, isDestroyed: () => false, send: vi.fn() } })
@@ -88,6 +93,7 @@ describe('安装前缓存失效后的恢复', () => {
       expect(stageInstallerMock).not.toHaveBeenCalled()
     } finally {
       Object.defineProperty(process, 'platform', platform)
+      Object.defineProperty(process, 'arch', arch)
     }
   })
 })
