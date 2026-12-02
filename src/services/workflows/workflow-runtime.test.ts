@@ -68,6 +68,35 @@ it('keeps approval, checkpoint, output and subscriptions isolated for identical 
   expect(b.store.getState().history[0].steps[1].result).toBe('B completed')
 })
 
+it('安装前等待空检查点持久化，并在写入失败时拒绝就绪', async () => {
+  const runtime = fixture('update')
+  let finish!: () => void
+  const write = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+  runtime.ports.checkpoint.write = write
+  const preparing = runtime.prepareCheckpointForUpdate()
+  expect(write).toHaveBeenCalledWith(expect.objectContaining({ activeRuns: [], waitingRuns: {} }))
+  finish()
+  await expect(preparing).resolves.toBe(true)
+  runtime.ports.checkpoint.write = vi.fn().mockRejectedValue(new Error('ENOSPC'))
+  await expect(runtime.prepareCheckpointForUpdate()).resolves.toBe(false)
+})
+
+it('安装前拒绝活跃任务及检查点写入时改变的任务状态', async () => {
+  const runtime = fixture('update')
+  const running = runtime.store.getState().startWorkflow(runtime.definition, true)
+  await vi.waitFor(() => expect(runtime.store.getState().activeRuns).toHaveLength(1))
+  await expect(runtime.prepareCheckpointForUpdate()).resolves.toBe(false)
+  runtime.store.getState().cancelWorkflow('1')
+  await running
+
+  let finish!: () => void
+  runtime.ports.checkpoint.write = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+  const preparing = runtime.prepareCheckpointForUpdate()
+  runtime.store.setState({ history: [...runtime.store.getState().history] })
+  finish()
+  await expect(preparing).resolves.toBe(false)
+})
+
 it('keeps the new project checkpoint when the former project finishes', async () => {
   const runtime = fixture('A')
   let finish!: () => void

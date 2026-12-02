@@ -21,6 +21,7 @@ vi.mock('../security/ipc-guard', () => ({ guardedHandle: (key: string, handler: 
 vi.mock('./fs-controller', () => ({ assertPathAllowedForIpc: (path: string) => path }))
 
 import { registerFileProjectEditorController } from './file-project-editor-controller'
+import { prepareFileProjectForUpdate } from '../update/file-project-readiness'
 
 // 用真实文件与 SQLite 覆盖多次发布和中断恢复，给 Windows CI 的磁盘操作留出余量。
 test('restores candidate operations and verifies import snapshots against receipts and session', async () => {
@@ -73,6 +74,12 @@ test('restores candidate operations and verifies import snapshots against receip
     registerFileProjectEditorController()
     const opened = await invoke('open', project, ['vela://draft/1', locator]) as ProjectChannels['project:file-editor-open']['return']
     expect(opened.tabs).toMatchObject([{ content: '1', readOnly: true }, { content: '2', readOnly: false }])
+    expect(await prepareFileProjectForUpdate()).toBe(true)
+    const candidatePath = join(project, '.novelforge/file-editor.json')
+    const candidateBytes = await readFile(candidatePath, 'utf8')
+    await writeFile(candidatePath, '{}')
+    expect(await prepareFileProjectForUpdate()).toBe(false)
+    await writeFile(candidatePath, candidateBytes)
     expect(await invoke('agent-list', opened.token, 0, 1)).toEqual({ chapters: [{ locator, number: 1, title: 'chapter', status: 'draft' }], nextOffset: null })
     expect(await invoke('agent-read', opened.token, locator, 0, 1)).toMatchObject({ locator, content: '2', nextOffset: null, totalChars: 1 })
     expect(await invoke('agent-read', opened.token, 'vela://draft/1', 0, 1)).toMatchObject({ locator: 'doc://history/1', content: '1', readOnly: true })
