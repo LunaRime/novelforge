@@ -77,6 +77,7 @@ export function registerRendererUpdatePreparation(): () => void {
 
   const release = () => {
     generation++
+    preparing = false
     prepared = false
     if (previousInert !== null) {
       document.body.inert = previousInert
@@ -90,7 +91,7 @@ export function registerRendererUpdatePreparation(): () => void {
     const agent = useAgentStore.getState()
     if (agent.generating || agent.pendingToolApproval || agent.pendingSubAgentConfirmation ||
       useWorkflowStore.getState().activeRuns.length > 0 || useProjectStore.getState().loading ||
-      useCharacterStore.getState().saving || ipc.pendingUpdateWrites > 0 ||
+      useCharacterStore.getState().saving ||
       document.querySelector('[role="dialog"]')) return 'busy'
     return null
   }
@@ -119,11 +120,16 @@ export function registerRendererUpdatePreparation(): () => void {
       previousInert = document.body.inert
       document.body.inert = true
     }
-    void flushUpdateWork().then(flushed => {
-      if (requestGeneration !== generation) return
+    // 用户输入已锁定；先等既有 IPC 写入真实结束，再落盘本窗口的草稿。
+    void ipc.waitForUpdateWrites(10_000).then(async settled => {
+      if (requestGeneration !== generation) return null
+      return settled ? flushUpdateWork() : 'busy' as const
+    }).then(flushed => {
+      if (requestGeneration !== generation || flushed === null) return
       const blocked = pending()
       const dirty = flushed === 'dirty' || useEditorStore.getState().tabs.some(tab => tab.dirty || tab.inlineSession)
-      const readiness = dirty ? 'dirty' : blocked ?? (ipc.freezeUpdateWrites() ? 'ready' : 'busy')
+      const readiness = dirty ? 'dirty' : flushed === 'busy' ? 'busy'
+        : blocked ?? (ipc.freezeUpdateWrites() ? 'ready' : 'busy')
       if (readiness === 'ready') prepared = true
       else release()
       respond(requestId, readiness)
@@ -132,7 +138,7 @@ export function registerRendererUpdatePreparation(): () => void {
       renderLog('error', 'Save:Update', String(error))
       release()
       respond(requestId, 'dirty')
-    }).finally(() => { preparing = false })
+    }).finally(() => { if (requestGeneration === generation) preparing = false })
   })
   const stopFinish = ipc.on('update:prepare-finished', release)
   return () => { stopRequest(); stopFinish(); release() }

@@ -49,6 +49,15 @@ const IPC_TIMEOUT_MS = 30000
 
 let pendingUpdateWrites = 0
 let updateWritesFrozen = false
+const updateWriteWaiters = new Set<() => void>()
+
+/** 仅在主进程请求真正结束后唤醒安装屏障，调用方的超时不能提前放行。 */
+function finishUpdateWrite(): void {
+  pendingUpdateWrites--
+  if (pendingUpdateWrites === 0) {
+    for (const notify of updateWriteWaiters) notify()
+  }
+}
 
 /** 安装屏障只冻结会写数据或新启动生成的调用，检查与安装控制通道仍可运行。 */
 function requiresUpdateWritePermit(channel: InvokeChannel): boolean {
@@ -87,7 +96,7 @@ export const ipc = {
     catch (error) { request = Promise.reject(error) }
     if (tracked) {
       // 超时只结束调用方等待，不会取消主进程写入；计数必须等真实请求结束才下降。
-      void request.then(() => { pendingUpdateWrites-- }, () => { pendingUpdateWrites-- })
+      void request.then(finishUpdateWrite, finishUpdateWrite)
     }
     // 仅在开发模式下记录详细 IPC 日志，避免生产环境日志噪音和敏感数据泄露
     if (process.env.NODE_ENV === 'development') {
@@ -149,6 +158,20 @@ export const ipc = {
     if (pendingUpdateWrites > 0) return false
     updateWritesFrozen = true
     return true
+  },
+  /** 在有限时间内等待已发出的写入，超时仍由主进程拒绝安装。 */
+  waitForUpdateWrites: (timeoutMs: number): Promise<boolean> => {
+    if (pendingUpdateWrites === 0) return Promise.resolve(true)
+    return new Promise(resolve => {
+      const done = (settled: boolean) => {
+        clearTimeout(timer)
+        updateWriteWaiters.delete(onSettled)
+        resolve(settled)
+      }
+      const onSettled = () => done(true)
+      const timer = setTimeout(() => done(false), timeoutMs)
+      updateWriteWaiters.add(onSettled)
+    })
   },
   releaseUpdateWrites: (): void => { updateWritesFrozen = false },
   get pendingUpdateWrites(): number { return pendingUpdateWrites },

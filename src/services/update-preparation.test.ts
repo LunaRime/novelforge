@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { saveDraftContent, listeners, send, freeze, release } = vi.hoisted(() => ({
+const { saveDraftContent, listeners, send, freeze, release, waitForWrites } = vi.hoisted(() => ({
   saveDraftContent: vi.fn(),
   listeners: new Map<string, (value?: { requestId: string }) => void>(),
   send: vi.fn(), freeze: vi.fn(() => true), release: vi.fn(),
+  waitForWrites: vi.fn(() => Promise.resolve(true)),
 }))
 vi.mock('./draft-index', () => ({ saveDraftContent }))
 vi.mock('./ipc-client', () => ({ ipc: {
@@ -12,7 +13,8 @@ vi.mock('./ipc-client', () => ({ ipc: {
     listeners.set(channel, callback)
     return () => { listeners.delete(channel) }
   },
-  send, freezeUpdateWrites: freeze, releaseUpdateWrites: release, pendingUpdateWrites: 0,
+  send, freezeUpdateWrites: freeze, releaseUpdateWrites: release,
+  waitForUpdateWrites: waitForWrites, pendingUpdateWrites: 0,
 } }))
 vi.mock('../components/panels/agent/agent-panel-session', () => ({ hasUnsentAgentDraft: () => false }))
 
@@ -31,7 +33,8 @@ const draft = (id: number, content: string) => ({
 beforeEach(() => {
   saveDraftContent.mockReset()
   saveDraftContent.mockResolvedValue(undefined)
-  listeners.clear(); send.mockClear(); freeze.mockClear(); release.mockClear()
+  listeners.clear(); send.mockClear(); freeze.mockClear(); release.mockClear(); waitForWrites.mockReset()
+  waitForWrites.mockResolvedValue(true)
   document.body.inert = false
   useEditorStore.setState({ tabs: [], activeTabId: null })
   useProjectStore.setState({ currentProject: { id: 'project-1', path: 'project-a' } as never,
@@ -103,6 +106,32 @@ describe('窗口安装屏障', () => {
     await Promise.resolve(); await Promise.resolve()
     expect(send).not.toHaveBeenCalledWith('update:prepare-response',
       { requestId: 'cancelled', readiness: 'ready' })
+    expect(document.body.inert).toBe(false)
+    stop()
+  })
+
+  it('等待在途写入真实结束后才存稿并回报就绪', async () => {
+    let settle: (value: boolean) => void = () => {}
+    waitForWrites.mockImplementation(() => new Promise(resolve => { settle = resolve }))
+    const stop = registerRendererUpdatePreparation()
+    listeners.get('update:prepare-request')!({ requestId: 'writing' })
+    expect(document.body.inert).toBe(true)
+    expect(useProjectStore.getState().saveProject).not.toHaveBeenCalled()
+    settle(true)
+    await vi.waitFor(() => expect(send).toHaveBeenCalledWith('update:prepare-response',
+      { requestId: 'writing', readiness: 'ready' }))
+    expect(useProjectStore.getState().saveProject).toHaveBeenCalledTimes(1)
+    stop()
+  })
+
+  it('在途写入超过等待期限时回报 busy 并恢复输入', async () => {
+    waitForWrites.mockResolvedValue(false)
+    const stop = registerRendererUpdatePreparation()
+    listeners.get('update:prepare-request')!({ requestId: 'timeout' })
+    await vi.waitFor(() => expect(send).toHaveBeenCalledWith('update:prepare-response',
+      { requestId: 'timeout', readiness: 'busy' }))
+    expect(waitForWrites).toHaveBeenCalledWith(10_000)
+    expect(useProjectStore.getState().saveProject).not.toHaveBeenCalled()
     expect(document.body.inert).toBe(false)
     stop()
   })
