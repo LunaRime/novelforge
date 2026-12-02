@@ -33,8 +33,7 @@ import { loadCustomPrompts } from './services/prompt-templates'
 import GlobalTitleTooltip from './components/ui/GlobalTitleTooltip'
 import CommandPalette from './components/command-palette/CommandPalette'
 import { useCommandStore } from './stores/command-store'
-import { useEditorStore } from './stores/editor-store'
-import { hasUnsentAgentDraft } from './components/panels/agent/agent-panel-session'
+import { registerRendererUpdatePreparation } from './services/update-preparation'
 
 // L2 任务6：恢复前加载所有 workflow 模块，触发顶层 registerWorkflow（须在 restoreCheckpoint 调用之前，
 // 否则恢复时 registry 空 → 所有 run 走降级）。
@@ -49,33 +48,7 @@ export default function App() {
     }).catch(error => console.warn('[Update] 启动回执写入失败:', error))
     return () => { mounted = false }
   }, [])
-  useEffect(() => {
-    // 安装屏障覆盖当前窗口；未保存页签、待裁决的行内建议、进行中的生成和模态编辑均阻止启动安装器。
-    let previousInert: boolean | null = null
-    const releasePreparation = () => {
-      if (previousInert !== null) {
-        document.body.inert = previousInert
-        previousInert = null
-      }
-      ipc.releaseUpdateWrites()
-    }
-    const stopRequest = ipc.on('update:prepare-request', ({ requestId }) => {
-      const dirty = useEditorStore.getState().tabs.some(tab => tab.dirty || Boolean(tab.inlineSession)) || hasUnsentAgentDraft()
-      const agent = useAgentStore.getState()
-      const busy = agent.generating || Boolean(agent.pendingToolApproval) || Boolean(agent.pendingSubAgentConfirmation) ||
-        useWorkflowStore.getState().activeRuns.length > 0 ||
-        Boolean(document.querySelector('[role="dialog"]'))
-      const readiness = dirty ? 'dirty' : busy ? 'busy' : ipc.freezeUpdateWrites() ? 'ready' : 'busy'
-      if (readiness === 'ready' && previousInert === null) {
-        // 回报就绪前锁住当前窗口的输入，避免复制安装包期间又产生未保存的本地改动。
-        previousInert = document.body.inert
-        document.body.inert = true
-      }
-      ipc.send('update:prepare-response', { requestId, readiness })
-    })
-    const stopFinish = ipc.on('update:prepare-finished', releasePreparation)
-    return () => { stopRequest(); stopFinish(); releasePreparation() }
-  }, [])
+  useEffect(() => registerRendererUpdatePreparation(), [])
   const initTheme = useThemeStore((s) => s.initTheme)
   // 合并 layout selector 为单次 subscribe（useShallow 浅比较），避免过度订阅导致全树重渲染
   const {
