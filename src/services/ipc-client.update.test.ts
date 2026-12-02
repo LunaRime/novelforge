@@ -17,8 +17,10 @@ describe('更新安装期间的 IPC 写入屏障', () => {
     const writing = ipc.invoke('config:set', { theme: 'dark' })
     expect(ipc.pendingUpdateWrites).toBe(1)
     expect(ipc.freezeUpdateWrites()).toBe(false)
+    const settled = ipc.waitForUpdateWrites(1000)
     complete({ success: true })
     await writing
+    await expect(settled).resolves.toBe(true)
     expect(ipc.pendingUpdateWrites).toBe(0)
     expect(ipc.freezeUpdateWrites()).toBe(true)
     await expect(ipc.invoke('config:set', { theme: 'light' })).rejects.toThrow()
@@ -37,6 +39,9 @@ describe('更新安装期间的 IPC 写入屏障', () => {
     await failed
     expect(ipc.pendingUpdateWrites).toBe(1)
     expect(ipc.freezeUpdateWrites()).toBe(false)
+    const waiting = ipc.waitForUpdateWrites(10_000)
+    await vi.advanceTimersByTimeAsync(10_001)
+    await expect(waiting).resolves.toBe(false)
     complete({ success: true })
     await Promise.resolve()
     expect(ipc.pendingUpdateWrites).toBe(0)
