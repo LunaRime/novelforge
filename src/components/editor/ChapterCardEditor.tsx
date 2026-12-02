@@ -29,6 +29,7 @@ import { FeatureSplit } from '../ui/FeatureSplit'
 import { toast } from '../ui/Toast'
 import { confirm } from '../ui/Confirm'
 import { renderLog } from '../../services/render-logger'
+import { registerUpdateDirtyProbe } from '../../services/update-preparation'
 import { globalEventBus } from '../../shared/event-bus'
 
 /** 章节蓝图编辑器 — 读写 directory.json */
@@ -54,6 +55,7 @@ function ChapterCardContent({ source }: { source: ChapterBlueprintScope }) {
   const bookStartBusy = useRef(false)
   const rows = useRef<ChapterBlueprint[]>([])
   const dirtyRows = useRef(new Set<ChapterBlueprint>())
+  useEffect(() => registerUpdateDirtyProbe(() => dirtyRows.current.size > 0 || saveBusy.current || deleteBusy.current), [])
   const active = useCallback(() => {
     if (!mounted.current) return false
     try { application.assertCurrent(); return true } catch { return false }
