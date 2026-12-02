@@ -387,6 +387,9 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 - [x] [PR #69](https://github.com/LunaRime/novelforge/pull/69) 状态机矩阵最终分支 `c11d82c` 的 Windows 三片、Ubuntu、macOS 2/2、静态检查、契约、构建及 CodeQL 成功；合并时 macOS 1/2 仍排队，未记为通过。合并提交 `a29e7699ee6ad597aedc59de972b47f709f84f8b` 已快进同步主项目文件夹。[合并后 CodeQL](https://github.com/LunaRime/novelforge/actions/runs/46862436188) 三项成功；[主线 CI](https://github.com/LunaRime/novelforge/actions/runs/46862436230) 在本条记录时仍运行，结论待补。
 - [x] U1 Agent 会话归档 flush：安装前取消旧 500ms 补写计时器，按既有单会话写入队列保存所有已加载会话的最新快照，并等待已有归档操作；写失败、试点账本有未知回执或会话在保存途中变化则拒绝退出。复制安装包后的二次询问复核聊天与账本快照身份，改变时撤销先前 ready。定向 2 文件 150 项、`typecheck`、`lint` 通过。文件项目恢复、工作流快照与升级后健康验收尚未完成，第四项保持未勾选。
 
+- [x] [PR #70](https://github.com/LunaRime/novelforge/pull/70) Agent 归档 flush 分支 `94e49ed` 的 Windows 三片、Ubuntu、macOS 1/2、静态检查、契约、构建及 CodeQL 均成功；合并时 macOS 2/2 仍排队，未记为通过。合并提交 `dc5983d7c2db131b943434c0ea5620d06ce78004` 已快进同步主项目文件夹。
+- [x] U1 工作流检查点安装屏障：无活跃任务时强制等待当前作品检查点落盘，空快照也覆盖旧记录；满盘/写入失败、写入期间作品或任务状态变化均拒绝安装。复制安装包后的二次询问复核任务历史身份，改变时撤销先前 ready。活跃任务仍采用保守阻断，升级后的任务恢复健康尚未验收。定向 2 文件 22 项、`typecheck`、`lint`、`check:boundaries` 通过；本模块仅本地提交，远端 CI 待工作单元合并推送后核对。第四总项保持未勾选。
+
 ### U2：安装默认值、工具链与包验收（4–6 人日）
 
 - [ ] 对照 [05 默认矩阵](05-installer-defaults-design.md) 把配置、NSIS include 与首次启动职责分开。

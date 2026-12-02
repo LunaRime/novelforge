@@ -1,7 +1,7 @@
 import { useEditorStore, type EditorTab } from '../stores/editor-store'
 import { useProjectStore } from '../stores/project-store'
 import { flushAgentArchivesForUpdate, hasUnsettledAgentUpdateWork, useAgentStore } from '../stores/agent-store'
-import { useWorkflowStore } from '../stores/workflow-store'
+import { prepareWorkflowCheckpointForUpdate, useWorkflowStore } from '../stores/workflow-store'
 import { useCharacterStore } from '../stores/character-store'
 import type { NovelConfig } from '../shared/ipc-channels'
 import { hasUnsentAgentDraft } from '../components/panels/agent/agent-panel-session'
@@ -46,7 +46,7 @@ export async function flushUpdateWork(): Promise<'ready' | 'dirty'> {
   const versions = { ...state.configFieldVersions }
   try {
     if (!project) {
-      if (dirtyTabs.length || !await flushAgentArchivesForUpdate()) return 'dirty'
+      if (dirtyTabs.length || !await flushAgentArchivesForUpdate() || !await prepareWorkflowCheckpointForUpdate()) return 'dirty'
       const current = useProjectStore.getState()
       return current.projectSession === session && !current.currentProject ? 'ready' : 'dirty'
     }
@@ -66,6 +66,7 @@ export async function flushUpdateWork(): Promise<'ready' | 'dirty'> {
       useEditorStore.getState().markTabSaved(tab.id)
     }
     if (!await flushAgentArchivesForUpdate()) return 'dirty'
+    if (!await prepareWorkflowCheckpointForUpdate()) return 'dirty'
     if (!projectStillCurrent(project.id, project.path, session, versions)) return 'dirty'
     return useEditorStore.getState().tabs.some(tab => tab.dirty || tab.inlineSession) ? 'dirty' : 'ready'
   } catch (error) {
@@ -82,6 +83,7 @@ export function registerRendererUpdatePreparation(): () => void {
   let generation = 0
   let preparedConversations: ReturnType<typeof useAgentStore.getState>['conversations'] | null = null
   let preparedLedgers: ReturnType<typeof useAgentStore.getState>['ledgerSessions'] | null = null
+  let preparedWorkflowHistory: ReturnType<typeof useWorkflowStore.getState>['history'] | null = null
 
   const release = () => {
     generation++
@@ -89,6 +91,7 @@ export function registerRendererUpdatePreparation(): () => void {
     prepared = false
     preparedConversations = null
     preparedLedgers = null
+    preparedWorkflowHistory = null
     if (previousInert !== null) {
       document.body.inert = previousInert
       previousInert = null
@@ -113,7 +116,8 @@ export function registerRendererUpdatePreparation(): () => void {
     if (preparing) return respond(requestId, 'busy')
     const blocked = pending()
     const agent = useAgentStore.getState()
-    const changedAfterFlush = prepared && (agent.conversations !== preparedConversations || agent.ledgerSessions !== preparedLedgers)
+    const changedAfterFlush = prepared && (agent.conversations !== preparedConversations || agent.ledgerSessions !== preparedLedgers ||
+      useWorkflowStore.getState().history !== preparedWorkflowHistory)
     if (blocked || (prepared && (changedAfterFlush || useEditorStore.getState().tabs.some(tab => tab.dirty)))) {
       if (prepared) release()
       return respond(requestId, blocked ?? 'dirty')
@@ -147,6 +151,7 @@ export function registerRendererUpdatePreparation(): () => void {
         const agent = useAgentStore.getState()
         preparedConversations = agent.conversations
         preparedLedgers = agent.ledgerSessions
+        preparedWorkflowHistory = useWorkflowStore.getState().history
       }
       else release()
       respond(requestId, readiness)

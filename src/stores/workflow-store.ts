@@ -72,6 +72,7 @@ function useRuntimeStore<Selection>(selector?: (state: WorkflowState) => Selecti
 
 export const useWorkflowStore = Object.assign(useRuntimeStore, store)
 export const executeRunFromIndex = runtime.executeRunFromIndex
+export const prepareWorkflowCheckpointForUpdate = runtime.prepareCheckpointForUpdate
 
 if (typeof window !== 'undefined') {
   window.addEventListener('beforeunload', runtime.persistCheckpoint)

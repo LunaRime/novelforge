@@ -1,13 +1,18 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { saveDraftContent, listeners, send, freeze, release, waitForWrites } = vi.hoisted(() => ({
+const { saveDraftContent, listeners, send, freeze, release, waitForWrites, prepareWorkflow } = vi.hoisted(() => ({
   saveDraftContent: vi.fn(),
   listeners: new Map<string, (value?: { requestId: string }) => void>(),
   send: vi.fn(), freeze: vi.fn(() => true), release: vi.fn(),
   waitForWrites: vi.fn(() => Promise.resolve(true)),
+  prepareWorkflow: vi.fn(() => Promise.resolve(true)),
 }))
 vi.mock('./draft-index', () => ({ saveDraftContent }))
+vi.mock('../stores/workflow-store', async importOriginal => ({
+  ...(await importOriginal<typeof import('../stores/workflow-store')>()),
+  prepareWorkflowCheckpointForUpdate: prepareWorkflow,
+}))
 vi.mock('./ipc-client', () => ({ ipc: {
   on: (channel: string, callback: (value?: { requestId: string }) => void) => {
     listeners.set(channel, callback)
@@ -35,6 +40,8 @@ beforeEach(() => {
   saveDraftContent.mockResolvedValue(undefined)
   listeners.clear(); send.mockClear(); freeze.mockClear(); release.mockClear(); waitForWrites.mockReset()
   waitForWrites.mockResolvedValue(true)
+  prepareWorkflow.mockReset()
+  prepareWorkflow.mockResolvedValue(true)
   document.body.inert = false
   useEditorStore.setState({ tabs: [], activeTabId: null })
   useProjectStore.setState({ currentProject: { id: 'project-1', path: 'project-a' } as never,
@@ -148,9 +155,25 @@ describe('窗口安装屏障', () => {
     expect(document.body.inert).toBe(false)
     stop()
   })
+
+  it('二次询问发现工作流历史变化时撤销先前的 ready', async () => {
+    const stop = registerRendererUpdatePreparation()
+    listeners.get('update:prepare-request')!({ requestId: 'first' })
+    await vi.waitFor(() => expect(send).toHaveBeenCalledWith('update:prepare-response',
+      { requestId: 'first', readiness: 'ready' }))
+    useWorkflowStore.setState({ history: [...useWorkflowStore.getState().history] })
+    listeners.get('update:prepare-request')!({ requestId: 'second' })
+    expect(send).toHaveBeenCalledWith('update:prepare-response', { requestId: 'second', readiness: 'dirty' })
+    stop()
+  })
 })
 
 describe('安装前草稿与配置落盘', () => {
+  it('工作流检查点落盘失败时保留应用', async () => {
+    prepareWorkflow.mockResolvedValue(false)
+    expect(await flushUpdateWork()).toBe('dirty')
+  })
+
   it('聊天账本的未知回执阻止安装', async () => {
     useAgentStore.setState({ ledgerSessions: new Map([['chat', { blocked: 'uncertain' }]]) } as never)
     expect(await flushUpdateWork()).toBe('dirty')

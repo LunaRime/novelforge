@@ -92,7 +92,7 @@ export function createWorkflowRuntime(ports: WorkflowRuntimePorts) {
   const runScopes = new Map<string, WorkflowProject>()
   const sameProject = (a: WorkflowProject, b: WorkflowProject) => a.id === b.id && a.path === b.path && a.session === b.session
 
-  function saveCheckpoint(state: WorkflowState, origin?: WorkflowProject, required = false): void | Promise<void> {
+  function saveCheckpoint(state: WorkflowState, origin?: WorkflowProject, required = false, writeEmpty = false): void | Promise<void> {
     try {
       const current = ports.project.current()
       if (origin && !sameProject(origin, current)) {
@@ -131,7 +131,7 @@ export function createWorkflowRuntime(ports: WorkflowRuntimePorts) {
           steps: run.steps.map(step => ({ id: step.id, name: step.name, description: step.description, status: step.status, logs: [] })),
         }))
       }
-      if (active.length > 0 || settled.length > 0) {
+      if (active.length > 0 || settled.length > 0 || writeEmpty) {
         const saved = ports.checkpoint.write(data)
         if (required) return saved
         void saved?.catch(() => {})
@@ -777,5 +777,21 @@ export function createWorkflowRuntime(ports: WorkflowRuntimePorts) {
     saveCheckpoint(get(), origin)
   }
 
-  return { store, executeRunFromIndex, persistCheckpoint: () => saveCheckpoint(store.getState()) }
+  /** 安装前强制提交当前任务回执；空快照也要覆盖旧检查点，失败时保留应用。 */
+  async function prepareCheckpointForUpdate(): Promise<boolean> {
+    const origin = { ...ports.project.current() }
+    const state = store.getState()
+    if (state.activeRuns.length > 0 || pendingAppendFlushes.size > 0) return false
+    if (!origin.id || !origin.path) return true
+    try {
+      await saveCheckpoint(state, origin, true, true)
+      const current = store.getState()
+      return sameProject(origin, ports.project.current()) && current.history === state.history &&
+        current.activeRuns === state.activeRuns && current.activeRuns.length === 0 && pendingAppendFlushes.size === 0
+    } catch {
+      return false
+    }
+  }
+
+  return { store, executeRunFromIndex, persistCheckpoint: () => saveCheckpoint(store.getState()), prepareCheckpointForUpdate }
 }
