@@ -641,6 +641,39 @@ export function registerUpdateController(): void {
     return { acknowledged: true }
   })
 
+  guardedHandle('update:get-recovery', async () => {
+    const attempt = await readUpdateAttempt(UPDATE_DIR)
+    return { available: Boolean(attempt?.projectSnapshot), fromVersion: attempt?.projectSnapshot ? attempt.fromVersion : undefined }
+  })
+
+  guardedHandle('update:export-snapshot', async event => {
+    const attempt = await readUpdateAttempt(UPDATE_DIR)
+    const snapshot = attempt?.projectSnapshot
+    if (!snapshot) return { status: 'unavailable' as const }
+    try {
+      const win = BrowserWindow.fromWebContents(event.sender)
+      const options: Electron.OpenDialogOptions = {
+        title: t('update.snapshotChooseFolder'), properties: ['openDirectory', 'createDirectory'],
+      }
+      const selected = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+      if (selected.canceled || selected.filePaths.length !== 1) return { status: 'cancelled' as const }
+      // 文件夹可能经由联接/符号链接指回作品；用实际路径判断，避免恢复文件混入原项目。
+      const projectRoot = await fs.promises.realpath(snapshot.projectPath)
+        .catch(() => path.resolve(snapshot.projectPath))
+      const exportRoot = await fs.promises.realpath(selected.filePaths[0])
+      const relative = path.relative(projectRoot, exportRoot)
+      if (!relative || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))) {
+        return { status: 'invalid-directory' as const }
+      }
+      const { exportVerifiedProjectSnapshot } = await import('../update/project-snapshot-adapter')
+      const filePath = await exportVerifiedProjectSnapshot(snapshot, exportRoot)
+      return { status: 'exported' as const, filePath }
+    } catch (error) {
+      logger.error('Update', `快照导出失败: ${safeErrorMessage(error)}`)
+      return { status: 'failed' as const }
+    }
+  })
+
   // ---- 卸载 ----
 
   guardedHandle('uninstall:trigger', async () => {

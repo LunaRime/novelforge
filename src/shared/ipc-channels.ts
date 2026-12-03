@@ -1390,6 +1390,14 @@ export interface UpdateChannels {
     args: [projectPath: string]
     return: { acknowledged: boolean }
   }
+  'update:get-recovery': {
+    args: []
+    return: { available: boolean; fromVersion?: string }
+  }
+  'update:export-snapshot': {
+    args: []
+    return: { status: 'exported'; filePath: string } | { status: 'unavailable' | 'cancelled' | 'invalid-directory' | 'failed' }
+  }
   'uninstall:trigger': {
     args: []
     return: { success: boolean; error?: string }

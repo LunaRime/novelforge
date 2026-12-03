@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 
 const { handlers, windows, readVerifiedInstallerMock, readPendingInstallerMock, stageInstallerMock, readinessMock,
   fileReadyMock, readAttemptMock, advanceAttemptMock, beginAttemptMock, snapshotMock, closeDatabaseMock,
-  initDatabaseMock, spawnMock, connectionState, projectDatabase } = vi.hoisted(() => ({
+  initDatabaseMock, spawnMock, exportSnapshotMock, openDialogMock, connectionState, projectDatabase } = vi.hoisted(() => ({
   handlers: new Map<string, () => unknown>(),
   windows: [] as Array<{ isDestroyed: () => boolean; webContents: {
     id: number; isDestroyed: () => boolean; send: ReturnType<typeof vi.fn>
@@ -21,14 +24,16 @@ const { handlers, windows, readVerifiedInstallerMock, readPendingInstallerMock, 
   closeDatabaseMock: vi.fn(),
   initDatabaseMock: vi.fn(),
   spawnMock: vi.fn(),
+  exportSnapshotMock: vi.fn(),
+  openDialogMock: vi.fn(),
   connectionState: { open: true },
   projectDatabase: { path: 'project-a', db: { pragma: vi.fn(() => 'ok') } },
 }))
 
 vi.mock('electron', () => ({
   app: { getVersion: () => '0.1.7', getName: () => 'NovelForge', getPath: () => '' },
-  BrowserWindow: { getAllWindows: () => windows },
-  dialog: { showMessageBox: async () => ({ response: 0 }) },
+  BrowserWindow: { getAllWindows: () => windows, fromWebContents: () => null },
+  dialog: { showMessageBox: async () => ({ response: 0 }), showOpenDialog: openDialogMock },
   ipcMain: { on: vi.fn(), removeListener: vi.fn() },
   shell: { openExternal: vi.fn() },
 }))
@@ -47,7 +52,9 @@ vi.mock('../update/file-project-readiness', () => ({ prepareFileProjectForUpdate
 vi.mock('../update/attempt-store', () => ({
   readUpdateAttempt: readAttemptMock, advanceUpdateAttempt: advanceAttemptMock, beginUpdateAttempt: beginAttemptMock,
 }))
-vi.mock('../update/project-snapshot-adapter', () => ({ prepareProjectSnapshotForUpdate: snapshotMock }))
+vi.mock('../update/project-snapshot-adapter', () => ({
+  prepareProjectSnapshotForUpdate: snapshotMock, exportVerifiedProjectSnapshot: exportSnapshotMock,
+}))
 vi.mock('node:child_process', () => ({ spawn: spawnMock }))
 vi.mock('../database', () => ({
   getCurrentProjectPath: () => connectionState.open ? projectDatabase.path : null,
@@ -86,11 +93,37 @@ afterEach(() => {
   closeDatabaseMock.mockReset()
   initDatabaseMock.mockReset()
   spawnMock.mockReset()
+  exportSnapshotMock.mockReset()
+  openDialogMock.mockReset()
   connectionState.open = true
   projectDatabase.path = 'project-a'
   projectDatabase.db.pragma.mockReset().mockReturnValue('ok')
   resetDownloadStateForTest()
   vi.unstubAllGlobals()
+})
+
+it('恢复入口只导出安装回执关联的快照，并拒绝作品目录内部目标', async () => {
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(() => 0 as unknown as NodeJS.Timeout)
+  vi.spyOn(globalThis, 'setInterval').mockImplementation(() => 0 as unknown as NodeJS.Timeout)
+  readPendingInstallerMock.mockResolvedValue(null)
+  const root = await mkdtemp(path.join(tmpdir(), 'nf-recovery-picker-'))
+  const projectRoot = path.join(root, 'project-a')
+  const outside = path.join(root, 'recovery-output')
+  await Promise.all([mkdir(path.join(projectRoot, 'subfolder'), { recursive: true }), mkdir(outside)])
+  try {
+    const snapshot = { projectPath: projectRoot, fileName: '11111111-1111-1111-1111-111111111111.db' }
+    readAttemptMock.mockResolvedValue({ fromVersion: '0.1.7', projectSnapshot: snapshot })
+    registerUpdateController()
+    expect(await handlers.get('update:get-recovery')!()).toEqual({ available: true, fromVersion: '0.1.7' })
+    const exportSnapshot = handlers.get('update:export-snapshot')! as (event: unknown) => Promise<unknown>
+    openDialogMock.mockResolvedValueOnce({ canceled: false, filePaths: [path.join(projectRoot, 'subfolder')] })
+      .mockResolvedValueOnce({ canceled: false, filePaths: [outside] })
+    expect(await exportSnapshot({ sender: {} })).toEqual({ status: 'invalid-directory' })
+    expect(exportSnapshotMock).not.toHaveBeenCalled()
+    exportSnapshotMock.mockResolvedValue('recovery-output/recovered.db')
+    expect(await exportSnapshot({ sender: {} })).toEqual({ status: 'exported', filePath: 'recovery-output/recovered.db' })
+    expect(exportSnapshotMock).toHaveBeenCalledWith(snapshot, outside)
+  } finally { await rm(root, { recursive: true, force: true }) }
 })
 
 /** 安装控制器测试保留真实窗口与 IPC 状态机，仅模拟进程和数据库边界。 */

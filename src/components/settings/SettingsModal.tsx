@@ -809,6 +809,8 @@ function AboutSection() {
     checkForUpdates, openReleasesPage, triggerUninstall,
   } = useUpdateStore()
   const [checking, setChecking] = useState(false)
+  const [recoveryAvailable, setRecoveryAvailable] = useState(false)
+  const [exportingSnapshot, setExportingSnapshot] = useState(false)
   const [updateChannel, setUpdateChannel] = useState<'stable' | 'beta' | 'alpha'>(
     () => __APP_VERSION__.includes('-alpha') ? 'alpha' : __APP_VERSION__.includes('-') ? 'beta' : 'stable',
   )
@@ -822,6 +824,33 @@ function AboutSection() {
     }).catch(() => {})
     return () => { mounted = false }
   }, [])
+
+  useEffect(() => {
+    let mounted = true
+    void ipc.invoke('update:get-recovery').then(result => {
+      if (mounted) setRecoveryAvailable(result.available)
+    }).catch(() => {})
+    return () => { mounted = false }
+  }, [])
+
+  const handleExportSnapshot = async () => {
+    setExportingSnapshot(true)
+    try {
+      const result = await ipc.invoke('update:export-snapshot')
+      if (result.status === 'exported') {
+        renderLog('info', 'Save:Settings', t('update.snapshotExported').replace('{path}', () => result.filePath))
+        toast.success(t('update.snapshotExported').replace('{path}', () => result.filePath))
+      } else if (result.status === 'invalid-directory') {
+        toast.error(t('update.snapshotInvalidFolder'))
+      } else if (result.status !== 'cancelled') {
+        toast.error(t('update.snapshotExportFailed'))
+      }
+    } catch {
+      toast.error(t('update.snapshotExportFailed'))
+    } finally {
+      setExportingSnapshot(false)
+    }
+  }
 
   const saveUpdateChannel = async (value: string) => {
     if (value !== 'stable' && value !== 'beta' && value !== 'alpha') return
@@ -965,6 +994,15 @@ function AboutSection() {
           <p className="text-xs" style={{ color: 'var(--color-error)' }}>
             {t('update.checkFailed')}{error || t('update.unknownError')}
           </p>
+        )}
+        {recoveryAvailable && (
+          <div className="space-y-2 border-t pt-3" style={{ borderColor: 'var(--color-border)' }}>
+            <p className="text-xs" style={{ color: 'var(--color-text-muted)' }}>{t('update.snapshotExportDesc')}</p>
+            <Button size="sm" variant="outline" onClick={() => { void handleExportSnapshot() }} disabled={exportingSnapshot}>
+              {exportingSnapshot ? <Spinner size={13} /> : <Database size={13} />}
+              {t('update.snapshotExport')}
+            </Button>
+          </div>
         )}
       </div>
 

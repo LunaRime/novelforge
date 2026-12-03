@@ -7,6 +7,7 @@ import { useLayoutStore } from '../../stores/layout-store'
 import { useUpdateStore } from '../../stores/update-store'
 import { useEditorPrefsStore } from '../../stores/editor-prefs-store'
 import { t } from '../../shared/locale'
+import { ipc } from '../../services/ipc-client'
 
 beforeAll(() => {
   vi.stubGlobal('__APP_VERSION__', '9.9.9');
@@ -41,6 +42,29 @@ describe('SettingsModal — 关于区更新入口', () => {
     expect(text).not.toContain('立即更新')
     expect(text).not.toContain('立即重启')
     act(() => root.unmount())
+  })
+
+  it('仅有升级快照时显示导出入口，选择目标文件夹后报告结果', async () => {
+    const invoke = vi.spyOn(ipc, 'invoke').mockImplementation(async (...args) => {
+      const channel = args[0]
+      if (channel === 'update:get-recovery') return { available: true, fromVersion: '0.1.7' } as never
+      if (channel === 'update:export-snapshot') return { status: 'exported', filePath: 'D:/recovery/recovered.db' } as never
+      return {} as never
+    })
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    try {
+      await act(async () => { root.render(<SettingsModal open onClose={() => {}} />) })
+      const exportButton = Array.from(container.querySelectorAll('button'))
+        .find(button => button.textContent?.includes(t('update.snapshotExport')))
+      expect(exportButton).toBeDefined()
+      await act(async () => { exportButton!.click() })
+      expect(invoke).toHaveBeenCalledWith('update:export-snapshot')
+    } finally {
+      await act(async () => { root.unmount() })
+      container.remove()
+      invoke.mockRestore()
+    }
   })
 })
 
