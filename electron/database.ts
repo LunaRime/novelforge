@@ -114,10 +114,30 @@ export function closeProjectDatabase(): void {
   }
   // ⚠️ P3 修复：切换项目时关闭旧项目的 LanceDB 连接（此前 connectionPool 无界累积，
   //    每个连接持有原生内存）
-  if (currentProjectPath) {
-    import('./vector-store').then(m => m.closeConnection(currentProjectPath!)).catch(() => {})
-  }
+  const closedPath = currentProjectPath
   currentProjectPath = null
+  if (closedPath) {
+    import('./vector-store').then(m => m.closeConnection(closedPath)).catch(() => {})
+  }
+}
+
+/** 升级安装前只关闭刚刚完成快照的同一连接；checkpoint 忙时保留原连接并拒绝安装。 */
+export async function closeProjectDatabaseForUpdate(expectedPath: string | null, expectedDb: BetterSqlite3.Database | null): Promise<void> {
+  if (projectDb !== expectedDb || currentProjectPath !== expectedPath) {
+    throw new Error('project-changed-before-update-close')
+  }
+  if (!projectDb) return
+  const checkpoint = projectDb.pragma('wal_checkpoint(TRUNCATE)') as Array<{ busy?: number }>
+  if (!Array.isArray(checkpoint) || checkpoint.length !== 1 || checkpoint[0]?.busy !== 0) {
+    throw new Error('project-update-close-checkpoint-busy')
+  }
+  projectDb.close()
+  projectDb = null
+  const closedPath = currentProjectPath
+  currentProjectPath = null
+  if (closedPath) {
+    await import('./vector-store').then(m => m.closeConnection(closedPath))
+  }
 }
 
 /** 获取当前数据库实例 */

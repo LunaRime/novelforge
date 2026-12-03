@@ -12,7 +12,7 @@
  * - 下载复用 `electron/ollama-registry.ts` 的 `downloadBlob`（断点续传 + 停顿换路）
  *   与 `electron/net-path.ts` 的候选路径（直连 / 代理测速排序）——与模型下载同一套。
  * - 校验用 GitHub 为 asset 自动计算的 `sha256` digest（`sha256:hex` 格式，直接喂 downloadBlob）。
- * - 安装 = 窗口与写入屏障通过后运行已校验的 Installer.exe；程序退出由安装器处理。
+ * - 安装 = 窗口与写入屏障通过、数据库快照及连接关闭后运行已校验的 Installer.exe；程序退出由安装器处理。
  * - 检查时机：启动后延迟 + 运行中定时（「发布推送到用户」）。
  */
 
@@ -286,26 +286,36 @@ async function downloadInstaller(
 // ===== 安装 =====
 
 /** 只执行固定缓存路径的已核验副本；发布元数据不能决定命令路径。 */
-function runInstaller(): Promise<void> {
+function runInstaller(restoreConnection: () => void): Promise<void> {
   if (!fs.existsSync(LAUNCH_INSTALLER_PATH)) {
     throw new Error(`安装包不存在: ${LAUNCH_INSTALLER_PATH}`)
   }
   return new Promise((resolve, reject) => {
     const child = spawn(LAUNCH_INSTALLER_PATH, [], { detached: true, stdio: 'ignore', windowsHide: true })
+    let spawned = false
     child.once('spawn', () => {
+      spawned = true
       installerLaunched = true
       child.unref()
       resolve()
     })
     child.once('error', (err) => {
       installerLaunched = false
-      setLearningInstallPreparing(false)
-      releaseWindowPreparation()
       logger.error('Update', t('log.update.installFailed').replace('{err}', err.message))
       reject(err)
     })
     child.once('exit', () => {
+      if (!spawned) return
       installerLaunched = false
+      // 安装器取消且旧应用仍在运行时，先恢复数据库连接，再允许窗口继续写入。
+      if (BrowserWindow.getAllWindows().some(win => !win.isDestroyed())) {
+        try { restoreConnection() } catch (error) {
+          sendStatusToRenderer('error', null, safeErrorMessage(error))
+          // 连接无法恢复时关闭旧进程，让下次启动按正常项目打开流程重建连接。
+          app.quit()
+          return
+        }
+      }
       setLearningInstallPreparing(false)
       releaseWindowPreparation()
     })
@@ -497,6 +507,7 @@ export function registerUpdateController(): void {
       return { success: false, error: t('status.noInstaller') }
     }
     installInProgress = true
+    let connectionRestoreFailed = false
     try {
       if (restoreInFlight) await restoreInFlight
       if (process.platform !== 'win32' || process.arch !== 'x64') {
@@ -544,9 +555,36 @@ export function registerUpdateController(): void {
       // 副本和安装尝试均先落盘，断电后仍能分辨“已启动安装器”与“新版已启动”。
       const attempt = await beginUpdateAttempt(UPDATE_DIR, app.getVersion(), lastReceipt.version, lastReceipt.digest,
         projectSnapshot ?? undefined)
+      const database = await import('../database')
+      const openProjectPath = database.getCurrentProjectPath()
+      const openProjectDb = database.getProjectDb()
+      let closedForUpdate = false
+      const restoreConnection = () => {
+        if (!closedForUpdate || !openProjectPath) return
+        if (database.getProjectDb() || database.getCurrentProjectPath()) {
+          throw new Error('project-changed-after-update-close')
+        }
+        database.initProjectDatabase(openProjectPath)
+        closedForUpdate = false
+      }
       try {
-        await runInstaller()
+        if (projectSnapshot && (openProjectPath !== projectSnapshot.projectPath || !openProjectDb)) {
+          throw new Error('project-changed-before-update-close')
+        }
+        // 严格检查同一连接的 WAL checkpoint，并等待向量连接关闭后才启动安装器。
+        await database.closeProjectDatabaseForUpdate(openProjectPath, openProjectDb)
+        closedForUpdate = Boolean(openProjectDb)
+        await runInstaller(restoreConnection)
       } catch (error) {
+        if (!database.getProjectDb() && openProjectPath) {
+          closedForUpdate = true
+          try { restoreConnection() } catch (restoreError) {
+            logger.error('Update', `数据库连接恢复失败: ${safeErrorMessage(restoreError)}`)
+            connectionRestoreFailed = true
+            app.quit()
+            throw restoreError
+          }
+        }
         await advanceUpdateAttempt(UPDATE_DIR, attempt.attemptId, 'launch-failed').catch(markError => {
           logger.error('Update', safeErrorMessage(markError))
         })
@@ -558,8 +596,10 @@ export function registerUpdateController(): void {
       })
       return { success: true }
     } catch (err) {
-      setLearningInstallPreparing(false)
-      releaseWindowPreparation()
+      if (!connectionRestoreFailed) {
+        setLearningInstallPreparing(false)
+        releaseWindowPreparation()
+      }
       return { success: false, error: safeErrorMessage(err) }
     } finally {
       installInProgress = false

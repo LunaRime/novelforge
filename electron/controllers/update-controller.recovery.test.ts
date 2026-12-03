@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { EventEmitter } from 'node:events'
+import fs from 'node:fs'
 
 const { handlers, windows, readVerifiedInstallerMock, readPendingInstallerMock, stageInstallerMock, readinessMock,
-  fileReadyMock, readAttemptMock, advanceAttemptMock, projectDatabase } = vi.hoisted(() => ({
+  fileReadyMock, readAttemptMock, advanceAttemptMock, beginAttemptMock, snapshotMock, closeDatabaseMock,
+  initDatabaseMock, spawnMock, connectionState, projectDatabase } = vi.hoisted(() => ({
   handlers: new Map<string, () => unknown>(),
   windows: [] as Array<{ isDestroyed: () => boolean; webContents: {
     id: number; isDestroyed: () => boolean; send: ReturnType<typeof vi.fn>
@@ -13,6 +16,12 @@ const { handlers, windows, readVerifiedInstallerMock, readPendingInstallerMock, 
   fileReadyMock: vi.fn().mockResolvedValue(true),
   readAttemptMock: vi.fn().mockResolvedValue(null),
   advanceAttemptMock: vi.fn(),
+  beginAttemptMock: vi.fn(),
+  snapshotMock: vi.fn(),
+  closeDatabaseMock: vi.fn(),
+  initDatabaseMock: vi.fn(),
+  spawnMock: vi.fn(),
+  connectionState: { open: true },
   projectDatabase: { path: 'project-a', db: { pragma: vi.fn(() => 'ok') } },
 }))
 
@@ -36,9 +45,16 @@ vi.mock('../update/legacy-package', () => ({
 vi.mock('../update/prepare-update', () => ({ awaitWindowReadiness: readinessMock }))
 vi.mock('../update/file-project-readiness', () => ({ prepareFileProjectForUpdate: fileReadyMock }))
 vi.mock('../update/attempt-store', () => ({
-  readUpdateAttempt: readAttemptMock, advanceUpdateAttempt: advanceAttemptMock, beginUpdateAttempt: vi.fn(),
+  readUpdateAttempt: readAttemptMock, advanceUpdateAttempt: advanceAttemptMock, beginUpdateAttempt: beginAttemptMock,
 }))
-vi.mock('../database', () => ({ getCurrentProjectPath: () => projectDatabase.path, getProjectDb: () => projectDatabase.db }))
+vi.mock('../update/project-snapshot-adapter', () => ({ prepareProjectSnapshotForUpdate: snapshotMock }))
+vi.mock('node:child_process', () => ({ spawn: spawnMock }))
+vi.mock('../database', () => ({
+  getCurrentProjectPath: () => connectionState.open ? projectDatabase.path : null,
+  getProjectDb: () => connectionState.open ? projectDatabase.db : null,
+  closeProjectDatabaseForUpdate: closeDatabaseMock,
+  initProjectDatabase: initDatabaseMock,
+}))
 vi.mock('../utils/config-utils', () => ({
   NOVELFORGE_HOME: 'test-home', GLOBAL_CONFIG_PATH: 'test-config.json', DEFAULT_GLOBAL_CONFIG: {},
   readJsonFile: () => ({ updateChannel: 'stable' }), writeJsonFile: vi.fn(),
@@ -65,11 +81,33 @@ afterEach(() => {
   fileReadyMock.mockReset().mockResolvedValue(true)
   readAttemptMock.mockReset().mockResolvedValue(null)
   advanceAttemptMock.mockReset()
+  beginAttemptMock.mockReset()
+  snapshotMock.mockReset()
+  closeDatabaseMock.mockReset()
+  initDatabaseMock.mockReset()
+  spawnMock.mockReset()
+  connectionState.open = true
   projectDatabase.path = 'project-a'
   projectDatabase.db.pragma.mockReset().mockReturnValue('ok')
   resetDownloadStateForTest()
   vi.unstubAllGlobals()
 })
+
+/** 安装控制器测试保留真实窗口与 IPC 状态机，仅模拟进程和数据库边界。 */
+function prepareInstallTest(): void {
+  vi.spyOn(fs, 'existsSync').mockReturnValue(true)
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(() => 0 as unknown as NodeJS.Timeout)
+  vi.spyOn(globalThis, 'setInterval').mockImplementation(() => 0 as unknown as NodeJS.Timeout)
+  windows.push({ isDestroyed: () => false, webContents: { id: 1, isDestroyed: () => false, send: vi.fn() } })
+  readVerifiedInstallerMock.mockResolvedValue(receipt)
+  readPendingInstallerMock.mockResolvedValue(null)
+  stageInstallerMock.mockResolvedValue(undefined)
+  snapshotMock.mockResolvedValue({ projectPath: 'project-a' })
+  beginAttemptMock.mockResolvedValue({ attemptId: 'attempt' })
+  advanceAttemptMock.mockResolvedValue({ attemptId: 'attempt' })
+  closeDatabaseMock.mockImplementation(async () => { connectionState.open = false })
+  initDatabaseMock.mockImplementation(() => { connectionState.open = true })
+}
 
 describe('检查、下载和安装的互斥状态', () => {
   it('并发检查共用一次 Release 请求，检查未结束时拒绝下载', async () => {
@@ -200,6 +238,60 @@ describe('安装前缓存失效后的恢复', () => {
       expect(await handlers.get('update:install')!()).toMatchObject({ success: false })
       expect(await handlers.get('update:get-status')!()).toMatchObject({ status: 'error' })
       expect(stageInstallerMock).not.toHaveBeenCalled()
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      Object.defineProperty(process, 'arch', arch)
+    }
+  })
+})
+
+describe('安装器启动与数据库连接交接', () => {
+  it('启动安装器前关闭项目连接，取消安装后恢复同一作品连接', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const arch = Object.getOwnPropertyDescriptor(process, 'arch')!
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    Object.defineProperty(process, 'arch', { value: 'x64', configurable: true })
+    try {
+      prepareInstallTest()
+      const child = new EventEmitter() as EventEmitter & { unref: () => void }
+      child.unref = vi.fn()
+      spawnMock.mockImplementation(() => {
+        expect(connectionState.open).toBe(false)
+        queueMicrotask(() => child.emit('spawn'))
+        return child
+      })
+      registerUpdateController()
+      expect(await handlers.get('update:install')!()).toEqual({ success: true })
+      expect(closeDatabaseMock).toHaveBeenCalledWith('project-a', projectDatabase.db)
+      child.emit('exit', 0)
+      expect(initDatabaseMock).toHaveBeenCalledOnce()
+      expect(initDatabaseMock).toHaveBeenCalledWith('project-a')
+      expect(connectionState.open).toBe(true)
+      expect(windows[0].webContents.send).toHaveBeenCalledWith('update:prepare-finished')
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      Object.defineProperty(process, 'arch', arch)
+    }
+  })
+
+  it('安装器进程启动失败后恢复数据库并记录失败回执', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const arch = Object.getOwnPropertyDescriptor(process, 'arch')!
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    Object.defineProperty(process, 'arch', { value: 'x64', configurable: true })
+    try {
+      prepareInstallTest()
+      spawnMock.mockImplementation(() => {
+        expect(connectionState.open).toBe(false)
+        const child = new EventEmitter()
+        queueMicrotask(() => child.emit('error', new Error('spawn denied')))
+        return child
+      })
+      registerUpdateController()
+      expect(await handlers.get('update:install')!()).toMatchObject({ success: false, error: 'spawn denied' })
+      expect(initDatabaseMock).toHaveBeenCalledWith('project-a')
+      expect(connectionState.open).toBe(true)
+      expect(advanceAttemptMock).toHaveBeenCalledWith(expect.stringMatching(/updates$/), 'attempt', 'launch-failed')
     } finally {
       Object.defineProperty(process, 'platform', platform)
       Object.defineProperty(process, 'arch', arch)
