@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream } from 'node:fs'
-import { mkdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { constants, createReadStream } from 'node:fs'
+import { copyFile, lstat, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 export interface ProjectSnapshotDatabase {
@@ -15,6 +15,12 @@ export interface ProjectUpdateSnapshot {
   bytes: number
   sha256: string
   createdAt: string
+}
+
+async function fileSha256(filePath: string): Promise<string> {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(filePath)) hash.update(chunk)
+  return hash.digest('hex')
 }
 
 /** 用 SQLite backup API 取得包含 WAL 已提交页的一致性副本，校验后才公布清单。 */
@@ -40,12 +46,11 @@ export async function createProjectUpdateSnapshot(
     }
     const { size } = await stat(temporary)
     if (size < 1 || !stillCurrent()) throw new Error('project-update-backup-invalid')
-    const hash = createHash('sha256')
-    for await (const chunk of createReadStream(temporary)) hash.update(chunk)
+    const digest = await fileSha256(temporary)
     if (!stillCurrent()) throw new Error('project-changed-during-update-backup')
     const snapshot: ProjectUpdateSnapshot = {
       formatVersion: 1, projectPath, fileName, bytes: size,
-      sha256: hash.digest('hex'), createdAt: new Date().toISOString(),
+      sha256: digest, createdAt: new Date().toISOString(),
     }
     await rename(temporary, destination)
     await writeFile(manifestTemporary, JSON.stringify(snapshot), { flag: 'wx' })
@@ -54,6 +59,44 @@ export async function createProjectUpdateSnapshot(
   } catch (error) {
     // 未公布或不完整的副本不提供回滚资格；原项目库始终保持原位。
     await Promise.all([temporary, destination, manifestTemporary].map(file => unlink(file).catch(() => {})))
+    throw error
+  }
+}
+
+/** 仅向独立目录导出已核验副本；绝不覆盖作品库或唯一快照。 */
+export async function exportProjectUpdateSnapshot(
+  snapshot: ProjectUpdateSnapshot, snapshotDirectory: string, exportDirectory: string,
+  verify: (filePath: string) => void,
+): Promise<string> {
+  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.db$/.test(snapshot.fileName) ||
+    !Number.isSafeInteger(snapshot.bytes) || snapshot.bytes < 1 || !/^[a-f0-9]{64}$/.test(snapshot.sha256)) {
+    throw new Error('project-update-snapshot-identity-invalid')
+  }
+  const source = path.join(snapshotDirectory, snapshot.fileName)
+  const manifest = path.join(snapshotDirectory, snapshot.fileName.replace(/\.db$/, '.json'))
+  const [sourceInfo, manifestInfo] = await Promise.all([lstat(source), lstat(manifest)])
+  if (!sourceInfo.isFile() || !manifestInfo.isFile() || sourceInfo.size !== snapshot.bytes) {
+    throw new Error('project-update-snapshot-invalid')
+  }
+  const stored: unknown = JSON.parse(await readFile(manifest, 'utf8'))
+  if (!stored || typeof stored !== 'object' ||
+    Object.keys(snapshot).some(key => (stored as Record<string, unknown>)[key] !== snapshot[key as keyof ProjectUpdateSnapshot]) ||
+    await fileSha256(source) !== snapshot.sha256) {
+    throw new Error('project-update-snapshot-mismatch')
+  }
+  verify(source)
+  await mkdir(exportDirectory, { recursive: true, mode: 0o700 })
+  const destination = path.join(exportDirectory, `recovered-${snapshot.fileName}`)
+  await copyFile(source, destination, constants.COPYFILE_EXCL)
+  try {
+    const copied = await stat(destination)
+    if (copied.size !== snapshot.bytes || await fileSha256(destination) !== snapshot.sha256) {
+      throw new Error('project-update-export-mismatch')
+    }
+    verify(destination)
+    return destination
+  } catch (error) {
+    await unlink(destination).catch(() => {})
     throw error
   }
 }
