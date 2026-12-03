@@ -12,7 +12,8 @@
  * - 下载复用 `electron/ollama-registry.ts` 的 `downloadBlob`（断点续传 + 停顿换路）
  *   与 `electron/net-path.ts` 的候选路径（直连 / 代理测速排序）——与模型下载同一套。
  * - 校验用 GitHub 为 asset 自动计算的 `sha256` digest（`sha256:hex` 格式，直接喂 downloadBlob）。
- * - 安装 = 窗口与写入屏障通过、数据库快照及连接关闭后运行已校验的 Installer.exe；程序退出由安装器处理。
+ * - 安装 = 窗口与写入屏障通过、数据库快照及连接关闭后运行已校验的 Installer.exe；
+ *   先登记已启动回执，再主动退出旧进程，让更新进度页替换程序文件。
  * - 检查时机：启动后延迟 + 运行中定时（「发布推送到用户」）。
  */
 
@@ -291,7 +292,8 @@ function runInstaller(restoreConnection: () => void): Promise<void> {
     throw new Error(`安装包不存在: ${LAUNCH_INSTALLER_PATH}`)
   }
   return new Promise((resolve, reject) => {
-    const child = spawn(LAUNCH_INSTALLER_PATH, [], { detached: true, stdio: 'ignore', windowsHide: true })
+    // --updated 让 NSIS 沿用原安装位置并跳过手动安装选项，只显示定制进度页。
+    const child = spawn(LAUNCH_INSTALLER_PATH, ['--updated'], { detached: true, stdio: 'ignore', windowsHide: true })
     let spawned = false
     child.once('spawn', () => {
       spawned = true
@@ -594,6 +596,10 @@ export function registerUpdateController(): void {
       await advanceUpdateAttempt(UPDATE_DIR, attempt.attemptId, 'launched').catch(error => {
         logger.error('Update', safeErrorMessage(error))
       })
+      // 安装器提前退出（如取消提权）时保留旧窗口，由退出回调恢复数据库连接。
+      setTimeout(() => {
+        if (installerLaunched) app.quit()
+      }, 500)
       return { success: true }
     } catch (err) {
       if (!connectionRestoreFailed) {

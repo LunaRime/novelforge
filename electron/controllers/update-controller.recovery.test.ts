@@ -7,7 +7,7 @@ import path from 'node:path'
 
 const { handlers, windows, readVerifiedInstallerMock, readPendingInstallerMock, stageInstallerMock, readinessMock,
   fileReadyMock, readAttemptMock, advanceAttemptMock, beginAttemptMock, snapshotMock, closeDatabaseMock,
-  initDatabaseMock, spawnMock, exportSnapshotMock, openDialogMock, connectionState, projectDatabase } = vi.hoisted(() => ({
+  initDatabaseMock, spawnMock, quitMock, exportSnapshotMock, openDialogMock, connectionState, projectDatabase } = vi.hoisted(() => ({
   handlers: new Map<string, () => unknown>(),
   windows: [] as Array<{ isDestroyed: () => boolean; webContents: {
     id: number; isDestroyed: () => boolean; send: ReturnType<typeof vi.fn>
@@ -24,6 +24,7 @@ const { handlers, windows, readVerifiedInstallerMock, readPendingInstallerMock, 
   closeDatabaseMock: vi.fn(),
   initDatabaseMock: vi.fn(),
   spawnMock: vi.fn(),
+  quitMock: vi.fn(),
   exportSnapshotMock: vi.fn(),
   openDialogMock: vi.fn(),
   connectionState: { open: true },
@@ -31,7 +32,7 @@ const { handlers, windows, readVerifiedInstallerMock, readPendingInstallerMock, 
 }))
 
 vi.mock('electron', () => ({
-  app: { getVersion: () => '0.1.7', getName: () => 'NovelForge', getPath: () => '' },
+  app: { getVersion: () => '0.1.7', getName: () => 'NovelForge', getPath: () => '', quit: quitMock },
   BrowserWindow: { getAllWindows: () => windows, fromWebContents: () => null },
   dialog: { showMessageBox: async () => ({ response: 0 }), showOpenDialog: openDialogMock },
   ipcMain: { on: vi.fn(), removeListener: vi.fn() },
@@ -93,6 +94,7 @@ afterEach(() => {
   closeDatabaseMock.mockReset()
   initDatabaseMock.mockReset()
   spawnMock.mockReset()
+  quitMock.mockReset()
   exportSnapshotMock.mockReset()
   openDialogMock.mockReset()
   connectionState.open = true
@@ -295,12 +297,39 @@ describe('安装器启动与数据库连接交接', () => {
       })
       registerUpdateController()
       expect(await handlers.get('update:install')!()).toEqual({ success: true })
+      expect(spawnMock).toHaveBeenCalledWith(expect.stringMatching(/NovelForge-Verified-Installer\.exe$/),
+        ['--updated'], expect.objectContaining({ detached: true, windowsHide: true }))
       expect(closeDatabaseMock).toHaveBeenCalledWith('project-a', projectDatabase.db)
       child.emit('exit', 0)
       expect(initDatabaseMock).toHaveBeenCalledOnce()
       expect(initDatabaseMock).toHaveBeenCalledWith('project-a')
       expect(connectionState.open).toBe(true)
       expect(windows[0].webContents.send).toHaveBeenCalledWith('update:prepare-finished')
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      Object.defineProperty(process, 'arch', arch)
+    }
+  })
+
+  it('安装器仍运行时主动退出旧程序，让更新页完成替换', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const arch = Object.getOwnPropertyDescriptor(process, 'arch')!
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    Object.defineProperty(process, 'arch', { value: 'x64', configurable: true })
+    try {
+      prepareInstallTest()
+      const child = new EventEmitter() as EventEmitter & { unref: () => void }
+      child.unref = vi.fn()
+      spawnMock.mockImplementation(() => {
+        queueMicrotask(() => child.emit('spawn'))
+        return child
+      })
+      registerUpdateController()
+      expect(await handlers.get('update:install')!()).toEqual({ success: true })
+      const timer = vi.mocked(setTimeout).mock.calls.at(-1)?.[0]
+      expect(typeof timer).toBe('function')
+      if (typeof timer === 'function') timer()
+      expect(quitMock).toHaveBeenCalledOnce()
     } finally {
       Object.defineProperty(process, 'platform', platform)
       Object.defineProperty(process, 'arch', arch)
