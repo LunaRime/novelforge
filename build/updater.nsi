@@ -7,6 +7,8 @@ Icon "${UPDATER_ICON}"
 RequestExecutionLevel user
 XPStyle on
 ShowInstDetails nevershow
+BrandingText " "
+ChangeUI all "${NSISDIR}\Contrib\UIs\sdbarker_tiny.exe"
 
 !include LogicLib.nsh
 !include FileFunc.nsh
@@ -14,7 +16,6 @@ ShowInstDetails nevershow
 !include WinMessages.nsh
 !addincludedir "${UPDATER_INCLUDE_DIR}"
 !include StdUtils.nsh
-!define PBS_MARQUEE 0x08
 !addplugindir "${UPDATER_PLUGIN_DIR}"
 
 Page custom UpdatePageCreate
@@ -52,7 +53,20 @@ LangString ErrLaunch ${LANG_SIMPCHINESE} "新版已安装，但启动失败。�
 LangString ErrLaunch ${LANG_ENGLISH} "The update was installed, but the app did not start. Open it from Start."
 LangString ErrLaunch ${LANG_RUSSIAN} "Обновление установлено, но приложение не запустилось. Откройте его из меню «Пуск»."
 
-Var ProgressBar
+!macro StopUpdate message
+  MessageBox MB_ICONSTOP "${message}"
+  ; NSIS 的页面定时器回调里 Quit 未结束窗口，直接结束这个不持有作品连接的独立进程。
+  System::Call 'kernel32::ExitProcess(i 2)'
+!macroend
+
+Var ProgressTrack
+Var ProgressThumb
+Var ProgressLeft
+Var ProgressTop
+Var ProgressWidth
+Var ProgressHeight
+Var ThumbWidth
+Var ProgressOffset
 Var ExpectedHash
 Var TargetVersion
 Var OldPid
@@ -90,14 +104,57 @@ Function .onUserAbort
 FunctionEnd
 
 Function UpdatePageCreate
+  ; 精简模板的宽高按 DPI 下的实际窗口尺寸缩放，并保持窗口居中。
+  System::Alloc 16
+  Pop $0
+  ${If} $0 == 0
+    !insertmacro StopUpdate "$(ErrInstall)"
+  ${EndIf}
+  System::Call 'user32::GetWindowRect(p $HWNDPARENT, p r0) i .r9'
+  ${If} $9 == 0
+    System::Free $0
+    !insertmacro StopUpdate "$(ErrInstall)"
+  ${EndIf}
+  System::Call '*$0(i .r1, i .r2, i .r3, i .r4)'
+  System::Free $0
+  IntOp $5 $3 - $1
+  IntOp $6 $4 - $2
+  IntOp $7 $5 * 80
+  IntOp $7 $7 / 100
+  IntOp $8 $6 * 75
+  IntOp $8 $8 / 100
+  IntOp $5 $5 - $7
+  IntOp $5 $5 / 2
+  IntOp $5 $5 + $1
+  IntOp $6 $6 - $8
+  IntOp $6 $6 / 2
+  IntOp $6 $6 + $2
+  System::Call 'user32::SetWindowPos(p $HWNDPARENT, p 0, i $5, i $6, i $7, i $8, i 0x0014) i'
+
   nsDialogs::Create 1018
   Pop $0
   ${If} $0 == error
     Abort
   ${EndIf}
-  ${NSD_CreateProgressBar} 16u 54u 90% 16u ""
-  Pop $ProgressBar
-  ${NSD_AddStyle} $ProgressBar ${PBS_MARQUEE}
+  ; 无百分比回传时，用原生静态控件绘制苔绿滚动色块，底轨取浅色主题活动色。
+  StrCpy $ProgressLeft 24
+  StrCpy $ProgressTop 34
+  StrCpy $ProgressHeight 10
+  IntOp $ProgressWidth $7 - 64
+  IntOp $ThumbWidth $ProgressWidth / 4
+  StrCpy $ProgressOffset 0
+  ${NSD_CreateLabel} $ProgressLeft $ProgressTop $ProgressWidth $ProgressHeight " "
+  Pop $ProgressTrack
+  ${If} $ProgressTrack == error
+    !insertmacro StopUpdate "$(ErrInstall)"
+  ${EndIf}
+  SetCtlColors $ProgressTrack 0x${UPDATER_TRACK} 0x${UPDATER_TRACK}
+  ${NSD_CreateLabel} $ProgressLeft $ProgressTop $ThumbWidth $ProgressHeight " "
+  Pop $ProgressThumb
+  ${If} $ProgressThumb == error
+    !insertmacro StopUpdate "$(ErrInstall)"
+  ${EndIf}
+  SetCtlColors $ProgressThumb 0x${UPDATER_ACCENT} 0x${UPDATER_ACCENT}
   ; 更新期间不提供向导导航或关闭入口，错误时由显式对话框退出。
   SendMessage $HWNDPARENT ${WM_SETTEXT} 0 "STR:$(UpdateTitle)"
   GetDlgItem $0 $HWNDPARENT 1037
@@ -117,13 +174,24 @@ Function UpdatePageCreate
   System::Call 'user32::GetSystemMenu(p $HWNDPARENT, i 0) p .r0'
   System::Call 'user32::EnableMenuItem(p r0, i 0xF060, i 1) i'
   System::Call 'user32::DrawMenuBar(p $HWNDPARENT) i'
+  ${NSD_CreateTimer} AnimateProgress 40
   ${NSD_CreateTimer} RunUpdate 50
   nsDialogs::Show
 FunctionEnd
 
+Function AnimateProgress
+  ; 固定速度循环移动色块，不把安装时长伪装成完成百分比。
+  IntOp $ProgressOffset $ProgressOffset + 5
+  IntOp $0 $ProgressWidth - $ThumbWidth
+  ${If} $ProgressOffset > $0
+    StrCpy $ProgressOffset 0
+  ${EndIf}
+  IntOp $0 $ProgressLeft + $ProgressOffset
+  System::Call 'user32::MoveWindow(p $ProgressThumb, i $0, i $ProgressTop, i $ThumbWidth, i $ProgressHeight, i 1) i'
+FunctionEnd
+
 Function RunUpdate
   ${NSD_KillTimer} RunUpdate
-  SendMessage $ProgressBar ${PBM_SETMARQUEE} 1 40
 
   ; 用定时器等待旧进程，保持进度条持续滚动并允许系统消息处理。
   System::Call 'kernel32::OpenProcess(i 0x00100000, i 0, i $OldPid) p .r0'
@@ -148,27 +216,24 @@ Function WaitForOldProcess
   ${If} $WaitTicks >= 300
     ${NSD_KillTimer} WaitForOldProcess
     System::Call 'kernel32::CloseHandle(p $OldHandle)'
-    MessageBox MB_ICONSTOP "$(ErrOldProcess)"
-    Quit
+    !insertmacro StopUpdate "$(ErrOldProcess)"
   ${EndIf}
 FunctionEnd
 
 Function StartInstall
   ; 固定缓存包与旧应用传入的已核验散列必须相同。
-  IfFileExists "$InstallerPath" +3 0
-    MessageBox MB_ICONSTOP "$(ErrMissing)"
-    Quit
+  ${IfNot} ${FileExists} "$InstallerPath"
+    !insertmacro StopUpdate "$(ErrMissing)"
+  ${EndIf}
   ${StdUtils.HashFile} $0 "SHA2-256" "$InstallerPath"
   ${If} $0 != $ExpectedHash
-    MessageBox MB_ICONSTOP "$(ErrHash)"
-    Quit
+    !insertmacro StopUpdate "$(ErrHash)"
   ${EndIf}
 
   ; ShellExecuteEx 返回安装器句柄；定时器轮询退出码，界面保持可刷新。
   ${StdUtils.ExecShellWaitEx} $0 $InstallerHandle "$InstallerPath" "open" "/S --updated"
   ${If} $0 != "ok"
-    MessageBox MB_ICONSTOP "$(ErrInstall)"
-    Quit
+    !insertmacro StopUpdate "$(ErrInstall)"
   ${EndIf}
   ${NSD_CreateTimer} WaitForInstall 200
 FunctionEnd
@@ -181,15 +246,13 @@ Function WaitForInstall
   ${NSD_KillTimer} WaitForInstall
   ${If} $0 != 0
     System::Call 'kernel32::CloseHandle(p $InstallerHandle)'
-    MessageBox MB_ICONSTOP "$(ErrInstall)"
-    Quit
+    !insertmacro StopUpdate "$(ErrInstall)"
   ${EndIf}
   System::Call 'kernel32::GetExitCodeProcess(p $InstallerHandle, *i .r0) i .r1'
   System::Call 'kernel32::CloseHandle(p $InstallerHandle)'
   ${If} $1 == 0
   ${OrIf} $0 != 0
-    MessageBox MB_ICONSTOP "$(ErrInstall)"
-    Quit
+    !insertmacro StopUpdate "$(ErrInstall)"
   ${EndIf}
 
   ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\61d817f5-a255-522b-af04-cfe67c81ef75" "DisplayVersion"
@@ -197,26 +260,24 @@ Function WaitForInstall
     ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\61d817f5-a255-522b-af04-cfe67c81ef75" "DisplayVersion"
   ${EndIf}
   ${If} $0 != $TargetVersion
-    MessageBox MB_ICONSTOP "$(ErrVersion)"
-    Quit
+    !insertmacro StopUpdate "$(ErrVersion)"
   ${EndIf}
   ReadRegStr $0 HKCU "Software\61d817f5-a255-522b-af04-cfe67c81ef75" "InstallLocation"
   ${If} $0 == ""
     ReadRegStr $0 HKLM "Software\61d817f5-a255-522b-af04-cfe67c81ef75" "InstallLocation"
   ${EndIf}
   ${If} $0 == ""
-    MessageBox MB_ICONSTOP "$(ErrMissingApp)"
-    Quit
+    !insertmacro StopUpdate "$(ErrMissingApp)"
   ${EndIf}
-  IfFileExists "$0\NovelForge.exe" +3 0
-    MessageBox MB_ICONSTOP "$(ErrMissingApp)"
-    Quit
+  ${IfNot} ${FileExists} "$0\NovelForge.exe"
+    !insertmacro StopUpdate "$(ErrMissingApp)"
+  ${EndIf}
   ClearErrors
   Exec '"$0\NovelForge.exe"'
   ${If} ${Errors}
-    MessageBox MB_ICONSTOP "$(ErrLaunch)"
+    !insertmacro StopUpdate "$(ErrLaunch)"
   ${EndIf}
-  Quit
+  System::Call 'kernel32::ExitProcess(i 0)'
 FunctionEnd
 
 Section
