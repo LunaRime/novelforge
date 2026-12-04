@@ -27,6 +27,9 @@ LoadLanguageFile "${NSISDIR}\Contrib\Language files\Russian.nlf"
 LangString ErrParams 2052 "更新参数无效，请在应用中重新下载。"
 LangString ErrParams 1033 "Invalid update request. Download the update again in NovelForge."
 LangString ErrParams 1049 "Неверный запрос обновления. Загрузите обновление снова в NovelForge."
+LangString UpdateTitle ${LANG_SIMPCHINESE} "NovelForge 正在更新"
+LangString UpdateTitle ${LANG_ENGLISH} "Updating NovelForge"
+LangString UpdateTitle ${LANG_RUSSIAN} "Обновление NovelForge"
 LangString ErrOldProcess ${LANG_SIMPCHINESE} "旧版程序未能退出，更新已停止。"
 LangString ErrOldProcess ${LANG_ENGLISH} "NovelForge did not close. The update has stopped."
 LangString ErrOldProcess ${LANG_RUSSIAN} "NovelForge не закрылся. Обновление остановлено."
@@ -96,6 +99,15 @@ Function UpdatePageCreate
   Pop $ProgressBar
   ${NSD_AddStyle} $ProgressBar ${PBS_MARQUEE}
   ; 更新期间不提供向导导航或关闭入口，错误时由显式对话框退出。
+  SendMessage $HWNDPARENT ${WM_SETTEXT} 0 "STR:$(UpdateTitle)"
+  GetDlgItem $0 $HWNDPARENT 1037
+  ShowWindow $0 ${SW_HIDE}
+  GetDlgItem $0 $HWNDPARENT 1038
+  ShowWindow $0 ${SW_HIDE}
+  GetDlgItem $0 $HWNDPARENT 1028
+  ShowWindow $0 ${SW_HIDE}
+  GetDlgItem $0 $HWNDPARENT 1035
+  ShowWindow $0 ${SW_HIDE}
   GetDlgItem $0 $HWNDPARENT 1
   ShowWindow $0 ${SW_HIDE}
   GetDlgItem $0 $HWNDPARENT 2
@@ -104,6 +116,7 @@ Function UpdatePageCreate
   ShowWindow $0 ${SW_HIDE}
   System::Call 'user32::GetSystemMenu(p $HWNDPARENT, i 0) p .r0'
   System::Call 'user32::EnableMenuItem(p r0, i 0xF060, i 1) i'
+  System::Call 'user32::DrawMenuBar(p $HWNDPARENT) i'
   ${NSD_CreateTimer} RunUpdate 50
   nsDialogs::Show
 FunctionEnd

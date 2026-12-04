@@ -13,7 +13,7 @@
 
 - [x] 编译器与插件使用 electron-builder 锁定的 NSIS 缓存；2026-12-04 的 0.1.14 Windows 完整构建与 `verify-packed-app` 通过，两份版本清单无 diff。更新器仅位于 `resources/NovelForgeUpdater.exe`，安装包归档可列出该文件，`app.asar` 中无生成目录。
 - [x] 已实现独立 `NovelForgeUpdater.exe`：品牌图标、滚动进度条和无关闭入口；固定缓存包复核 SHA-256，定时器等待旧 PID 和安装器句柄；核对退出码、卸载登记版本与新版程序后启动。`/WX` 编译通过；实际界面和进程交接留待模块 C 真机验收。
-- [x] `scripts/build-updater.cjs` 被 Windows 构建调用，生成物经 `extraResources` 分发且被 Git 忽略。0.1.14 包内更新器 111,627 字节，SHA-256 `15536c56948ea9e9ff97ba5c7d6084ed314f6b587e2de0b6587d38366d0f21be`，与生成物一致。
+- [x] `scripts/build-updater.cjs` 被 Windows 构建调用，生成物经 `extraResources` 分发且被 Git 忽略。最终 0.1.14/0.1.15 包内更新器均为 111,730 字节，SHA-256 `b455d008b08316eb7c6594153e073e4ddf99687a4f034abab40bd54dbb12e051`，与生成物一致；最终窗口增加三语更新标题，隐藏向导说明与导航控件。
 
 ## 模块 B：旧应用交接
 
@@ -22,6 +22,6 @@
 
 ## 模块 C：联合验收与回写
 
-- [ ] 完整本地质量门禁及 Windows 同次构建资产审计；任何失败记 × 后修复，暂不触发远端 CI。
+- [x] 2026-12-04 本地 `typecheck`、`lint`、`typecheck:core`、`check:boundaries`、`test:contracts`（102 条）通过。完整测试首次与其他门禁并行运行：**×** `file-project-editor-controller` 单条达到 20 秒超时（其余 4427 条通过）；单独复跑该条 2.46 秒通过，随后串行完整测试 4428 通过、2 跳过。0.1.14/0.1.15 Windows 完整构建、ASAR 审计、安装包/blockmap/便携包清单核验均通过；两份版本清单无 diff。暂未触发远端 CI。
 - [ ] 编制新的独立更新器 Windows 真机文档并获得 `computer-use` 批准，验证实际应用内点击、两个进程、独立 UI、安装后新版重启、隔离作品和最终本机恢复。
 - [ ] 将实测结果回写 04/05/06 与本页；阶段完成后按作者要求同步主项目文件夹，U1 整体完成才统一进行远端 CI/CodeQL。
