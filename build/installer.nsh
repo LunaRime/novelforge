@@ -37,7 +37,37 @@ ManifestDPIAwareness "PerMonitorV2"
   ; 手动打开安装包才显示快捷方式选择；更新时只保留进度页。
   !macro customPageAfterChangeDir
     Page custom DesktopShortcutPageCreate DesktopShortcutPageLeave
+    ; 只挂在接下来的安装进度页；手动安装仍显示完整向导控件。
+    !define MUI_PAGE_CUSTOMFUNCTION_SHOW UpdateProgressPageShow
   !macroend
+
+  Function UpdateProgressPageShow
+    ${GetParameters} $0
+    ${GetOptions} $0 "--updated" $1
+    ${If} ${Errors}
+      Return
+    ${EndIf}
+
+    ; 该函数在 MUI 声明变量前编译，用标准控件 ID 获取窗口句柄。
+    ; 只隐藏说明与导航；真实解包进度条 1004 不动。
+    GetDlgItem $0 $HWNDPARENT 1037
+    ShowWindow $0 ${SW_HIDE}
+    GetDlgItem $0 $HWNDPARENT 1038
+    ShowWindow $0 ${SW_HIDE}
+    GetDlgItem $0 $HWNDPARENT 1256
+    ShowWindow $0 ${SW_HIDE}
+    GetDlgItem $0 $HWNDPARENT 3
+    ShowWindow $0 ${SW_HIDE}
+    GetDlgItem $0 $HWNDPARENT 1
+    ShowWindow $0 ${SW_HIDE}
+    GetDlgItem $0 $HWNDPARENT 2
+    ShowWindow $0 ${SW_HIDE}
+    FindWindow $0 "#32770" "" $HWNDPARENT
+    GetDlgItem $1 $0 1006
+    ShowWindow $1 ${SW_HIDE}
+    GetDlgItem $1 $0 1027
+    ShowWindow $1 ${SW_HIDE}
+  FunctionEnd
 
   Function DesktopShortcutPageCreate
     ; 此函数也会被卸载器生成阶段解析，使用无插件的参数读取避免编译期依赖。
