@@ -131,6 +131,11 @@ it('恢复入口只导出安装回执关联的快照，并拒绝作品目录内�
 /** 安装控制器测试保留真实窗口与 IPC 状态机，仅模拟进程和数据库边界。 */
 function prepareInstallTest(): void {
   vi.spyOn(fs, 'existsSync').mockReturnValue(true)
+  vi.spyOn(fs, 'readFileSync').mockReturnValue(Buffer.from('verified-updater'))
+  vi.spyOn(fs, 'statSync').mockReturnValue({ isFile: () => true } as fs.Stats)
+  vi.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined)
+  vi.spyOn(fs, 'rmSync').mockImplementation(() => undefined)
+  vi.spyOn(fs, 'renameSync').mockImplementation(() => undefined)
   vi.spyOn(globalThis, 'setTimeout').mockImplementation(() => 0 as unknown as NodeJS.Timeout)
   vi.spyOn(globalThis, 'setInterval').mockImplementation(() => 0 as unknown as NodeJS.Timeout)
   windows.push({ isDestroyed: () => false, webContents: { id: 1, isDestroyed: () => false, send: vi.fn() } })
@@ -280,8 +285,8 @@ describe('安装前缓存失效后的恢复', () => {
   })
 })
 
-describe('安装器启动与数据库连接交接', () => {
-  it('启动安装器前关闭项目连接，取消安装后恢复同一作品连接', async () => {
+describe('独立更新器启动与数据库连接交接', () => {
+  it('启动更新器前关闭项目连接，更新器提前退出后恢复同一作品连接', async () => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
     const arch = Object.getOwnPropertyDescriptor(process, 'arch')!
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
@@ -297,8 +302,9 @@ describe('安装器启动与数据库连接交接', () => {
       })
       registerUpdateController()
       expect(await handlers.get('update:install')!()).toEqual({ success: true })
-      expect(spawnMock).toHaveBeenCalledWith(expect.stringMatching(/NovelForge-Verified-Installer\.exe$/),
-        ['--updated'], expect.objectContaining({ detached: true, windowsHide: true }))
+      expect(spawnMock).toHaveBeenCalledWith(expect.stringMatching(/NovelForgeUpdater\.exe$/),
+        [`--sha256=${'a'.repeat(64)}`, '--version=0.1.8', `--old-pid=${process.pid}`],
+        expect.objectContaining({ detached: true, windowsHide: false }))
       expect(closeDatabaseMock).toHaveBeenCalledWith('project-a', projectDatabase.db)
       child.emit('exit', 0)
       expect(initDatabaseMock).toHaveBeenCalledOnce()
@@ -311,7 +317,7 @@ describe('安装器启动与数据库连接交接', () => {
     }
   })
 
-  it('安装器仍运行时主动退出旧程序，让更新页完成替换', async () => {
+  it('更新器仍运行时主动退出旧程序，让独立进程完成替换', async () => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
     const arch = Object.getOwnPropertyDescriptor(process, 'arch')!
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
@@ -336,7 +342,7 @@ describe('安装器启动与数据库连接交接', () => {
     }
   })
 
-  it('安装器进程启动失败后恢复数据库并记录失败回执', async () => {
+  it('更新器进程启动失败后恢复数据库并记录失败回执', async () => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
     const arch = Object.getOwnPropertyDescriptor(process, 'arch')!
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
@@ -354,6 +360,44 @@ describe('安装器启动与数据库连接交接', () => {
       expect(initDatabaseMock).toHaveBeenCalledWith('project-a')
       expect(connectionState.open).toBe(true)
       expect(advanceAttemptMock).toHaveBeenCalledWith(expect.stringMatching(/updates$/), 'attempt', 'launch-failed')
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      Object.defineProperty(process, 'arch', arch)
+    }
+  })
+
+  it('独立更新器复制后散列变化时拒绝启动并恢复数据库', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const arch = Object.getOwnPropertyDescriptor(process, 'arch')!
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    Object.defineProperty(process, 'arch', { value: 'x64', configurable: true })
+    try {
+      prepareInstallTest()
+      vi.mocked(fs.readFileSync).mockReturnValueOnce(Buffer.from('verified-updater'))
+        .mockReturnValueOnce(Buffer.from('damaged-updater'))
+      registerUpdateController()
+      expect(await handlers.get('update:install')!()).toMatchObject({ success: false, error: '独立更新器复制校验失败' })
+      expect(spawnMock).not.toHaveBeenCalled()
+      expect(connectionState.open).toBe(true)
+      expect(advanceAttemptMock).toHaveBeenCalledWith(expect.stringMatching(/updates$/), 'attempt', 'launch-failed')
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      Object.defineProperty(process, 'arch', arch)
+    }
+  })
+
+  it('安装包散列参数格式无效时拒绝启动更新器', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const arch = Object.getOwnPropertyDescriptor(process, 'arch')!
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    Object.defineProperty(process, 'arch', { value: 'x64', configurable: true })
+    try {
+      prepareInstallTest()
+      readVerifiedInstallerMock.mockResolvedValue({ ...receipt, digest: 'sha256:invalid' })
+      registerUpdateController()
+      expect(await handlers.get('update:install')!()).toMatchObject({ success: false, error: '安装包散列格式无效' })
+      expect(spawnMock).not.toHaveBeenCalled()
+      expect(connectionState.open).toBe(true)
     } finally {
       Object.defineProperty(process, 'platform', platform)
       Object.defineProperty(process, 'arch', arch)

@@ -21,6 +21,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs'
+import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import {
   LAUNCH_INSTALLER_NAME, readPendingInstaller, readVerifiedInstaller, recordPendingInstaller,
@@ -49,6 +50,8 @@ import type { GlobalConfig, UpdateInfo, UpdateProgressInfo } from '../../src/sha
 const GITHUB_API_RELEASES = 'https://api.github.com/repos/LunaRime/novelforge/releases'
 const UPDATE_DIR = path.join(NOVELFORGE_HOME, 'updates')
 const LAUNCH_INSTALLER_PATH = path.join(UPDATE_DIR, LAUNCH_INSTALLER_NAME)
+const UPDATER_NAME = 'NovelForgeUpdater.exe'
+const LAUNCH_UPDATER_PATH = path.join(UPDATE_DIR, UPDATER_NAME)
 
 /** 启动后首次检查的延迟（避免拖慢启动） */
 const STARTUP_CHECK_DELAY_MS = 10_000
@@ -286,14 +289,34 @@ async function downloadInstaller(
 
 // ===== 安装 =====
 
-/** 只执行固定缓存路径的已核验副本；发布元数据不能决定命令路径。 */
-function runInstaller(restoreConnection: () => void): Promise<void> {
+/** 只启动固定缓存路径的独立更新器；发布元数据不能决定命令路径。 */
+function runInstaller(restoreConnection: () => void, version: string, digest: string): Promise<void> {
   if (!fs.existsSync(LAUNCH_INSTALLER_PATH)) {
     throw new Error(`安装包不存在: ${LAUNCH_INSTALLER_PATH}`)
   }
+  // 更新器从安装目录复制到用户缓存后运行，旧安装目录才能在进程存活期间被覆盖。
+  const digestHex = digest.startsWith('sha256:') ? digest.slice(7) : digest
+  if (!/^[a-f0-9]{64}$/i.test(digestHex)) throw new Error('安装包散列格式无效')
+  const bundledUpdater = path.join(process.resourcesPath ?? path.join(process.cwd(), 'build', 'generated'), UPDATER_NAME)
+  const source = fs.readFileSync(bundledUpdater)
+  if (source.length === 0 || !fs.statSync(bundledUpdater).isFile()) throw new Error('独立更新器文件无效')
+  const temporary = `${LAUNCH_UPDATER_PATH}.${process.pid}.tmp`
+  try {
+    fs.writeFileSync(temporary, source, { flag: 'wx' })
+    const copied = fs.readFileSync(temporary)
+    if (createHash('sha256').update(source).digest('hex') !== createHash('sha256').update(copied).digest('hex')) {
+      throw new Error('独立更新器复制校验失败')
+    }
+    fs.rmSync(LAUNCH_UPDATER_PATH, { force: true })
+    fs.renameSync(temporary, LAUNCH_UPDATER_PATH)
+  } finally {
+    fs.rmSync(temporary, { force: true })
+  }
   return new Promise((resolve, reject) => {
-    // --updated 让 NSIS 沿用原安装位置并跳过手动安装选项，只显示定制进度页。
-    const child = spawn(LAUNCH_INSTALLER_PATH, ['--updated'], { detached: true, stdio: 'ignore', windowsHide: true })
+    // 独立更新器只接收身份参数；它自行复核固定缓存安装包并在安装完成后重启新版。
+    const child = spawn(LAUNCH_UPDATER_PATH,
+      [`--sha256=${digestHex}`, `--version=${version}`, `--old-pid=${process.pid}`],
+      { detached: true, stdio: 'ignore', windowsHide: false })
     let spawned = false
     child.once('spawn', () => {
       spawned = true
@@ -309,7 +332,7 @@ function runInstaller(restoreConnection: () => void): Promise<void> {
     child.once('exit', () => {
       if (!spawned) return
       installerLaunched = false
-      // 安装器取消且旧应用仍在运行时，先恢复数据库连接，再允许窗口继续写入。
+      // 更新器提前退出且旧应用仍在运行时，先恢复数据库连接，再允许窗口继续写入。
       if (BrowserWindow.getAllWindows().some(win => !win.isDestroyed())) {
         try { restoreConnection() } catch (error) {
           sendStatusToRenderer('error', null, safeErrorMessage(error))
@@ -544,7 +567,7 @@ export function registerUpdateController(): void {
         return { success: false, error }
       }
       await stageVerifiedInstaller(UPDATE_DIR, lastReceipt)
-      // 复制与复验可能耗时；再次检查新窗口及在途写入，失败时不启动安装器。
+      // 复制与复验可能耗时；再次检查新窗口及在途写入，失败时不启动更新器。
       const finalBlocked = preparationError(await prepareForUpdate())
       if (finalBlocked) {
         setLearningInstallPreparing(false)
@@ -554,7 +577,7 @@ export function registerUpdateController(): void {
       // 先生成并校验 SQLite 一致性副本；失败时不登记安装尝试，也不启动安装器。
       const { prepareProjectSnapshotForUpdate } = await import('../update/project-snapshot-adapter')
       const projectSnapshot = await prepareProjectSnapshotForUpdate()
-      // 副本和安装尝试均先落盘，断电后仍能分辨“已启动安装器”与“新版已启动”。
+      // 副本和安装尝试均先落盘，断电后仍能分辨“已启动更新器”与“新版已启动”。
       const attempt = await beginUpdateAttempt(UPDATE_DIR, app.getVersion(), lastReceipt.version, lastReceipt.digest,
         projectSnapshot ?? undefined)
       const database = await import('../database')
@@ -573,10 +596,10 @@ export function registerUpdateController(): void {
         if (projectSnapshot && (openProjectPath !== projectSnapshot.projectPath || !openProjectDb)) {
           throw new Error('project-changed-before-update-close')
         }
-        // 严格检查同一连接的 WAL checkpoint，并等待向量连接关闭后才启动安装器。
+        // 严格检查同一连接的 WAL checkpoint，并等待向量连接关闭后才启动更新器。
         await database.closeProjectDatabaseForUpdate(openProjectPath, openProjectDb)
         closedForUpdate = Boolean(openProjectDb)
-        await runInstaller(restoreConnection)
+        await runInstaller(restoreConnection, lastReceipt.version, lastReceipt.digest)
       } catch (error) {
         if (!database.getProjectDb() && openProjectPath) {
           closedForUpdate = true
@@ -592,11 +615,11 @@ export function registerUpdateController(): void {
         })
         throw error
       }
-      // 等“已启动”回执写入结束再回复；写失败只记日志，安装器已启动，不能假称可撤销。
+      // 等“已启动”回执写入结束再回复；写失败只记日志，更新器已启动，不能假称可撤销。
       await advanceUpdateAttempt(UPDATE_DIR, attempt.attemptId, 'launched').catch(error => {
         logger.error('Update', safeErrorMessage(error))
       })
-      // 安装器提前退出（如取消提权）时保留旧窗口，由退出回调恢复数据库连接。
+      // 更新器提前退出时保留旧窗口，由退出回调恢复数据库连接。
       setTimeout(() => {
         if (installerLaunched) app.quit()
       }, 500)
