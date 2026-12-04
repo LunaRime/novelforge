@@ -85,3 +85,4 @@ scripts/font-char-set.txt
 # 离线 Python 实验的字节码缓存
 __pycache__/
 *.pyc
+build/generated/
