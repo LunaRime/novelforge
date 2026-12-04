@@ -56,6 +56,13 @@ ManifestDPIAwareness "PerMonitorV2"
     ShowWindow $0 ${SW_HIDE}
     GetDlgItem $0 $HWNDPARENT 1256
     ShowWindow $0 ${SW_HIDE}
+    ; 同时隐藏脚注背景和分隔线，避免仅隐藏文字后仍有可见残留。
+    GetDlgItem $0 $HWNDPARENT 1028
+    ShowWindow $0 ${SW_HIDE}
+    GetDlgItem $0 $HWNDPARENT 1035
+    ShowWindow $0 ${SW_HIDE}
+    GetDlgItem $0 $HWNDPARENT 1045
+    ShowWindow $0 ${SW_HIDE}
     GetDlgItem $0 $HWNDPARENT 3
     ShowWindow $0 ${SW_HIDE}
     GetDlgItem $0 $HWNDPARENT 1
