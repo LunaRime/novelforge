@@ -43,6 +43,12 @@ LangString ErrHash ${LANG_RUSSIAN} "Проверка установщика не
 LangString ErrInstall ${LANG_SIMPCHINESE} "安装未完成，安装包与备份已保留。"
 LangString ErrInstall ${LANG_ENGLISH} "Installation did not finish. The installer and backup were kept."
 LangString ErrInstall ${LANG_RUSSIAN} "Установка не завершена. Установщик и резервная копия сохранены."
+LangString ErrInstallTimeout ${LANG_SIMPCHINESE} "安装等待超时。安装器可能仍在后台运行；请待其结束后手动检查。安装包与备份已保留。"
+LangString ErrInstallTimeout ${LANG_ENGLISH} "Installation timed out. The installer may still be running. Check it after it exits; the installer and backup were kept."
+LangString ErrInstallTimeout ${LANG_RUSSIAN} "Превышено время ожидания установки. Установщик может ещё работать. Проверьте его после завершения; установщик и копия сохранены."
+LangString ErrScope ${LANG_SIMPCHINESE} "安装范围不明确，请手动检查现有安装后重试。"
+LangString ErrScope ${LANG_ENGLISH} "The installation scope is ambiguous. Check existing installations before retrying."
+LangString ErrScope ${LANG_RUSSIAN} "Область установки не определена. Проверьте существующие установки и повторите попытку."
 LangString ErrVersion ${LANG_SIMPCHINESE} "新版版本核对失败，请手动检查安装。"
 LangString ErrVersion ${LANG_ENGLISH} "The installed version could not be verified. Check the installation."
 LangString ErrVersion ${LANG_RUSSIAN} "Не удалось проверить установленную версию. Проверьте установку."
@@ -74,6 +80,8 @@ Var InstallerPath
 Var OldHandle
 Var InstallerHandle
 Var WaitTicks
+Var InstallWaitTicks
+Var InstallScope
 
 Function .onInit
   ; 参数只携带身份与散列；安装包路径由更新器固定，不接受外部命令。
@@ -96,6 +104,18 @@ Function .onInit
     Abort
   ${EndIf}
   StrCpy $InstallerPath "$PROFILE\.novelforge\updates\NovelForge-Verified-Installer.exe"
+  ; 两种安装登记同时存在时，静默安装器也无法唯一选范围，先拒绝以免覆盖或启动错误副本。
+  ReadRegStr $0 HKCU "Software\61d817f5-a255-522b-af04-cfe67c81ef75" "InstallLocation"
+  ReadRegStr $1 HKLM "Software\61d817f5-a255-522b-af04-cfe67c81ef75" "InstallLocation"
+  ${If} $0 != ""
+  ${AndIf} $1 == ""
+    StrCpy $InstallScope "user"
+  ${ElseIf} $1 != ""
+  ${AndIf} $0 == ""
+    StrCpy $InstallScope "machine"
+  ${Else}
+    !insertmacro StopUpdate "$(ErrScope)"
+  ${EndIf}
 FunctionEnd
 
 Function .onUserAbort
@@ -243,12 +263,21 @@ Function StartInstall
   ${EndIf}
   StrCpy $InstallerHandle $InstallerHandle "" 6
   StrCpy $InstallerHandle "0x$InstallerHandle"
+  StrCpy $InstallWaitTicks 0
   ${NSD_CreateTimer} WaitForInstall 200
 FunctionEnd
 
 Function WaitForInstall
   System::Call 'kernel32::WaitForSingleObject(p $InstallerHandle, i 0) i .r0'
   ${If} $0 == 258
+    IntOp $InstallWaitTicks $InstallWaitTicks + 1
+    ; 200 ms × 4500 次约 15 分钟；超时后把仍在运行的安装器留给系统完成或人工处理。
+    ${If} $InstallWaitTicks >= 4500
+      ; 仅结束更新器的等待；不强杀可能正在写盘的安装器，也不启动未经核对的新版。
+      ${NSD_KillTimer} WaitForInstall
+      System::Call 'kernel32::CloseHandle(p $InstallerHandle)'
+      !insertmacro StopUpdate "$(ErrInstallTimeout)"
+    ${EndIf}
     Return
   ${EndIf}
   ${NSD_KillTimer} WaitForInstall
@@ -263,15 +292,17 @@ Function WaitForInstall
     !insertmacro StopUpdate "$(ErrInstall)"
   ${EndIf}
 
-  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\61d817f5-a255-522b-af04-cfe67c81ef75" "DisplayVersion"
-  ${If} $0 == ""
+  ${If} $InstallScope == "user"
+    ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\61d817f5-a255-522b-af04-cfe67c81ef75" "DisplayVersion"
+  ${Else}
     ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\61d817f5-a255-522b-af04-cfe67c81ef75" "DisplayVersion"
   ${EndIf}
   ${If} $0 != $TargetVersion
     !insertmacro StopUpdate "$(ErrVersion)"
   ${EndIf}
-  ReadRegStr $0 HKCU "Software\61d817f5-a255-522b-af04-cfe67c81ef75" "InstallLocation"
-  ${If} $0 == ""
+  ${If} $InstallScope == "user"
+    ReadRegStr $0 HKCU "Software\61d817f5-a255-522b-af04-cfe67c81ef75" "InstallLocation"
+  ${Else}
     ReadRegStr $0 HKLM "Software\61d817f5-a255-522b-af04-cfe67c81ef75" "InstallLocation"
   ${EndIf}
   ${If} $0 == ""
