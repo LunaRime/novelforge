@@ -154,8 +154,14 @@ export async function onProjectOpened(): Promise<void> {
     return
   }
   if (useProjectStore.getState().projectSession !== projectSession) return
-  // 主进程再次核对实际项目库和安装尝试身份；回执失败不撤销已打开的作品。
-  void ipc.invoke('update:project-ready', project.path).catch(error => console.warn('[Update] 项目健康回执失败:', error))
+  // 自动打开作品可能早于 App 的启动回执；先确认配置和渲染层，再报告项目健康。
+  // 回执仍由主进程复核实际项目库与安装尝试身份，失败不撤销已打开的作品。
+  void (async () => {
+    await ipc.invoke('config:get')
+    await ipc.invoke('update:renderer-ready')
+    if (useProjectStore.getState().projectSession !== projectSession) return
+    await ipc.invoke('update:project-ready', project.path)
+  })().catch(error => console.warn('[Update] 项目健康回执失败:', error))
 
   console.log('[ProjectService] 项目数据加载完成:', project.path)
 }
