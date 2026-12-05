@@ -5,7 +5,7 @@ const { calls, restore, hydrate, project, invoke } = vi.hoisted(() => ({
   restore: vi.fn(async () => null),
   hydrate: vi.fn(async () => {}),
   project: { currentProject: { path: 'project-a' }, projectSession: 1 },
-  invoke: vi.fn(async (..._args: unknown[]): Promise<unknown> => undefined),
+  invoke: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
 }))
 vi.mock('../shared/event-bus', () => ({ globalEventBus: { emit: () => { calls.push('event') } } }))
 vi.mock('../stores/project-store', () => ({ useProjectStore: { getState: () => project } }))
