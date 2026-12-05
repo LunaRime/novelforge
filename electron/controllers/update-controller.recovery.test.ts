@@ -420,3 +420,22 @@ it('项目健康回执只接受目标版本与同一已恢复数据库', async (
   expect(await ready({}, 'project-a')).toEqual({ acknowledged: true })
   expect(advanceAttemptMock).toHaveBeenCalledWith(expect.stringMatching(/updates$/), 'attempt', 'project-ready')
 })
+
+it('并发启动回执只推进一次，已完成阶段的重试不回退', async () => {
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(() => 0 as unknown as NodeJS.Timeout)
+  vi.spyOn(globalThis, 'setInterval').mockImplementation(() => 0 as unknown as NodeJS.Timeout)
+  readPendingInstallerMock.mockResolvedValue(null)
+  readAttemptMock.mockResolvedValue({ phase: 'launched', targetVersion: '0.1.7', attemptId: 'attempt' })
+  let finish!: (value: unknown) => void
+  advanceAttemptMock.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+  registerUpdateController()
+  const ready = handlers.get('update:renderer-ready')! as () => Promise<{ acknowledged: boolean }>
+  const first = ready()
+  const second = ready()
+  await vi.waitFor(() => expect(advanceAttemptMock).toHaveBeenCalledTimes(1))
+  finish({ phase: 'renderer-ready' })
+  expect(await Promise.all([first, second])).toEqual([{ acknowledged: true }, { acknowledged: true }])
+  readAttemptMock.mockResolvedValue({ phase: 'project-ready', targetVersion: '0.1.7', attemptId: 'attempt' })
+  expect(await ready()).toEqual({ acknowledged: true })
+  expect(advanceAttemptMock).toHaveBeenCalledTimes(1)
+})

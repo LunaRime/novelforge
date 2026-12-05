@@ -646,12 +646,23 @@ export function registerUpdateController(): void {
     error: currentError ?? undefined,
   }))
 
-  guardedHandle('update:renderer-ready', async () => {
-    const attempt = await readUpdateAttempt(UPDATE_DIR)
-    if (!attempt || (attempt.phase !== 'launching' && attempt.phase !== 'launched') ||
-      app.getVersion() !== attempt.targetVersion) return { acknowledged: false }
-    await advanceUpdateAttempt(UPDATE_DIR, attempt.attemptId, 'renderer-ready')
-    return { acknowledged: true }
+  let rendererReadyInFlight: Promise<{ acknowledged: boolean }> | null = null
+  guardedHandle('update:renderer-ready', () => {
+    // 多窗口和项目入口可能同时回报启动；共享一次写入，避免旧阶段覆盖 project-ready。
+    if (rendererReadyInFlight) return rendererReadyInFlight
+    rendererReadyInFlight = (async () => {
+      try {
+        const attempt = await readUpdateAttempt(UPDATE_DIR)
+        if (!attempt || app.getVersion() !== attempt.targetVersion) return { acknowledged: false }
+        if (attempt.phase === 'renderer-ready' || attempt.phase === 'project-ready') return { acknowledged: true }
+        if (attempt.phase !== 'launching' && attempt.phase !== 'launched') return { acknowledged: false }
+        await advanceUpdateAttempt(UPDATE_DIR, attempt.attemptId, 'renderer-ready')
+        return { acknowledged: true }
+      } finally {
+        rendererReadyInFlight = null
+      }
+    })()
+    return rendererReadyInFlight
   })
 
   guardedHandle('update:project-ready', async (_event, projectPath: string) => {
