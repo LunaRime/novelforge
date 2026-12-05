@@ -6,6 +6,33 @@ import { describe, expect, it } from 'vitest'
 import { createProjectUpdateSnapshot, exportProjectUpdateSnapshot } from './project-snapshot'
 
 describe('升级前 SQLite 一致性副本', () => {
+  it('发布前复核独立快照并移除备份临时侧文件', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'nf-update-standalone-'))
+    const source = new DatabaseSync(path.join(root, 'project.db'))
+    try {
+      source.exec("CREATE TABLE drafts(body TEXT); INSERT INTO drafts VALUES ('保留的正文')")
+      const directory = path.join(root, 'snapshots')
+      const verified: string[] = []
+      const snapshot = await createProjectUpdateSnapshot({
+        backup: async destination => {
+          await backup(source, destination)
+          await writeFile(`${destination}-wal`, '')
+          await writeFile(`${destination}-shm`, '')
+        },
+        pragma: () => [{ busy: 0 }],
+      }, root, directory, file => {
+        const copy = new DatabaseSync(file, { readOnly: true })
+        try { expect(copy.prepare('SELECT body FROM drafts').get()).toEqual({ body: '保留的正文' }) }
+        finally { copy.close() }
+        verified.push(file)
+      }, () => true)
+      expect(verified).toContain(path.join(directory, snapshot.fileName))
+      expect((await readdir(directory)).sort()).toEqual([
+        snapshot.fileName, snapshot.fileName.replace(/\.db$/, '.json'),
+      ].sort())
+    } finally { source.close(); await rm(root, { recursive: true, force: true }) }
+  })
+
   it('包含尚在 WAL 中的已提交内容，并留下可核验清单', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'nf-update-snapshot-'))
     const source = new DatabaseSync(path.join(root, 'project.db'))
