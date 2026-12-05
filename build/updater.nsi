@@ -230,11 +230,19 @@ Function StartInstall
     !insertmacro StopUpdate "$(ErrHash)"
   ${EndIf}
 
-  ; ShellExecuteEx 返回安装器句柄；定时器轮询退出码，界面保持可刷新。
+  ; 插件返回 hProc:HEX 令牌；转为 Win32 数值句柄后由定时器轮询，界面才能持续刷新。
   ${StdUtils.ExecShellWaitEx} $0 $InstallerHandle "$InstallerPath" "open" "/S --updated"
   ${If} $0 != "ok"
     !insertmacro StopUpdate "$(ErrInstall)"
   ${EndIf}
+  StrLen $1 $InstallerHandle
+  StrCpy $0 $InstallerHandle 6
+  ${If} $1 != 14
+  ${OrIf} $0 != "hProc:"
+    !insertmacro StopUpdate "$(ErrInstall)"
+  ${EndIf}
+  StrCpy $InstallerHandle $InstallerHandle "" 6
+  StrCpy $InstallerHandle "0x$InstallerHandle"
   ${NSD_CreateTimer} WaitForInstall 200
 FunctionEnd
 
