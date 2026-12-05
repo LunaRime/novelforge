@@ -50,5 +50,5 @@
 
 复审又指出两项合并前缺口，现有 R0–R4 只证明单用户安装正常路径，修正前不得把它当作最终合并候选：
 
-- [ ] 独立更新器在读取 HKLM 安装位置和卸载版本前切到 64 位注册表视图，与 x64 安装器保持一致。
+- [x] 独立更新器在读取 HKLM 安装位置和卸载版本前切到 64 位注册表视图，与 x64 安装器保持一致；electron-builder 锁定 NSIS 模板的 x64 `SetRegView 64` 已逐行核对，独立更新器 `/WX` 编译通过，新生成物 112,603 字节、SHA-256 `d91e7903082e475c2e28c81fc7c79b56dbe174b61e9adf9625b1871ce836dcf9`。机器范围真机安装未执行。
 - [x] 多窗口或重复启动回执共享一次 `renderer-ready` 写入；已达到 `renderer-ready`/`project-ready` 的重复回执幂等。并发回归先复现两次写入，修复后 `update-controller.recovery.test.ts` 13/13、`typecheck` 通过；待新候选正常交接复核。

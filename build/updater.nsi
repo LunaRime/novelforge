@@ -104,6 +104,8 @@ Function .onInit
     Abort
   ${EndIf}
   StrCpy $InstallerPath "$PROFILE\.novelforge\updates\NovelForge-Verified-Installer.exe"
+  ; x64 安装器用 64 位注册表视图写入安装位置；独立更新器必须读取同一视图。
+  SetRegView 64
   ; 两种安装登记同时存在时，静默安装器也无法唯一选范围，先拒绝以免覆盖或启动错误副本。
   ReadRegStr $0 HKCU "Software\61d817f5-a255-522b-af04-cfe67c81ef75" "InstallLocation"
   ReadRegStr $1 HKLM "Software\61d817f5-a255-522b-af04-cfe67c81ef75" "InstallLocation"
