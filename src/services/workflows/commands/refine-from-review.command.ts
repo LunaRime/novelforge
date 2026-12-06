@@ -4,8 +4,10 @@ import { useProjectStore } from '../../../stores/project-store'
 import { getPromptTemplate } from '../../prompt-templates'
 import { ChapterPromptBuilder } from '../../prompts/prompt-builder'
 import { computeTextStats } from '../../text-stats'
-import { captureDraftProject } from '../../draft-index'
+import { captureDraftProject, draftIdFromPath } from '../../draft-index'
 import { persistWorkflowRevision } from '../draft-feedback'
+import { ipc } from '../../ipc-client'
+import { chapterCharacterConstraints, readChapterCharacterContext } from '../../characters/chapter-character-context'
 
 
 export interface RefineFromReviewParams {
@@ -36,10 +38,20 @@ export class RefineFromReviewCommand extends BaseWorkflowCommand<string> {
       ? `★【用户额外修稿指导（绝对优先级）】★：\n${this.params.userRefinePrompt}`
       : ''
 
+    let guidance = project.novelConfig.globalGuidance || ''
+    if (project.characterPlanning) {
+      const target = await ipc.invoke('db:draft-get-full', draftIdFromPath(this.params.draftPath))
+      assertProject()
+      const characters = await readChapterCharacterContext(project, this.params.chapterNumber, {
+        alternateDraft: !target || target.branchId !== null || target.chapterNumber !== this.params.chapterNumber,
+      })
+      assertProject()
+      guidance = [guidance, chapterCharacterConstraints(project), characters].filter(Boolean).join('\n\n')
+    }
     const promptBuilder = new ChapterPromptBuilder(template)
       .withReviewReport(this.params.reviewReport)
       .withDraftContent(this.params.draftContent)
-      .withGlobalGuidance(project.novelConfig.globalGuidance || '')
+      .withGlobalGuidance(guidance)
       .withUserRefinePrompt(userPromptBlock)
 
     const refined = await this.callLLMWithBuilder(promptBuilder, callbacks, { purpose: 'refine_chapter' })

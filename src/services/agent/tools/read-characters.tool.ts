@@ -3,6 +3,7 @@ import { defaultAgentRuntimePorts, buildRuntimeAgentTool, type AgentRuntimePorts
  * read_characters — 读取角色卡档案
  */
 import { t } from '../../../shared/locale'
+import { chapterCharacterConstraints, readChapterCharacterContext } from '../../characters/chapter-character-context'
 
 
 export function createReadCharactersTool(configuredPorts: AgentRuntimePorts = defaultAgentRuntimePorts) {
@@ -17,6 +18,10 @@ return buildRuntimeAgentTool(configuredPorts, {
         type: 'string',
         description: t('tool.readCharsName'),
       },
+      chapter_number: {
+        type: 'integer',
+        description: t('tool.readCharsChapter'),
+      },
     },
   },
   requiresConfirmation: false,
@@ -26,9 +31,28 @@ return buildRuntimeAgentTool(configuredPorts, {
       return { success: false, content: '', error: t('error.noProject') }
     }
 
-    const charName = args.character_name as string | undefined
+    const charName = typeof args.character_name === 'string' ? args.character_name.trim() : undefined
 
     try {
+      if (project.characterPlanning || args.chapter_number !== undefined) {
+        const { tabs, activeTabId } = ports.editor.snapshot()
+        const current = tabs.find(tab => tab.id === activeTabId)
+        const chapter = args.chapter_number ?? current?.chapterNumber
+        if (typeof chapter !== 'number' || !Number.isSafeInteger(chapter) || chapter < 1) {
+          return { success: false, content: '', error: t('tool.readCharsChapterRequired') }
+        }
+        // 当前标签的分支以草稿记录为准。来源不确定时也不回读主线角色。
+        const currentDraft = current?.chapterNumber === chapter && current.docId !== undefined
+          ? await ports.io.invoke('db:draft-get-full', current.docId)
+          : null
+        const evidence = await readChapterCharacterContext(project, chapter, {
+          characterName: charName || undefined,
+          alternateDraft: current?.chapterNumber === chapter
+            && (!currentDraft || currentDraft.branchId !== null || currentDraft.chapterNumber !== chapter),
+        }, ports.io.invoke)
+        const content = [chapterCharacterConstraints(project), evidence].filter(Boolean).join('\n\n')
+        return { success: true, content: content || t('tool.readCharsNoChapterEvidence') }
+      }
       const charsResult = await ports.io.invoke('db:character-get-all')
       const chars = (Array.isArray(charsResult) ? charsResult : []) as unknown as Array<Record<string, unknown>>
       if (!chars || chars.length === 0) {

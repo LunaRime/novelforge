@@ -1,6 +1,7 @@
 import { BaseWorkflowCommand, CommandExecuteParams } from './base-command'
 import { t } from '../../../shared/locale'
 import { useProjectStore } from '../../../stores/project-store'
+import { useCharacterStore } from '../../../stores/character-store'
 import { getPromptTemplate } from '../../prompt-templates'
 import { ChapterPromptBuilder } from '../../prompts/prompt-builder'
 import { computeTextStats } from '../../text-stats'
@@ -14,6 +15,7 @@ import {
 } from '../../../shared/project-paths'
 import type { ChapterInfo } from '../chapter-workflow'
 import { workflowDraftReceipt } from '../workflow-draft-receipt'
+import { chapterCharacterConstraints, readChapterCharacterContext } from '../../characters/chapter-character-context'
 
 export class GenerateDraftCommand extends BaseWorkflowCommand {
 
@@ -29,7 +31,8 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
 
     callbacks.log(t('log.generateDraft.assembling'))
 
-    const architecture = await this.readArchitecture(project.path)
+    const scopedCharacters = project.characterPlanning !== undefined
+    const architecture = await this.readArchitecture(scopedCharacters)
     const projectPrompts = await this.readProjectPrompts(project.path)
     const mergedGuidance = [project.novelConfig.globalGuidance || '', projectPrompts].filter(Boolean).join('\n\n')
     assertProject()
@@ -43,9 +46,12 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       return saved.content
     }
 
-    const characterState = await this.readCharacterStates(project.path)
+    const characterState = scopedCharacters
+      ? await readChapterCharacterContext(project, this.chapterInfo.chapterNumber)
+      : await this.readCharacterStates()
+    assertProject()
     let futureBlueprintsStr = t('inject.noFutureBlueprints')
-    try {
+    if (!scopedCharacters) try {
       const { loadDirectoryBlueprints } = await import('../directory-workflow')
       const allBlueprints = await loadDirectoryBlueprints()
       const futureBlueprintsArr = allBlueprints.filter(
@@ -84,8 +90,11 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       .withArchitecture(architecture)
       .withGlobalGuidance(mergedGuidance)
       .withWritingStyle(writingStyleValue)
-      .withNovelConfig(project.novelConfig)
+      .withNovelConfig(scopedCharacters ? { ...project.novelConfig, coreOutline: '', protagonistProfile: '' } : project.novelConfig)
       .withWordNumber(project.novelConfig.wordsPerChapter)
+      .withChapterInfo(this.chapterInfo)
+      .withFutureBlueprints(futureBlueprintsStr)
+      .withUserGuidance(this.chapterInfo.userGuidance?.trim() || t('inject.noUserGuidance'))
 
     // 流派特化注入（追加在 writing_style 既有值+输出风格之后——与旧语义「文风 + 流派」一致）
     const genreOverride = (await import('../../genre-overrides')).getGenreOverride(
@@ -106,7 +115,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
         { title: this.chapterInfo.title, keyEvents: this.chapterInfo.keyEvents, characters: this.chapterInfo.characters },
       )
       assertProject()
-      const evidence = await ipc.invoke('memory-v2:context', this.chapterInfo.chapterNumber - 1).catch(() => null)
+      const evidence = scopedCharacters ? null : await ipc.invoke('memory-v2:context', this.chapterInfo.chapterNumber - 1).catch(() => null)
       assertProject()
       // 正式记忆只读取前序章节中仍能复验原文的证据，旧工程继续使用蓝图剪枝。
       const chapterTimeline = [pruned.text, evidence].filter(Boolean).join('\n\n')
@@ -152,7 +161,6 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
         .withCharacterStates(characterState)
         // ---- 缓存失效区（逐章变化）----
         .withPreviousEnding(previousEnding || t('inject.noPreviousEnding'))
-        .withChapterInfo(this.chapterInfo)
 
       // 过渡引擎：构建前章场景卡片
       let transitionContext = ''
@@ -164,7 +172,6 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       } catch { /* 不影响主流程 */ }
 
       promptBuilder
-        .withFutureBlueprints(futureBlueprintsStr)
         // ⚠️ H 级修复：此前 withUserGuidance 连续调用两次，后者覆盖前者——transitionContext
         //（前章场景卡：地点/时间/情绪/在场角色/未解决冲突/关键物品）被静默丢弃，
         // 衔接型幻觉（角色瞬移/冲突蒸发）的源头。合并为一次调用
@@ -202,7 +209,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
     } catch { /* 伏笔注入失败不阻断 */ }
 
     // 2. 角色声音档案（tier1 台词风格，防 OOC）
-    try {
+    if (!scopedCharacters) try {
       const { loadCharacterVoiceProfiles, formatVoiceForPrompt } = await import('../../character-voice-analyzer')
       const profiles = await loadCharacterVoiceProfiles()
       const voicePrompt = formatVoiceForPrompt(profiles)
@@ -236,7 +243,9 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
     // ⚠️ M 级修复：超限降级——provider 静默截断会恰好截掉 prompt 尾部的角色状态/伏笔清单
     //    （幻觉高发段）。按优先级从尾部裁剪低关键段（设定采样/偏好在后，伏笔/声音档案在前），
     //    始终保留至少一段防缺陷注入
-    const assemblePrompt = () => promptBuilder.build()
+    assertProject()
+    const constraints = chapterCharacterConstraints(project, this.chapterInfo.characters, useCharacterStore.getState().characters)
+    const assemblePrompt = () => promptBuilder.build() + (constraints ? '\n\n' + constraints : '')
       + (antiDefectSections.length > 0 ? '\n\n---\n\n' + antiDefectSections.join('\n\n---\n\n') : '')
     prompt = assemblePrompt()
 
@@ -337,9 +346,10 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
   }
 
   // --- 抽取自原文件的辅助方法 ---
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  private async readArchitecture(_projectPath: string): Promise<string> {
+  private async readArchitecture(scopedCharacters: boolean): Promise<string> {
     const core = await ipc.invoke('db:project-core-get')
+    // 角色规划项目只沿用世界设定；全卷大纲和完整人物图谱可能提前透露身份。
+    if (scopedCharacters) return core?.worldbuilding?.trim() ?? ''
     const parts: string[] = []
     if (core?.premise) parts.push(core.premise.trim())
     if (core?.charactersArch) parts.push(core.charactersArch.trim())
@@ -366,8 +376,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
   }
 
   /** 分级角色状态注入 — 核心角色完整档案，配角精简，龙套省略 */
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  private async readCharacterStates(_projectPath: string): Promise<string> {
+  private async readCharacterStates(): Promise<string> {
     try {
       const allChars = await ipc.invoke('db:character-get-all') as Array<{
         name: string; role: string; tier?: number; currentState?: Record<string, unknown>

@@ -341,7 +341,7 @@ Rigorously extrapolate the book-wide plot outline. Write "structural turning poi
 【Refinement Requirements】
 1. Sense of Presence: strengthen environmental description through "five senses" details (sight, sound, smell, touch). Reject dry, bland narration.
 2. Setting integration: weave golden finger usage details into combat or negotiation, showcasing the protagonist's differentiated advantage.
-3. Emotional tension: strengthen the villain's oppressive presence and the protagonist's counterattack force. Follow "rise after suppression," but deliver full satisfaction at the climax.
+3. Emotional tension: strengthen the chapter's existing conflict and the characters' responses. Emphasize an antagonist only when one is present in the draft. Match the intensity of the climax to the chapter.
 4. Vocabulary upgrade: use more precise, cinematic action words. Show emotions through action and detail (Show, Don't Tell).
 5. Hook and pacing: check whether the ending has a strong hook that compels readers to continue.
 6. Anti-filler rule: refinement means vocabulary replacement and improved imagery — NEVER padding length or adding verbose narration. Target ~{{word_number}} words (the system verifies word count automatically — no need to count manually). If the original has wordy action description or didactic exposition, cut it decisively. No runaway expansion that slows pacing.
