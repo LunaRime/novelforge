@@ -6,6 +6,12 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
+import { createHash } from 'node:crypto'
+import { StoryMemoryRepository } from '../story-memory/repository'
+import { migrateStoryMemory } from '../story-memory/schema'
+import { parseExtractedFacts } from '../story-memory/extractor'
+import { readMemoryCharacterIdentities } from '../services/memory-source-reader'
+import { parseCharacterPlanning } from '../../src/shared/character-planning'
 import { CharacterRepository, type CharacterData } from './character-repository'
 import { readCharacterEditSnapshot, commitDatabaseCharacterEdits, mergeDatabaseCharacterCards, mergeDatabaseDuplicateCharacters } from '../services/character-edits-service'
 
@@ -70,6 +76,73 @@ beforeEach(() => {
   ;(globalThis as unknown as { __testDb: DatabaseSync }).__testDb = db
 })
 afterEach(() => db.close())
+
+it('回放双主角、第三章新人物、别名冲突、关系裁决和撤稿，保留作者手写内容', () => {
+  const memoryDb = new DatabaseSync(':memory:')
+  try {
+    const projectId = 'character-replay'
+    const storyBranchId = 'main'
+    migrateStoryMemory(memoryDb, projectId)
+    const memory = new StoryMemoryRepository(memoryDb, projectId)
+    const planning = parseCharacterPlanning({
+      version: 1, antagonist: { status: 'none' }, romance: { status: 'undecided' },
+      protagonistRomances: [{ characterUid: 'lin', status: 'none' }, { characterUid: 'zhou', status: 'planned' }],
+    })
+    expect(planning?.antagonist.status).toBe('none')
+    expect(planning?.protagonistRomances.map(row => row.status)).toEqual(['none', 'planned'])
+    expect(parseCharacterPlanning({ ...planning, antagonist: { status: 'undecided' } })?.antagonist.status).toBe('undecided')
+    CharacterRepository.upsert(makeChar('林昭', { uid: 'lin', role: 'protagonist', notes: '作者手写的航海经历', aliases: '["向导"]' }))
+    CharacterRepository.upsert(makeChar('周辞', { uid: 'zhou', role: 'protagonist' }))
+    const syncIdentities = () => {
+      for (const { uid, name, aliases } of readMemoryCharacterIdentities(db as unknown as Parameters<typeof readMemoryCharacterIdentities>[0])) {
+        memory.upsertEntity(storyBranchId, uid, 'character', name, aliases)
+      }
+    }
+    syncIdentities()
+    const accept = (seq: number, chapter: number, character: string, body: string, key: string, value: string) => {
+      const source = {
+        projectId, storyBranchId, sourceId: `chapter:${chapter}`, revisionId: `r${seq}`, sourceEventSeq: seq,
+        contentHash: createHash('sha256').update(body).digest('hex'), storySeq: chapter,
+        committedAtMs: seq * 10, eventId: `accept-${seq}`, kind: 'accepted' as const,
+      }
+      memory.recordSource(source)
+      const facts = parseExtractedFacts(JSON.stringify({ facts: [{ kind: 'relationship', key, value, quote: body, character }] }),
+        body, chapter, name => memory.resolveCharacter(storyBranchId, name))
+      expect(facts).toHaveLength(1)
+      expect(memory.publish(memory.claim(storyBranchId, seq * 10 + 1)!, body, facts!, seq * 10 + 2)).toBe('committed')
+      return source
+    }
+    const first = accept(1, 1, '林昭', '林昭与周辞开始同行。', 'lin-zhou', '同伴')
+    expect(memory.resolveCharacter(storyBranchId, '许舟')).toBeNull()
+    CharacterRepository.upsert(makeChar('许舟', { uid: 'xu', aliases: '["向导"]', appearChapters: '[3]' }))
+    CharacterRepository.mergeFields('林昭', { notes: '机器推测', appearance: '深色斗篷' })
+    syncIdentities()
+    const third = accept(2, 3, '许舟', '许舟加入周辞的船队。', 'xu-zhou', '船队同伴')
+    expect(memory.resolveCharacter(storyBranchId, '向导')).toBeNull()
+    expect(CharacterRepository.getByUid('xu')).toMatchObject({ appearChapters: '[3]' })
+    const { scope, cards } = readCharacterEditSnapshot()
+    const before = cards.find(card => card.uid === 'lin')!
+    expect(commitDatabaseCharacterEdits({ scope, edits: [{ before, after: { ...before, name: '林晚' } }] }).success).toBe(true)
+    syncIdentities()
+    expect(memory.resolveCharacter(storyBranchId, '林昭')).toBe('lin')
+    expect(memory.resolveCharacter(storyBranchId, '林晚')).toBe('lin')
+    expect(planning?.protagonistRomances.find(row => row.characterUid === before.uid)?.status).toBe('none')
+    accept(3, 4, '林晚', '林晚辞别周辞，此后独行。', 'lin-zhou', '同行关系结束')
+    const [{ candidate, current }] = memory.listConflicts(storyBranchId, 5, 'lin')
+    expect(current.source.revisionId).toBe(first.revisionId)
+    expect(candidate.evidence.quote).toBe('林晚辞别周辞，此后独行。')
+    expect(memory.resolveConflict(storyBranchId, candidate.versionId, 'accept-candidate', 40)).toBe(true)
+    memory.recordSource({ ...third, kind: 'withdrawn', revisionId: 'withdraw-3', sourceEventSeq: 4, eventId: 'withdraw-3', committedAtMs: 50 })
+    const query = { projectId, storyBranchId, sourceWatermark: 4, acceptedThroughSeq: 4, limit: 12 }
+    expect(memory.readFacts({ ...query, entityId: 'xu' })).toEqual([])
+    expect(memory.readFacts({ ...query, entityId: 'lin' })).toMatchObject([{ value: '同行关系结束', authority: 'confirmed' }])
+    expect(memory.exportLedger(storyBranchId).versions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ value: '同伴', status: 'superseded' }),
+      expect.objectContaining({ value: '船队同伴', status: 'stale' }),
+    ]))
+    expect(CharacterRepository.getByUid('lin')).toMatchObject({ notes: '作者手写的航海经历', appearance: '深色斗篷', name: '林晚' })
+  } finally { memoryDb.close() }
+})
 
 describe('scoped duplicate merge', () => {
   function fixture() {

@@ -1736,14 +1736,14 @@ export interface StoryMemoryChannels {
   'experience:decide': { args: [scope: import('./experience-learning').ExperienceScope, id: string, decision: 'activate' | 'revoke', fileToken?: string]; return: boolean }
   'experience:extract': { args: [scope: import('./experience-learning').ExperienceScope, id: string, modelId: string, fileToken?: string]; return: boolean }
   'experience:active': { args: [task: 'writing' | 'revision', expectedProjectPath: string | null, fileToken?: string]; return: import('./experience-learning').ActiveExperienceView | null }
-  'memory-v2:status': { args: [fileToken?: string, characterUid?: string]; return: import('./story-memory-ipc').StoryMemoryStatusView | null }
+  'memory-v2:status': { args: [fileToken?: string, characterUid?: string, evidenceScope?: import('./story-memory-ipc').CharacterEvidenceScope]; return: import('./story-memory-ipc').StoryMemoryStatusView | null }
   'memory-v2:enable': { args: [fileToken?: string]; return: boolean }
   'memory-v2:run': { args: [fileToken?: string, modelId?: string, chapter?: number]; return: import('./story-memory-ipc').StoryMemoryRunResult }
   'memory-v2:sync': { args: [fileToken?: string]; return: boolean }
   'memory-v2:retry': { args: [jobId: string, fileToken?: string]; return: boolean }
   'memory-v2:resolve': { args: [candidateId: string, choice: import('./story-memory-ipc').StoryMemoryConflictChoice, fileToken?: string]; return: boolean }
   'memory-v2:export': { args: [fileToken?: string]; return: string | null }
-  'memory-v2:context': { args: [precedingChapter: number, fileToken?: string]; return: string | null }
+  'memory-v2:context': { args: [precedingChapter: number, fileToken?: string, characterScope?: import('./story-memory-ipc').ChapterCharacterContextRequest]; return: string | null }
 }
 
 export interface EvidenceRetrievalChannels {

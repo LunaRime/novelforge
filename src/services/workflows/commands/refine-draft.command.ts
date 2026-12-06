@@ -1,13 +1,15 @@
 import { t } from '../../../shared/locale'
 import { BaseWorkflowCommand, CommandExecuteParams } from './base-command'
 import { useProjectStore } from '../../../stores/project-store'
+import { useCharacterStore } from '../../../stores/character-store'
 import { getPromptTemplate } from '../../prompt-templates'
 import { ChapterPromptBuilder } from '../../prompts/prompt-builder'
 import { computeTextStats } from '../../text-stats'
 import { ipc } from '../../ipc-client'
-import { captureDraftProject } from '../../draft-index'
+import { captureDraftProject, draftIdFromPath } from '../../draft-index'
 import { persistWorkflowRevision } from '../draft-feedback'
 import { getActiveStyle, appendWritingStyle } from '../../agent/style-registry'
+import { chapterCharacterConstraints, readChapterCharacterContext } from '../../characters/chapter-character-context'
 
 import type { ChapterInfo } from '../chapter-workflow'
 import type { TextKey } from '../../../shared/locale'
@@ -31,6 +33,7 @@ export class RefineDraftCommand extends BaseWorkflowCommand<string> {
     const project = useProjectStore.getState().currentProject
     if (!project) throw new Error(t('error.noProject'))
     const assertProject = captureDraftProject(project.path)
+    const scopedCharacters = project.characterPlanning !== undefined
 
     const draft = this.params.draftContent
     if (!draft) throw new Error(t('error.noDraft'))
@@ -49,7 +52,7 @@ export class RefineDraftCommand extends BaseWorkflowCommand<string> {
     //    但此前从未注入（OOC 校验无基准，修稿者可能把符合人设的台词改歪）；
     //    withGlobalSummary/withShortSummary 此前恒空（无前文基准，修稿可能改写掉与前文咬合的细节）
     let voiceProfileText = ''
-    try {
+    if (!scopedCharacters) try {
       const { loadCharacterVoiceProfiles, formatVoiceForPrompt } = await import('../../character-voice-analyzer')
       assertProject()
       const profiles = await loadCharacterVoiceProfiles()
@@ -57,7 +60,13 @@ export class RefineDraftCommand extends BaseWorkflowCommand<string> {
       voiceProfileText = formatVoiceForPrompt(profiles)
     } catch { assertProject() /* 同项目声音档案故障可降级，跨项目取消不可吞。 */ }
     assertProject()
-    const characterStates = await this.readCharacterStates()
+    const target = scopedCharacters ? await ipc.invoke('db:draft-get-full', draftIdFromPath(this.params.draftPath)) : null
+    assertProject()
+    const characterStates = scopedCharacters
+      ? [chapterCharacterConstraints(project, this.params.chapterInfo.characters, useCharacterStore.getState().characters), await readChapterCharacterContext(project, this.params.chapterNumber, {
+        alternateDraft: !target || target.branchId !== null || target.chapterNumber !== this.params.chapterNumber,
+      })].filter(Boolean).join('\n\n')
+      : await this.readCharacterStates()
     assertProject()
     const shortSummary = this.params.shortSummary?.trim() || t('inject.review.noContextReference')
 

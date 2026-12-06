@@ -1,5 +1,17 @@
 import type { StoryMemoryFactView } from '../core'
 
+export interface ChapterCharacterContextRequest {
+  projectPath: string
+  writeToken: string
+  characterName?: string
+  povEntityId?: string
+}
+
+export interface CharacterEvidenceScope {
+  targetChapter: number
+  useCharacterPov: boolean
+}
+
 export type StoryMemoryJobStatus = 'pending' | 'running' | 'committed' | 'failed' | 'obsolete'
 export type StoryMemoryConflictChoice = 'keep-current' | 'accept-candidate'
 

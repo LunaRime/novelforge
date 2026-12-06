@@ -7,6 +7,7 @@ import { GenerateDraftCommand } from './generate-draft.command'
 import type { CommandExecuteParams } from './base-command'
 import type { ChapterInfo } from '../chapter-workflow'
 import { useEditorStore } from '../../../stores/editor-store'
+import { t } from '../../../shared/locale'
 
 // mock ipc-client（命令内部经 style-registry / db 通道读盘）
 vi.mock('../../ipc-client', () => ({
@@ -58,8 +59,9 @@ function makeParams(): CommandExecuteParams {
 
 /** 测试子类：覆写 protected callLLM 以短路 LLM 调用（execute 的 prompt 组装路径仍真实执行） */
 class TestableGenerateDraft extends GenerateDraftCommand {
+  prompt = ''
   constructor() { super(makeChapterInfo()) }
-  protected async callLLM(): Promise<string> { return '已生成正文' }
+  protected async callLLM(prompt: string): Promise<string> { this.prompt = prompt; return '已生成正文' }
 }
 
 beforeEach(() => {
@@ -79,6 +81,29 @@ beforeEach(() => {
 })
 
 describe('GenerateDraftCommand 输出风格注入接线（C3 命令级回归）', () => {
+  it('角色规划作品的写稿提示保留无 CP 约束，排除全卷角色和未来设定说明', async () => {
+    makeProject('')
+    const project = useProjectStore.getState().currentProject!
+    useProjectStore.setState({ currentProject: {
+      ...project, writeToken: 'current-session',
+      novelConfig: { ...project.novelConfig, protagonistProfile: 'FUTURE_PROFILE', coreOutline: 'FUTURE_OUTLINE' },
+      characterPlanning: {
+        version: 1, antagonist: { status: 'planned', detail: 'FUTURE_IDENTITY' },
+        romance: { status: 'none' }, protagonistRomances: [],
+      },
+    } })
+    const baseline = mockInvoke.getMockImplementation()!
+    mockInvoke.mockImplementation(async (...args) => args[0] === 'db:project-core-get'
+      ? { worldbuilding: '可使用的海洋设定', charactersArch: 'FUTURE_CAST', synopsis: 'FUTURE_SYNOPSIS' }
+      : baseline(...args))
+    const command = new TestableGenerateDraft()
+    await command.execute(makeParams())
+    expect(command.prompt).toContain(t('characterPlanning.noNovelRomance'))
+    expect(command.prompt).toContain('可使用的海洋设定')
+    expect(command.prompt).not.toContain('FUTURE_')
+    expect(mockInvoke).toHaveBeenCalledWith('memory-v2:context', 0, undefined, expect.objectContaining({ writeToken: 'current-session' }))
+    expect(mockInvoke).not.toHaveBeenCalledWith('db:character-get-all')
+  })
   it('failed draft creation never publishes a synthetic draft URI or opens a tab', async () => {
     makeProject('')
     useEditorStore.getState().clearTabs()

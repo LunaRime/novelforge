@@ -1,6 +1,7 @@
 import { t, type TextKey } from '../../../shared/locale'
 import { BaseWorkflowCommand, CommandExecuteParams } from './base-command'
 import { useProjectStore } from '../../../stores/project-store'
+import { useCharacterStore } from '../../../stores/character-store'
 import { appendOutputLanguage } from '../../prompt-templates'
 import type { WritingReviewEvidence } from '../../../core'
 import { ipc } from '../../ipc-client'
@@ -9,6 +10,7 @@ import { buildDraftReview } from '../../../core'
 import { useLLMStore } from '../../../stores/llm-store'
 import { persistWorkflowReview } from '../draft-feedback'
 import { WorkflowWaitingForAuthor } from '../workflow-waiting'
+import { chapterCharacterConstraints, readChapterCharacterContext } from '../../characters/chapter-character-context'
 
 
 async function fingerprint(content: string): Promise<string> {
@@ -58,14 +60,16 @@ export class ReviewChapterCommand extends BaseWorkflowCommand<string> {
     //   （无范围/阈值）：对话/场景铺垫常命中无关片段 → 审稿者把无关内容当「前文」误报矛盾；
     //   检索 query 改用标题+关键事件+角色组合（buildChapterRAGQuery）
     let evidence: WritingReviewEvidence[] = []
-    try {
+    let chapterNames: string[] = []
+    if (!project.characterPlanning || baseDraft.branchId === null) try {
       const { retrieveContextForQuery, buildChapterRAGQuery, DEFAULT_RAG_CONFIG } = await import('../../agent/rag-context-provider')
       const blueprint = await ipc.invoke('db:blueprint-get', this.params.chapterNumber)
+      chapterNames = Array.isArray(blueprint?.characters) ? blueprint.characters : []
       const queryText = buildChapterRAGQuery({
         chapterNumber: this.params.chapterNumber,
         title: blueprint?.title ?? '',
         keyEvents: blueprint?.keyEvents ?? draft.slice(0, 300),
-        characters: Array.isArray(blueprint?.characters) ? blueprint.characters : [],
+        characters: chapterNames,
       })
       const rag = await retrieveContextForQuery(queryText,
         { ...DEFAULT_RAG_CONFIG, maxTokens: 450, semantic: !context.writingCallLimits },
@@ -73,7 +77,13 @@ export class ReviewChapterCommand extends BaseWorkflowCommand<string> {
       evidence = rag?.evidence ?? []
     } catch { /* 来源暂不可用时保留本章检查。 */ }
 
-    const characterState = await this.readCharacterStates()
+    assertCurrent()
+    const characterState = project.characterPlanning
+      ? [chapterCharacterConstraints(project, chapterNames, useCharacterStore.getState().characters), await readChapterCharacterContext(project, this.params.chapterNumber, {
+        alternateDraft: baseDraft.branchId !== null,
+      })].filter(Boolean).join('\n\n')
+      : await this.readCharacterStates()
+    assertCurrent()
     const worldBuilding = await this.readWorldBuilding()
 
     // ⚠️ H 级修复：注入待回收伏笔清单——模板要求检查「伏笔完整性」但此前无基准数据，

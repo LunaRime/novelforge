@@ -347,9 +347,13 @@ export class StoryMemoryRepository {
         AND d.story_from_seq<=? AND (d.story_to_seq IS NULL OR d.story_to_seq>?)
         AND (d.revealed_at_seq IS NULL OR d.revealed_at_seq<=?) AND (d.pov_entity_id IS NULL OR d.pov_entity_id=?)
         AND (? IS NULL OR i.entity_id=?)
+        AND (? = 0 OR (i.kind IN ('event','state','relationship','item_ownership','knowledge') AND EXISTS (
+          SELECT 1 FROM entities e WHERE e.branch_id=i.branch_id AND e.entity_id=i.entity_id AND e.kind='character'
+        )))
       ORDER BY i.pinned DESC,d.story_from_seq DESC,s.source_seq DESC,v.version_id DESC LIMIT ?`)
       .all(query.storyBranchId, query.sourceWatermark, query.acceptedThroughSeq, query.acceptedThroughSeq, query.acceptedThroughSeq,
         query.acceptedThroughSeq, query.povEntityId ?? null, query.entityId ?? null, query.entityId ?? null,
+        query.characterFactsOnly ? 1 : 0,
         Math.min(500, Math.max(0, query.limit))) as unknown as FactRow[]
     return rows.map(row => this.factView(row))
   }

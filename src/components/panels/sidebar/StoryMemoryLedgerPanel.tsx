@@ -4,12 +4,13 @@ import type { StoryMemoryFactView } from '../../../core'
 import { useTranslation } from '../../../hooks/useTranslation'
 import { ipc } from '../../../services/ipc-client'
 import { renderLog } from '../../../services/render-logger'
-import type { StoryMemoryJobStatus, StoryMemoryRunResult, StoryMemoryStatusView } from '../../../shared/story-memory-ipc'
+import type { CharacterEvidenceScope, StoryMemoryJobStatus, StoryMemoryRunResult, StoryMemoryStatusView } from '../../../shared/story-memory-ipc'
 import { useLLMStore } from '../../../stores/llm-store'
 import { Button } from '../../ui/Button'
 import { confirm } from '../../ui/Confirm'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '../../ui/Dialog'
 import { toast } from '../../ui/Toast'
+import { Input } from '../../ui/Input'
 
 const jobLabels = {
   pending: 'memoryLedger.jobPending', running: 'memoryLedger.jobRunning', committed: 'memoryLedger.jobCommitted',
@@ -42,15 +43,20 @@ function StoryMemoryLedgerEntry({ fileToken, disabled, characterUid }: Omit<Prop
   const [status, setStatus] = useState<Status>()
   const [busy, setBusy] = useState<Action>()
   const [feedback, setFeedback] = useState('')
+  const [chapter, setChapter] = useState('')
+  const [useCharacterPov, setUseCharacterPov] = useState(false)
+  const [evidenceScope, setEvidenceScope] = useState<CharacterEvidenceScope>()
   const actionOwner = useRef<AbortController | null>(null)
   const session = useRef<AbortController | null>(null)
   const readSequence = useRef(0)
 
   const refresh = useCallback((scope: AbortController, synchronize = false) => {
     const read = ++readSequence.current
-    const readStatus = () => characterUid
-      ? ipc.invoke('memory-v2:status', fileToken, characterUid)
-      : ipc.invoke('memory-v2:status', fileToken)
+    const readStatus = () => {
+      if (characterUid && evidenceScope) return ipc.invoke('memory-v2:status', fileToken, characterUid, evidenceScope)
+      if (characterUid) return ipc.invoke('memory-v2:status', fileToken, characterUid)
+      return ipc.invoke('memory-v2:status', fileToken)
+    }
     const statusRequest = readStatus().then(async view => {
       if (!synchronize || !view?.enabled || scope.signal.aborted || read !== readSequence.current) return view
       // 打开或手动刷新时只做来源对账，模型调用仍由显式更新或正式稿提交触发。
@@ -61,15 +67,15 @@ function StoryMemoryLedgerEntry({ fileToken, disabled, characterUid }: Omit<Prop
     }, () => {
       if (!scope.signal.aborted && read === readSequence.current) setStatus({ view: null, failed: true })
     })
-  }, [fileToken, characterUid])
+  }, [fileToken, characterUid, evidenceScope])
 
   useEffect(() => {
     if (!open) return
     const scope = new AbortController()
     session.current = scope
-    void refresh(scope, true)
+    void refresh(scope, !evidenceScope)
     return () => { scope.abort(); session.current = null }
-  }, [open, refresh])
+  }, [open, refresh, evidenceScope])
 
   const perform = async (action: Action, run: (scope: AbortController) => Promise<string | undefined>) => {
     const scope = session.current
@@ -137,6 +143,7 @@ function StoryMemoryLedgerEntry({ fileToken, disabled, characterUid }: Omit<Prop
 
   const view = status?.view
   const controlsDisabled = Boolean(busy || disabled)
+  const targetChapter = /^[1-9][0-9]{0,8}$/.test(chapter) ? Number(chapter) : 0
   return (
     <Dialog open={open} onOpenChange={next => {
       if (!next) session.current?.abort()
@@ -160,6 +167,23 @@ function StoryMemoryLedgerEntry({ fileToken, disabled, characterUid }: Omit<Prop
             <Button type="button" variant="outline" onClick={() => { if (session.current) void refresh(session.current, true) }}>{t('action.retry')}</Button>
           </div>}
           {feedback && <p role="status">{feedback}</p>}
+          {characterUid && (view?.enabled || evidenceScope) && <div className="flex flex-wrap items-end gap-2">
+            <label className="grid gap-1">
+              {t('memoryLedger.targetChapter')}
+              <Input value={chapter} onChange={event => setChapter(event.target.value)} inputMode="numeric" maxLength={9} />
+            </label>
+            <label className="flex min-h-8 items-center gap-2">
+              <input type="checkbox" checked={useCharacterPov} onChange={event => setUseCharacterPov(event.target.checked)} />
+              {t('memoryLedger.useCharacterPov')}
+            </label>
+            <Button type="button" variant="outline" disabled={controlsDisabled || !targetChapter} onClick={() => {
+              setStatus(undefined)
+              setEvidenceScope({ targetChapter, useCharacterPov })
+            }}>{t('memoryLedger.applyChapter')}</Button>
+            {evidenceScope && <Button type="button" variant="ghost" disabled={controlsDisabled} onClick={() => {
+              setStatus(undefined); setEvidenceScope(undefined); setChapter(''); setUseCharacterPov(false)
+            }}>{t('memoryLedger.clearChapter')}</Button>}
+          </div>}
           {view && !view.enabled && (characterUid ? <p>{t('memoryLedger.disabled')}</p> : <div className="space-y-2">
             <p>{t('memoryLedger.optIn')}</p>
             <Button type="button" disabled={controlsDisabled} onClick={() => void enable()}>{t('memoryLedger.enable')}</Button>
