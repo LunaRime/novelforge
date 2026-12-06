@@ -449,4 +449,20 @@ describe('config field versions and captured saves', () => {
     expect(ipc.invoke).toHaveBeenLastCalledWith('project:save', 'p1', expect.objectContaining({ novelConfig: captured }))
     expect(useProjectStore.getState().currentProject?.novelConfig.coreOutline).toBe('new input')
   })
+
+  it('作者规划在保存成功后才显示在人物卡数据中，常规设置保存不会带回旧规划', async () => {
+    const planning = {
+      version: 1, antagonist: { status: 'none' }, romance: { status: 'undecided' }, protagonistRomances: [],
+    } as const
+    const submitted = { ...planning, protagonistRomances: [...planning.protagonistRomances] }
+    const store = useProjectStore.getState()
+    vi.mocked(ipc.invoke).mockResolvedValueOnce({ success: false } as never)
+    await expect(store.saveProject(undefined, undefined, submitted)).resolves.toBe(false)
+    expect(useProjectStore.getState().currentProject?.characterPlanning).toBeUndefined()
+    vi.mocked(ipc.invoke).mockResolvedValue({ success: true } as never)
+    await expect(store.saveProject(undefined, undefined, submitted)).resolves.toBe(true)
+    expect(useProjectStore.getState().currentProject?.characterPlanning).toEqual(submitted)
+    await expect(store.saveProject()).resolves.toBe(true)
+    expect(vi.mocked(ipc.invoke).mock.lastCall?.[2]).not.toHaveProperty('characterPlanning')
+  })
 })

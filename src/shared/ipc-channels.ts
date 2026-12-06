@@ -3,6 +3,7 @@
  * 所有 IPC 调用都通过此文件定义频道名和参数/返回值类型
  */
 import type { LLMProtocol } from './llm-protocols'
+import type { CharacterPlanning } from './character-planning'
 import type { DraftFinalizationInput, DraftFinalizationResult, RevisionMergeInput, RevisionMergeResult, BlueprintWriteScope, MissingBlueprintInput, MissingBlueprintResult } from '../core'
 import type { DirectorySnapshotRequest, DirectoryWriteInput, DirectoryWriteResult, DirectoryWriteSnapshot, GeneratedBlueprintFields, MissingBlueprintReceipt } from '../core'
 import type { CharacterEditSnapshot, CharacterEditsInput, CharacterEditsResult, CharacterFieldWrite, CharacterMergeInput, CharacterWriteScope } from '../core'
@@ -736,6 +737,7 @@ export interface ProjectData {
   path: string
   writeToken?: string
   novelConfig: NovelConfig
+  characterPlanning?: CharacterPlanning
   characterStates: string
   createdAt: number
   updatedAt: number

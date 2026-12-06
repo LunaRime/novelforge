@@ -7,6 +7,9 @@
 import { getProjectDb } from '../database'
 import { logger } from '../utils/logger'
 import { t } from '../../src/shared/locale'
+import { parseCharacterPlanning, type CharacterPlanning } from '../../src/shared/character-planning'
+
+const CHARACTER_PLANNING_ARCHIVE_KEY = 'character_planning'
 
 /** project_core 表行类型
  * 注意：premise/worldbuilding/characters_arch/synopsis 已在 v6 迁移中 DROP，
@@ -56,6 +59,7 @@ export interface ProjectCoreData {
     worldSetting: string
     protagonistProfile: string
     characterStates: string
+    characterPlanning?: CharacterPlanning
     createdAt: number
     updatedAt: number
 }
@@ -154,10 +158,15 @@ export class ProjectCoreRepository {
         // ⚠️ P3 修复：archive 字段与 core 字段写入包事务——此前 archive 写一半时 core UPDATE
         //    失败会部分保存
         const tx = db.transaction(() => {
+            // 沿用项目归档和同一事务，旧库无需添加列或回填作者选择。
+            if (data.characterPlanning !== undefined) {
+                ProjectCoreRepository.setArchiveField(CHARACTER_PLANNING_ARCHIVE_KEY, JSON.stringify(data.characterPlanning))
+            }
             // 分离：archive 字段 → setArchiveField，其余 → UPDATE project_core
             const coreData: Partial<ProjectCoreData> = {}
             for (const key of Object.keys(data) as Array<keyof ProjectCoreData>) {
                 const isArchive = archiveFieldKeys.some(a => a.camel === key)
+                if (key === 'characterPlanning') continue
                 if (isArchive && (data as Record<string, unknown>)[key] !== undefined) {
                     const archiveKey = archiveFieldKeys.find(a => a.camel === key)!.archiveKey
                     ProjectCoreRepository.setArchiveField(archiveKey, String((data as Record<string, unknown>)[key]))
@@ -209,6 +218,12 @@ export class ProjectCoreRepository {
     }
 
     // ===== project_archives 大文本字段读写（v4 schema） =====
+
+    static getCharacterPlanning(): CharacterPlanning | undefined {
+        const body = ProjectCoreRepository.getArchiveField(CHARACTER_PLANNING_ARCHIVE_KEY)
+        if (!body) return undefined
+        try { return parseCharacterPlanning(JSON.parse(body)) } catch { return undefined }
+    }
 
     /** 根据 key 读取存档字段（premise / worldbuilding / characters_arch / synopsis） */
     static getArchiveField(key: string): string | null {

@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { ipc } from '../services/ipc-client'
 import { loadProjectCustomPrompts, clearProjectCustomPrompts } from '../services/prompt-templates'
 import type { ProjectData, NovelConfig, FileNode } from '../shared/ipc-channels'
+import type { CharacterPlanning } from '../shared/character-planning'
 import { alertError, confirm } from '../components/ui/Confirm'
 import { renderLog } from '../services/render-logger'
 import { toast } from '../components/ui/Toast'
@@ -74,7 +75,7 @@ interface ProjectState {
   /** 打开项目 */
   openProject: (projectPath: string, opts?: { keepView?: boolean }) => Promise<boolean>
   /** 保存项目 */
-  saveProject: (configSnapshot?: NovelConfig, onPending?: () => void) => Promise<boolean>
+  saveProject: (configSnapshot?: NovelConfig, onPending?: () => void, characterPlanning?: CharacterPlanning) => Promise<boolean>
   saveNovelConfigPatch: (source: NovelConfigScope, patch: Partial<NovelConfig>, onCommitted?: () => void) => Promise<void>
   commitNovelConfigPatch: (source: NovelConfigScope, patch: Partial<NovelConfig>, expectedVersions?: ProjectState['configFieldVersions']) => Promise<void>
   configFieldVersions: Partial<Record<keyof NovelConfig, number>>
@@ -255,13 +256,22 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
     }
   },
 
-  saveProject: async (configSnapshot, onPending = notifyPendingConfigSave) => {
+  saveProject: async (configSnapshot, onPending = notifyPendingConfigSave, characterPlanning) => {
     const source = captureProjectConfigSource()
     const project = get().currentProject
     if (!source || !project) return false
-    const data = { path: project.path, writeToken: project.writeToken, name: project.name, novelConfig: { ...(configSnapshot ?? project.novelConfig) } }
+    const data = {
+      path: project.path, writeToken: project.writeToken, name: project.name,
+      novelConfig: { ...(configSnapshot ?? project.novelConfig) },
+      ...(characterPlanning === undefined ? {} : { characterPlanning }),
+    }
     const result = await commitProjectConfig(source, () => isProjectConfigCurrent(source),
-      () => ipc.invoke('project:save', source.id, data), onPending)
+      () => ipc.invoke('project:save', source.id, data), onPending, () => {
+        // 作者规划只在当前作品确认落库后发布给人物卡。
+        if (characterPlanning !== undefined) {
+          set(state => ({ currentProject: { ...state.currentProject!, characterPlanning } }))
+        }
+      })
     return result.success
   },
 

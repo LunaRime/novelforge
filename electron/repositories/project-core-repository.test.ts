@@ -69,6 +69,22 @@ beforeEach(() => {
 })
 
 describe('ProjectCoreRepository 配置/架构解耦（v13）', () => {
+  it('旧作品的规划留空，双主角的选择随作品保存并独立于普通设置', () => {
+    expect(ProjectCoreRepository.getCharacterPlanning()).toBeUndefined()
+    const planning = {
+      version: 1,
+      antagonist: { status: 'undecided' },
+      romance: { status: 'planned' },
+      protagonistRomances: [
+        { characterUid: 'character-a', status: 'none' },
+        { characterUid: 'character-b', status: 'planned', detail: '第三卷再揭示' },
+      ],
+    } as const
+    ProjectCoreRepository.update({ characterPlanning: { ...planning, protagonistRomances: [...planning.protagonistRomances] } })
+    ProjectCoreRepository.update({ genre: '冒险' })
+    expect(ProjectCoreRepository.getCharacterPlanning()).toEqual(planning)
+    expect(ProjectCoreRepository.get()).not.toHaveProperty('characterPlanning')
+  })
   it('config 字段写入独立列，不污染架构 archives', () => {
     ProjectCoreRepository.update({ coreOutline: '配置核心大纲', worldSetting: '配置世界观', protagonistProfile: '配置主角档案' })
 

@@ -42,6 +42,7 @@ import { runCharacterArchive } from '../../services/workflows/character-archive-
 import type { TextKey } from '../../shared/locale'
 import { captureCharacterSource, CharacterEditCancelled, isCharacterSourceCurrent, refreshCharacterMergeProjections } from '../../services/characters/character-edits-adapter'
 import { listCharacterTemplates, readCharacterTemplate, saveCharacterTemplate } from '../../services/characters/character-template-adapter'
+import { CharacterIntentSummary } from './CharacterPlanningFields'
 import './character-workspace.css'
 
 /**
@@ -542,6 +543,12 @@ export default function CharacterEditor() {
                   </Select>
                 </div>
               </div>
+
+              {selectedCard.role === 'protagonist' && <div>
+                <SectionHeader title={t('characterPlanning.protagonistRomance').replace('{name}', () => selectedCard.name)} />
+                <CharacterIntentSummary intent={currentProject?.characterPlanning?.protagonistRomances
+                  .find(intent => intent.characterUid === selectedCard.uid)} />
+              </div>}
 
               {/* 出场章节 + 标签 — 所有 tier 通用 */}
               <div className="grid gap-3 grid-cols-[repeat(auto-fit,minmax(200px,1fr))]">
