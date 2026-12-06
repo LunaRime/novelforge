@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -124,7 +124,8 @@ it('恢复入口只导出安装回执关联的快照，并拒绝作品目录内�
     expect(exportSnapshotMock).not.toHaveBeenCalled()
     exportSnapshotMock.mockResolvedValue('recovery-output/recovered.db')
     expect(await exportSnapshot({ sender: {} })).toEqual({ status: 'exported', filePath: 'recovery-output/recovered.db' })
-    expect(exportSnapshotMock).toHaveBeenCalledWith(snapshot, outside)
+    // Windows CI 的临时目录可能使用短用户名；导出入口传递的是规范化后的真实路径。
+    expect(exportSnapshotMock).toHaveBeenCalledWith(snapshot, await realpath(outside))
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
