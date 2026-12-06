@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { IpcMainInvokeEvent } from 'electron'
 import { describe, it, expect, vi } from 'vitest'
 import { generateCapacityChapters } from '../../tests/fixtures/ai-longform/corpus'
 import type { ImportChannels } from '../../src/shared/ipc-channels'
@@ -42,10 +43,11 @@ it('流式导入 500 万字样本并保留全部 2000 章的正文及顺序', as
     await writeFile(file, data, 'utf8')
     registerImportController()
     const handler = vi.mocked(guardedHandle).mock.calls.find(([channel]) => channel === 'import:split-chapters')?.[1]
-    expect(handler).toBeDefined()
+    if (!handler) throw new Error('未注册导入拆章入口')
     const send = vi.fn()
-    const result = await handler!({ sender: { send } } as Parameters<NonNullable<typeof handler>>[0],
-      [file] as never) as ImportChannels['import:split-chapters']['return']
+    // 控制器只读取该事件的进度发送端，由测试桩记录 IPC 进度。
+    const event = { sender: { send } } as unknown as IpcMainInvokeEvent
+    const result = await handler(event, [file] as never) as ImportChannels['import:split-chapters']['return']
     expect(result.success).toBe(true)
     expect(result.chapters).toHaveLength(2000)
     const original = createHash('sha256')
