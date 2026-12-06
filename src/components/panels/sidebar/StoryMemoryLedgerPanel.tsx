@@ -26,7 +26,7 @@ const hierarchyLabels = {
   arc: 'memoryLedger.arc', volume: 'memoryLedger.volume', book: 'memoryLedger.book',
 } as const
 
-type Props = { scopeKey: string; fileToken?: string; disabled?: boolean }
+type Props = { scopeKey: string; fileToken?: string; disabled?: boolean; characterUid?: string }
 type Action = 'enable' | 'run' | 'retry' | 'resolve' | 'export'
 type Status = { view: StoryMemoryStatusView | null; failed?: true }
 
@@ -35,8 +35,9 @@ export default function StoryMemoryLedgerPanel({ scopeKey, ...props }: Props) {
   return <StoryMemoryLedgerEntry key={scopeKey} {...props} />
 }
 
-function StoryMemoryLedgerEntry({ fileToken, disabled }: Omit<Props, 'scopeKey'>) {
+function StoryMemoryLedgerEntry({ fileToken, disabled, characterUid }: Omit<Props, 'scopeKey'>) {
   const { t } = useTranslation()
+  const title = t(characterUid ? 'memoryLedger.characterTitle' : 'memoryLedger.title')
   const [open, setOpen] = useState(false)
   const [status, setStatus] = useState<Status>()
   const [busy, setBusy] = useState<Action>()
@@ -47,17 +48,20 @@ function StoryMemoryLedgerEntry({ fileToken, disabled }: Omit<Props, 'scopeKey'>
 
   const refresh = useCallback((scope: AbortController, synchronize = false) => {
     const read = ++readSequence.current
-    const statusRequest = ipc.invoke('memory-v2:status', fileToken).then(async view => {
+    const readStatus = () => characterUid
+      ? ipc.invoke('memory-v2:status', fileToken, characterUid)
+      : ipc.invoke('memory-v2:status', fileToken)
+    const statusRequest = readStatus().then(async view => {
       if (!synchronize || !view?.enabled || scope.signal.aborted || read !== readSequence.current) return view
       // 打开或手动刷新时只做来源对账，模型调用仍由显式更新或正式稿提交触发。
-      return await ipc.invoke('memory-v2:sync', fileToken) ? ipc.invoke('memory-v2:status', fileToken) : null
+      return await ipc.invoke('memory-v2:sync', fileToken) ? readStatus() : null
     })
     return statusRequest.then(view => {
       if (!scope.signal.aborted && read === readSequence.current) setStatus({ view, ...(view === null ? { failed: true } : {}) })
     }, () => {
       if (!scope.signal.aborted && read === readSequence.current) setStatus({ view: null, failed: true })
     })
-  }, [fileToken])
+  }, [fileToken, characterUid])
 
   useEffect(() => {
     if (!open) return
@@ -141,13 +145,13 @@ function StoryMemoryLedgerEntry({ fileToken, disabled }: Omit<Props, 'scopeKey'>
     }}>
       <DialogTrigger asChild>
         <Button type="button" variant="ghost" size="lg" disabled={disabled} className="w-full justify-start px-2">
-          <BookOpen size={14} aria-hidden="true" />{t('memoryLedger.title')}
+          <BookOpen size={14} aria-hidden="true" />{title}
         </Button>
       </DialogTrigger>
       <DialogContent preventOutsideClose className="flex max-h-[85vh] w-[calc(100%-2rem)] max-w-2xl flex-col overflow-hidden">
         <DialogHeader className="shrink-0 pr-12">
-          <DialogTitle>{t('memoryLedger.title')}</DialogTitle>
-          <DialogDescription>{t('memoryLedger.description')}</DialogDescription>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{t(characterUid ? 'memoryLedger.characterDescription' : 'memoryLedger.description')}</DialogDescription>
         </DialogHeader>
         <div aria-busy={!status || Boolean(busy)} className="flex min-h-0 flex-col gap-4 overflow-auto p-4 text-sm">
           {!status && <p role="status">{t('status.loading')}</p>}
@@ -156,21 +160,21 @@ function StoryMemoryLedgerEntry({ fileToken, disabled }: Omit<Props, 'scopeKey'>
             <Button type="button" variant="outline" onClick={() => { if (session.current) void refresh(session.current, true) }}>{t('action.retry')}</Button>
           </div>}
           {feedback && <p role="status">{feedback}</p>}
-          {view && !view.enabled && <div className="space-y-2">
+          {view && !view.enabled && (characterUid ? <p>{t('memoryLedger.disabled')}</p> : <div className="space-y-2">
             <p>{t('memoryLedger.optIn')}</p>
             <Button type="button" disabled={controlsDisabled} onClick={() => void enable()}>{t('memoryLedger.enable')}</Button>
-          </div>}
+          </div>)}
           {view?.enabled && <>
             <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" variant="ai" disabled={controlsDisabled} onClick={() => void runNext()}>{t('memoryLedger.update')}</Button>
+              {!characterUid && <Button type="button" variant="ai" disabled={controlsDisabled} onClick={() => void runNext()}>{t('memoryLedger.update')}</Button>}
               <Button type="button" variant="outline" disabled={controlsDisabled} onClick={() => {
                 if (session.current) void refresh(session.current, true)
               }}>{t('action.refresh')}</Button>
-              <Button type="button" variant="outline" disabled={controlsDisabled} onClick={() => void exportLedger()}>{t('memoryLedger.export')}</Button>
+              {!characterUid && <Button type="button" variant="outline" disabled={controlsDisabled} onClick={() => void exportLedger()}>{t('memoryLedger.export')}</Button>}
             </div>
             {view.reconciling && <p role="status">{t('memoryLedger.reconciling')}</p>}
             {busy === 'run' && <p role="status">{t('memoryLedger.jobRunning')}</p>}
-            <section className="space-y-2">
+            {!characterUid && <section className="space-y-2">
               <h3 className="font-medium">{t('memoryLedger.jobs')}</h3>
               {view.jobs.length === 0 ? <p className="text-[var(--color-text-muted)]">{t('memoryLedger.noQueuedJobs')}</p> :
                 <ul className="space-y-2">{view.jobs.map(job => <li key={job.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] pt-2">
@@ -178,7 +182,7 @@ function StoryMemoryLedgerEntry({ fileToken, disabled }: Omit<Props, 'scopeKey'>
                   {job.status === 'failed' && <Button type="button" size="sm" variant="outline" disabled={controlsDisabled}
                     onClick={() => void retry(job.id)}>{t('action.retry')}</Button>}
                 </li>)}</ul>}
-            </section>
+            </section>}
             <section className="space-y-2">
               <h3 className="font-medium">{t('memoryLedger.facts')}</h3>
               {view.facts.length === 0 ? <p className="text-[var(--color-text-muted)]">{t('memoryLedger.noFacts')}</p> :

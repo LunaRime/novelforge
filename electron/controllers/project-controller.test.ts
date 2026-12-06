@@ -23,7 +23,7 @@ vi.mock('../database', () => ({
   closeProjectDatabase: () => { h.currentPath = null },
 }))
 vi.mock('../repositories/project-core-repository', () => ({
-  ProjectCoreRepository: { get: h.readCore, init: vi.fn(), update: h.writeCore },
+  ProjectCoreRepository: { get: h.readCore, getCharacterPlanning: vi.fn(), init: vi.fn(), update: h.writeCore },
 }))
 vi.mock('../utils/config-utils', () => ({
   readJsonFile: () => [], writeJsonFile: h.writeRecent, RECENT_PROJECTS_PATH: '/recent', getProjectDataDir: vi.fn(),
@@ -64,6 +64,21 @@ it('acknowledges a committed config when writing the recent list fails', async (
   const result = await h.handlers.get('project:save')!(null, 'main', { path: '/original', novelConfig: { genre: 'saved' } })
   expect(h.writeCore).toHaveBeenCalledWith({ genre: 'saved' })
   expect(result).toMatchObject({ success: true })
+})
+
+it('拒绝含重复人物身份的作者规划，普通设置也不部分写入', async () => {
+  const save = h.handlers.get('project:save')!
+  const result = await save(null, 'main', { path: '/original', novelConfig: { genre: 'changed' }, characterPlanning: {
+    version: 1,
+    antagonist: { status: 'undecided' },
+    romance: { status: 'none' },
+    protagonistRomances: [
+      { characterUid: 'character-a', status: 'none' },
+      { characterUid: 'character-a', status: 'planned' },
+    ],
+  } })
+  expect(result).toMatchObject({ success: false })
+  expect(h.writeCore).not.toHaveBeenCalled()
 })
 
 it('rejects the old connection token after reopening the same path', async () => {

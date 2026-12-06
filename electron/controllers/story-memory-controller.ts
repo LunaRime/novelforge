@@ -1,6 +1,7 @@
 import { lstat, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isEventSequence } from '../../src/core'
+import { isCharacterUid } from '../../src/shared/character-planning'
 import { capturePilotProject } from '../agent-context/pilot-project'
 import type { StoryMemoryConflictChoice, StoryMemoryRunResult, StoryMemoryStatusView } from '../../src/shared/story-memory-ipc'
 import { guardedHandle } from '../security/ipc-guard'
@@ -72,7 +73,7 @@ function publishHierarchy(repo: StoryMemoryRepository, source: MemorySourceReade
   repo.hierarchy().refresh(storyBranchId, sourceWatermark, volumes)
 }
 
-async function statusFor(repo: StoryMemoryRepository | null, source: MemorySourceReader): Promise<StoryMemoryStatusView> {
+async function statusFor(repo: StoryMemoryRepository | null, source: MemorySourceReader, characterUid?: string): Promise<StoryMemoryStatusView> {
   const { projectId, storyBranchId, sourceWatermark } = source.scope()
   if (!repo?.isEnabled()) return DISABLED_STATUS
   let reconciling = sourceWatermark !== repo.watermark(storyBranchId)
@@ -87,11 +88,12 @@ async function statusFor(repo: StoryMemoryRepository | null, source: MemorySourc
     return verified.get(event) === true
   }
   if (!reconciling) {
-    for (const fact of repo.readFacts({ projectId, storyBranchId, sourceWatermark, acceptedThroughSeq: Number.MAX_SAFE_INTEGER, limit: 50 })) {
+    // 先按人物身份查询，再取有限条目，避免其他角色的事实挤掉本人物的来源。
+    for (const fact of repo.readFacts({ projectId, storyBranchId, sourceWatermark, acceptedThroughSeq: Number.MAX_SAFE_INTEGER, entityId: characterUid, limit: 50 })) {
       if (await isCurrent(fact.source.sourceEventSeq)) facts.push(fact)
       else reconciling = true
     }
-    for (const { candidate, current } of repo.listConflicts(storyBranchId, 30)) {
+    for (const { candidate, current } of repo.listConflicts(storyBranchId, 30, characterUid)) {
       if (!await isCurrent(candidate.source.sourceEventSeq)) continue
       const live = current.status === 'active' && await isCurrent(current.source.sourceEventSeq)
       conflicts.push({ candidate, current: live ? current : { ...current, status: 'stale' } })
@@ -99,13 +101,17 @@ async function statusFor(repo: StoryMemoryRepository | null, source: MemorySourc
     // 文件可被编辑器外部修改，游标尚未扫到该章时也不会展示这份旧投影。
     reconciling ||= source.scope().sourceWatermark !== sourceWatermark
   }
-  return { enabled: true, sourceWatermark, reconciling, facts: reconciling ? [] : facts, jobs: repo.listJobs(storyBranchId, 50) as unknown as StoryMemoryStatusView['jobs'],
-    conflicts: reconciling ? [] : conflicts, legacy: repo.listLegacyNames(50),
-    hierarchy: reconciling ? [] : repo.hierarchy().recent(storyBranchId, 6) }
+  return { enabled: true, sourceWatermark, reconciling, facts: reconciling ? [] : facts,
+    jobs: characterUid ? [] : repo.listJobs(storyBranchId, 50) as unknown as StoryMemoryStatusView['jobs'],
+    conflicts: reconciling ? [] : conflicts, legacy: characterUid ? [] : repo.listLegacyNames(50),
+    hierarchy: reconciling || characterUid ? [] : repo.hierarchy().recent(storyBranchId, 6) }
 }
 
 export function registerStoryMemoryController(): void {
-  guardedHandle('memory-v2:status', (event, token?: string) => withStoryMemory(event.sender.id, token, null, statusFor, { disabled: DISABLED_STATUS }))
+  guardedHandle('memory-v2:status', (event, token?: string, characterUid?: string) => {
+    if (characterUid !== undefined && !isCharacterUid(characterUid)) return null
+    return withStoryMemory(event.sender.id, token, null, (repo, source) => statusFor(repo, source, characterUid), { disabled: DISABLED_STATUS })
+  })
   guardedHandle('memory-v2:enable', (event, token?: string) => withStoryMemory(event.sender.id, token, false, async (repo, source) => {
     if (!repo) return false
     if (repo.isEnabled()) return true

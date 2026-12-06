@@ -44,5 +44,6 @@ export interface StoryMemoryFactView extends StoryMemoryFact {
 export interface StoryMemoryQuery extends StorySourceSnapshot {
   acceptedThroughSeq: number
   povEntityId?: string
+  entityId?: string
   limit: number
 }

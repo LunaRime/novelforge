@@ -2,6 +2,8 @@
 export const storyMemoryTexts = {
   'memoryLedger.title': { 'zh-CN': '作品记忆账本', 'en-US': 'Story memory ledger', 'ru-RU': 'Журнал памяти произведения' },
   'memoryLedger.description': { 'zh-CN': '查看正式稿提取的事实、原文证据与更新任务。', 'en-US': 'Review extracted facts, manuscript evidence, and update jobs.', 'ru-RU': 'Просматривайте извлечённые факты, цитаты из рукописи и задачи обновления.' },
+  'memoryLedger.characterTitle': { 'zh-CN': '人物的正文证据', 'en-US': 'Character evidence', 'ru-RU': 'Цитаты о персонаже' },
+  'memoryLedger.characterDescription': { 'zh-CN': '核对正式稿中的人物事实、原文证据和待裁决的冲突。', 'en-US': 'Review this character’s facts, excerpts, and conflicts from accepted chapters.', 'ru-RU': 'Проверьте факты, цитаты и противоречия о персонаже из утверждённых глав.' },
   'memoryLedger.optIn': { 'zh-CN': '为本作品启用独立的记忆账本。定稿或主动更新记忆时可调用摘要模型，可能产生费用。', 'en-US': 'Enable a separate ledger for this story. Finalizing a chapter or manually updating memory can use the summary model and may incur charges.', 'ru-RU': 'Включите отдельный журнал для произведения. Финализация главы или ручное обновление памяти могут вызвать платный запрос к модели суммаризации.' },
   'storyMemory.updated': { 'zh-CN': '已更新作品记忆', 'en-US': 'Story memory updated', 'ru-RU': 'Память произведения обновлена' },
   'storyMemory.queued': { 'zh-CN': '正文已保存，记忆更新待处理', 'en-US': 'Manuscript saved. Memory update pending.', 'ru-RU': 'Рукопись сохранена. Обновление памяти ожидает обработки.' },

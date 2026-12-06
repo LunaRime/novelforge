@@ -14,6 +14,7 @@ import { DIR_VELA_INTERNAL, DIR_PROMPTS } from '../../src/shared/project-paths'
 import { ProjectCoreRepository, type ProjectCoreData } from '../repositories/project-core-repository'
 import { captureProjectWriteScope } from '../services/project-write-scope'
 import { guardedHandle } from '../security/ipc-guard'
+import { parseCharacterPlanning } from '../../src/shared/character-planning'
 
 interface RecentProject {
   name: string
@@ -190,6 +191,7 @@ export function registerProjectController() {
           referenceWorks: updatedCoreData.referenceWorks,
         },
         characterStates: updatedCoreData.characterStates,
+        characterPlanning: ProjectCoreRepository.getCharacterPlanning(),
         createdAt: updatedCoreData.createdAt || Date.now(),
         updatedAt: updatedCoreData.updatedAt || Date.now(),
       }
@@ -207,6 +209,11 @@ export function registerProjectController() {
     try {
       projectPath = requireProjectConfigPath(data)
       const updateData = projectConfigColumns(data.novelConfig)
+      if (data.characterPlanning !== undefined) {
+        const planning = parseCharacterPlanning(data.characterPlanning)
+        if (!planning) return { success: false, error: t('novelConfig.saveRejected') }
+        updateData.characterPlanning = planning
+      }
       if (data.name) updateData.projectName = data.name
       if (data.characterStates !== undefined) updateData.characterStates = data.characterStates
       ProjectCoreRepository.update(updateData)
@@ -376,9 +383,10 @@ function buildProjectSummary(
     "SELECT COUNT(*) as cnt FROM blueprints"
   ).get() as { cnt: number }).cnt
 
-  // 故事架构生成数（premise / worldbuilding / characters_arch / synopsis 共 4 项）
+  // 故事架构进度只统计四项架构，作者角色规划也存归档表但不计入。
   const archGenerated = (db.prepare(
-    "SELECT COUNT(*) as cnt FROM project_archives WHERE project_id = 'main' AND body != ''"
+    `SELECT COUNT(*) as cnt FROM project_archives
+      WHERE project_id = 'main' AND field_key IN ('premise', 'worldbuilding', 'characters_arch', 'synopsis') AND body != ''`
   ).get() as { cnt: number }).cnt
 
   return { name, path: projectPath, totalChapters, chapters, draftChapters, blueprintCount, archGenerated }

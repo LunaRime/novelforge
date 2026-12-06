@@ -3,6 +3,7 @@
  * 所有 IPC 调用都通过此文件定义频道名和参数/返回值类型
  */
 import type { LLMProtocol } from './llm-protocols'
+import type { CharacterPlanning } from './character-planning'
 import type { DraftFinalizationInput, DraftFinalizationResult, RevisionMergeInput, RevisionMergeResult, BlueprintWriteScope, MissingBlueprintInput, MissingBlueprintResult } from '../core'
 import type { DirectorySnapshotRequest, DirectoryWriteInput, DirectoryWriteResult, DirectoryWriteSnapshot, GeneratedBlueprintFields, MissingBlueprintReceipt } from '../core'
 import type { CharacterEditSnapshot, CharacterEditsInput, CharacterEditsResult, CharacterFieldWrite, CharacterMergeInput, CharacterWriteScope } from '../core'
@@ -736,6 +737,7 @@ export interface ProjectData {
   path: string
   writeToken?: string
   novelConfig: NovelConfig
+  characterPlanning?: CharacterPlanning
   characterStates: string
   createdAt: number
   updatedAt: number
@@ -1734,7 +1736,7 @@ export interface StoryMemoryChannels {
   'experience:decide': { args: [scope: import('./experience-learning').ExperienceScope, id: string, decision: 'activate' | 'revoke', fileToken?: string]; return: boolean }
   'experience:extract': { args: [scope: import('./experience-learning').ExperienceScope, id: string, modelId: string, fileToken?: string]; return: boolean }
   'experience:active': { args: [task: 'writing' | 'revision', expectedProjectPath: string | null, fileToken?: string]; return: import('./experience-learning').ActiveExperienceView | null }
-  'memory-v2:status': { args: [fileToken?: string]; return: import('./story-memory-ipc').StoryMemoryStatusView | null }
+  'memory-v2:status': { args: [fileToken?: string, characterUid?: string]; return: import('./story-memory-ipc').StoryMemoryStatusView | null }
   'memory-v2:enable': { args: [fileToken?: string]; return: boolean }
   'memory-v2:run': { args: [fileToken?: string, modelId?: string, chapter?: number]; return: import('./story-memory-ipc').StoryMemoryRunResult }
   'memory-v2:sync': { args: [fileToken?: string]; return: boolean }

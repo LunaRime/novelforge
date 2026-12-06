@@ -23,10 +23,13 @@ import { useFloatingPosition } from '../../hooks/useFloatingPosition'
 import type { TextKey } from '../../shared/locale'
 import { toast } from '../ui/Toast'
 import { renderLog } from '../../services/render-logger'
+import { EMPTY_CHARACTER_PLANNING, type CharacterPlanning } from '../../shared/character-planning'
+import CharacterPlanningFields from './CharacterPlanningFields'
 
 const sections = [
   'novelConfig.basicInfo', 'novelConfig.coreOutline', 'novelConfig.worldSetting', 'novelConfig.cheat',
   'novelConfig.protagonist', 'novelConfig.globalWriting', 'novelConfig.styleConfig', 'novelConfig.referenceWorks',
+  'characterPlanning.title',
 ] as const
 
 /** 小说配置编辑器 — Tab 内的可视化配置面板 */
@@ -69,6 +72,7 @@ function NovelConfigContent({ source }: { source: NovelConfigScope }) {
   const [showGenerateConfig, setShowGenerateConfig] = useState(false)
   const [section, setSection] = useState(0)
   const [detailOpen, setDetailOpen] = useState(false)
+  const [planningDraft, setPlanningDraft] = useState<CharacterPlanning>()
 
   // 线③ 第 2 条：生成中字段从 workflow-store 推导（单字段走 startWorkflow，删假 step）。
   // selector 返回 fieldKey 字符串，仅 fieldKey 变化时才重渲染（避免流式 steps 高频重渲染）
@@ -100,7 +104,14 @@ function NovelConfigContent({ source }: { source: NovelConfigScope }) {
     const t0 = Date.now()
     setSaving(true)
     try {
-      await application.save()
+      if (planningDraft) {
+        // 与普通设置一起提交，同时把作者规划保留在模型不可见的独立字段。
+        const saved = await useProjectStore.getState().saveProject(config, undefined, planningDraft)
+        if (!saved) throw new Error(t('novelConfig.saveRejected'))
+        if (active()) setPlanningDraft(latest => latest === planningDraft ? undefined : latest)
+      } else {
+        await application.save()
+      }
       if (!active()) return
       // 保存行为日志流：成功 info + toast 视觉反馈
       renderLog('info', 'Save:Config', t('log.render.configSaveSuccess').replace('{ms}', String(Date.now() - t0)))
@@ -365,6 +376,10 @@ function NovelConfigContent({ source }: { source: NovelConfigScope }) {
           {/* 参考作品 */}
           <Section hidden={section !== 7} title={t('novelConfig.referenceWorks')} desc={t('novelConfig.referenceWorksDesc')}>
             <MarkdownField value={config.referenceWorks || ''} onChange={(e) => update('referenceWorks', e.target.value)} placeholder={t('novelConfig.referenceWorksPlaceholder')} rows={2} />
+          </Section>
+          <Section hidden={section !== 8} title={t('characterPlanning.title')} desc={t('characterPlanning.description')}>
+            {section === 8 && <CharacterPlanningFields
+              value={planningDraft ?? currentProject?.characterPlanning ?? EMPTY_CHARACTER_PLANNING} onChange={setPlanningDraft} />}
           </Section>
         </div>
       </FeatureSplit>
