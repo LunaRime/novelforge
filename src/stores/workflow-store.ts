@@ -22,18 +22,17 @@ const runtime = createWorkflowRuntime({
   },
   checkpoint: {
     async read(isCurrent) {
+      if (!isCurrent()) return null
+      const result = await ipc.invoke('db:checkpoint-load')
+      if (!isCurrent()) return null
+      if (!result.success) throw new Error(result.error ?? 'workflow-checkpoint-load-failed')
+      if (result.data) return result.data
       try {
-        if (!isCurrent()) return null
-        const result = await ipc.invoke('db:checkpoint-load')
-        if (!isCurrent()) return null
-        if (result.data) return result.data
         const raw = localStorage.getItem(CHECKPOINT_KEY)
         const legacy = raw ? sanitizeCheckpointData(JSON.parse(raw)) : null
         if (legacy?.activeRuns.length) void ipc.invoke('db:checkpoint-save', legacy).catch(() => {})
         return legacy
-      } catch {
-        return null
-      }
+      } catch { return null }
     },
     write: async data => {
       const result = await ipc.invoke('db:checkpoint-save', data)

@@ -31,7 +31,7 @@ vi.mock('better-sqlite3', () => ({
   },
 }))
 
-import { closeProjectDatabase, getProjectDb, initProjectDatabase } from './database'
+import { closeProjectDatabase, closeProjectDatabaseForUpdate, getCurrentProjectPath, getProjectDb, initProjectDatabase } from './database'
 
 const roots: string[] = []
 afterEach(async () => {
@@ -85,4 +85,32 @@ test('opening a v19 project adds the branch column before indexing and preserves
     })
     closeProjectDatabase()
   }
+})
+
+test('update close rejects a changed connection and a busy WAL reader without dropping the project', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'nf-update-close-busy-'))
+  roots.push(root)
+  initProjectDatabase(root)
+  const db = getProjectDb()!
+  await expect(closeProjectDatabaseForUpdate(join(root, 'other'), db)).rejects.toThrow('project-changed')
+  expect(getProjectDb()).toBe(db)
+
+  const reader = new DatabaseSync(join(root, '.novelforge', 'vela.db'), { readOnly: true })
+  try {
+    reader.exec('BEGIN')
+    reader.prepare('SELECT COUNT(*) FROM project_core').get()
+    db.prepare('INSERT INTO contents(body) VALUES (?)').run('安装前已保存正文')
+    await expect(closeProjectDatabaseForUpdate(root, db)).rejects.toThrow()
+    expect(getProjectDb()).toBe(db)
+    expect(getCurrentProjectPath()).toBe(root)
+  } finally {
+    reader.exec('ROLLBACK')
+    reader.close()
+  }
+
+  await closeProjectDatabaseForUpdate(root, db)
+  expect(getProjectDb()).toBeNull()
+  expect(getCurrentProjectPath()).toBeNull()
+  initProjectDatabase(root)
+  expect(getProjectDb()!.prepare('SELECT body FROM contents').get()).toEqual({ body: '安装前已保存正文' })
 })

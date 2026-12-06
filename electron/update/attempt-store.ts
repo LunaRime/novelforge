@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import type { ProjectUpdateSnapshot } from './project-snapshot'
 
 const VERSION_RE = /^\d+\.\d+\.\d+(?:-(?:(?:alpha|beta)\.\d+|\d{8}))?$/
 const DIGEST_RE = /^sha256:[a-fA-F0-9]{64}$/
 const ATTEMPT_FILE = 'attempt.json'
 
-export type UpdateAttemptPhase = 'launching' | 'launched' | 'launch-failed' | 'renderer-ready'
+export type UpdateAttemptPhase = 'launching' | 'launched' | 'launch-failed' | 'renderer-ready' | 'project-ready'
 
 export interface UpdateAttempt {
   formatVersion: 1
@@ -22,6 +23,7 @@ export interface UpdateAttempt {
   phase: UpdateAttemptPhase
   startedAt: string
   updatedAt: string
+  projectSnapshot?: ProjectUpdateSnapshot
 }
 
 function isAttempt(value: unknown): value is UpdateAttempt {
@@ -36,9 +38,22 @@ function isAttempt(value: unknown): value is UpdateAttempt {
     state.fromVersion !== state.targetVersion &&
     typeof state.digest === 'string' && DIGEST_RE.test(state.digest) &&
     (state.phase === 'launching' || state.phase === 'launched' ||
-      state.phase === 'launch-failed' || state.phase === 'renderer-ready') &&
+      state.phase === 'launch-failed' || state.phase === 'renderer-ready' || state.phase === 'project-ready') &&
     typeof state.startedAt === 'string' && Number.isFinite(Date.parse(state.startedAt)) &&
-    typeof state.updatedAt === 'string' && Number.isFinite(Date.parse(state.updatedAt))
+    typeof state.updatedAt === 'string' && Number.isFinite(Date.parse(state.updatedAt)) &&
+    (state.projectSnapshot === undefined || isProjectSnapshot(state.projectSnapshot))
+}
+
+function isProjectSnapshot(value: unknown): value is ProjectUpdateSnapshot {
+  if (!value || typeof value !== 'object') return false
+  const snapshot = value as Partial<ProjectUpdateSnapshot>
+  return snapshot.formatVersion === 1 && typeof snapshot.projectPath === 'string' &&
+    snapshot.projectPath.length > 0 && snapshot.projectPath.length <= 4096 && !snapshot.projectPath.includes('\0') &&
+    typeof snapshot.fileName === 'string' &&
+    /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.db$/.test(snapshot.fileName) &&
+    Number.isSafeInteger(snapshot.bytes) && snapshot.bytes! > 0 &&
+    typeof snapshot.sha256 === 'string' && /^[a-f0-9]{64}$/.test(snapshot.sha256) &&
+    typeof snapshot.createdAt === 'string' && Number.isFinite(Date.parse(snapshot.createdAt))
 }
 
 async function writeAttempt(home: string, attempt: UpdateAttempt): Promise<void> {
@@ -65,14 +80,17 @@ export async function readUpdateAttempt(home: string): Promise<UpdateAttempt | n
 /** 启动安装器前落盘；磁盘写失败必须阻止本次安装。 */
 export async function beginUpdateAttempt(
   home: string, fromVersion: string, targetVersion: string, digest: string,
+  projectSnapshot?: ProjectUpdateSnapshot,
 ): Promise<UpdateAttempt> {
   if (!VERSION_RE.test(fromVersion) || !VERSION_RE.test(targetVersion) ||
-    fromVersion === targetVersion || !DIGEST_RE.test(digest)) throw new Error('更新尝试身份无效')
+    fromVersion === targetVersion || !DIGEST_RE.test(digest) ||
+    (projectSnapshot !== undefined && !isProjectSnapshot(projectSnapshot))) throw new Error('更新尝试身份无效')
   const now = new Date().toISOString()
   const attempt: UpdateAttempt = {
     formatVersion: 1, appId: 'com.novelforge.ide', platform: 'win32', arch: 'x64', packageKind: 'nsis',
     channel: targetVersion.includes('-') ? 'beta' : 'stable', attemptId: randomUUID(),
     fromVersion, targetVersion, digest, phase: 'launching', startedAt: now, updatedAt: now,
+    ...(projectSnapshot && { projectSnapshot }),
   }
   await writeAttempt(home, attempt)
   return attempt
@@ -87,6 +105,7 @@ export async function advanceUpdateAttempt(
   const allowed = current.phase === 'launching'
     ? phase === 'launched' || phase === 'launch-failed' || phase === 'renderer-ready'
     : current.phase === 'launched' && phase === 'renderer-ready'
+      || current.phase === 'renderer-ready' && phase === 'project-ready'
   if (!allowed) throw new Error('更新尝试状态不可回退')
   const next = { ...current, phase, updatedAt: new Date().toISOString() }
   await writeAttempt(home, next)

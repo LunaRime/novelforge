@@ -7,6 +7,20 @@ import { advanceUpdateAttempt, beginUpdateAttempt, readUpdateAttempt } from './a
 const digest = `sha256:${'a'.repeat(64)}`
 
 describe('更新尝试回执', () => {
+  it('只关联受校验的 SQLite 快照，不接受路径形态被篡改的清单', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'nf-attempt-snapshot-'))
+    const projectSnapshot = { formatVersion: 1 as const, projectPath: 'C:\\Novel',
+      fileName: `${'a'.repeat(8)}-${'b'.repeat(4)}-${'c'.repeat(4)}-${'d'.repeat(4)}-${'e'.repeat(12)}.db`,
+      bytes: 4096, sha256: 'a'.repeat(64), createdAt: new Date().toISOString() }
+    await beginUpdateAttempt(home, '0.1.7', '0.1.8', digest, projectSnapshot)
+    expect((await readUpdateAttempt(home))?.projectSnapshot).toEqual(projectSnapshot)
+    const file = path.join(home, 'attempt.json')
+    const raw = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>
+    raw.projectSnapshot = { ...projectSnapshot, fileName: '../other.db' }
+    await writeFile(file, JSON.stringify(raw))
+    expect(await readUpdateAttempt(home)).toBeNull()
+  })
+
   it('记录启动尝试并在重启后确认渲染层就绪', async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), 'nf-attempt-'))
     const started = await beginUpdateAttempt(home, '0.1.7', '0.1.8-beta.1', digest)
@@ -14,6 +28,7 @@ describe('更新尝试回执', () => {
     await advanceUpdateAttempt(home, started.attemptId, 'launched')
     const completed = await advanceUpdateAttempt(home, started.attemptId, 'renderer-ready')
     expect(completed).toMatchObject({ phase: 'renderer-ready', targetVersion: '0.1.8-beta.1' })
+    expect((await advanceUpdateAttempt(home, started.attemptId, 'project-ready')).phase).toBe('project-ready')
     await expect(advanceUpdateAttempt(home, started.attemptId, 'launch-failed')).rejects.toThrow()
   })
 

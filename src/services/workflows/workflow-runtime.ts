@@ -452,6 +452,10 @@ export function createWorkflowRuntime(ports: WorkflowRuntimePorts) {
           })
         }
         if (cp.activeRuns.length === 0) return cp
+        // 同一作品再次打开时已有运行实例不能重复恢复或重放。
+        const knownActive = new Set(get().activeRuns.map(run => run.id))
+        const pendingRuns = cp.activeRuns.filter(run => !knownActive.has(run.id))
+        if (pendingRuns.length === 0) return cp
         // Factories capture project state, so validate BEFORE rebuilding after asynchronous IO.
         const rehydrate = await ports.rehydrate()
         if (!isCurrent()) return null
@@ -460,7 +464,7 @@ export function createWorkflowRuntime(ports: WorkflowRuntimePorts) {
         const keptWaitingIds: string[] = []
         const waitingDefinitions = new Map<string, WorkflowDefinition>()
         const runningReplays: Array<{ rr: WorkflowRun; def: WorkflowDefinition; startIndex: number }> = []
-        for (const r of cp.activeRuns) {
+        for (const r of pendingRuns) {
           if (!isCurrent()) return null
           // Missing runDefs is legacy: never feed empty parameters into a live factory.
           const runDef = cp.runDefs?.[r.id]
@@ -482,7 +486,7 @@ export function createWorkflowRuntime(ports: WorkflowRuntimePorts) {
         resumeContextData.clear()
         restoredWaitingDefinitions.clear()
         for (const [id, definition] of waitingDefinitions) restoredWaitingDefinitions.set(id, { definition, isCurrent })
-        for (const r of cp.activeRuns) {
+        for (const r of pendingRuns) {
           runScopes.set(r.id, source)
           resumeContextData.set(r.id, cp.contextData?.[r.id] ?? {})
         }

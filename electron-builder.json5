@@ -30,6 +30,8 @@
     "dist/**/*",
     "dist-electron/**/*",
     "build/**/*",
+    // 可执行更新器只作为 resources 独立文件分发，不再复制进 app.asar。
+    "!build/generated/**",
     "index.html",
     // 开发者控制台 CLI（由主进程以 ELECTRON_RUN_AS_NODE 调用；同时 asarUnpack）
     // 排除项
@@ -83,6 +85,8 @@
     // 跳过了图标注入，安装后 exe/快捷方式保留 Electron 默认图标（安装向导图标正常，
     // 因为 installerIcon 单独配置了——两者不是同一个图标源）
     "icon": "build/icon.ico",
+    // 独立更新器放入 resources，旧应用会先复制到用户缓存再启动，避免运行文件阻碍覆盖。
+    "extraResources": [{ "from": "build/generated/NovelForgeUpdater.exe", "to": "NovelForgeUpdater.exe" }],
     "target": [
       {
         "target": "nsis",

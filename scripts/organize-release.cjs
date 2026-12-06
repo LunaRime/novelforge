@@ -172,6 +172,10 @@ if (moveWithRetry(releaseDir, targetDir, '产物归位')) {
       stdio: 'inherit', shell: false,
     });
     if (verify.status !== 0) throw new Error('更新资产清单与本次构建不一致');
+    const generate = spawnSync(process.execPath, [path.join(__dirname, 'generate-update-assets.cjs')], {
+      stdio: 'inherit', shell: false,
+    });
+    if (generate.status !== 0) throw new Error('平台/渠道清单生成或复验失败');
   }
 }
 
