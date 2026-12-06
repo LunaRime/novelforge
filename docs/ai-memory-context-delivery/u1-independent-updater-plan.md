@@ -54,4 +54,4 @@
 - [x] 多窗口或重复启动回执共享一次 `renderer-ready` 写入；已达到 `renderer-ready`/`project-ready` 的重复回执幂等。并发回归先复现两次写入，修复后 `update-controller.recovery.test.ts` 13/13、`typecheck` 通过；待新候选正常交接复核。
 - [x] 上述两项补修后的 0.1.22/0.1.23 Windows 候选均已完成构建、ASAR 审计及同次资产校验。安装包分别为 212,837,133 字节、SHA-256 `8ee8bdf765f3c9ebc9ddbfe18e022085c8523e1a1f48c2d64d25aba86ceb8f14`，以及 212,836,927 字节、SHA-256 `3571cd0ea9b4281f5baba9ed418e6fccb29afba178af797edf7a9ce880a5ce5e`；各包独立更新器均为 112,603 字节、SHA-256 `d91e7903082e475c2e28c81fc7c79b56dbe174b61e9adf9625b1871ce836dcf9`。均未签名，两份版本清单已恢复 0.1.7。
 - [x] 合并候选本地质量门禁统一复跑通过：`typecheck`、零警告 `lint`、`typecheck:core`、`check:boundaries`、存储契约 102/102；串行全量 Vitest 4431 通过、2 跳过。尚未触发远端 CI/CodeQL。
-- [ ] 经作者批准后执行[0.1.22→0.1.23 真机验收](../2026-12-06-u1-registry-race-final-real-machine-test-plan.md)，并将每一步结果回写本页和 04/05/06；最终恢复原机。
+- [x] 作者批准[0.1.22→0.1.23 真机验收](../2026-12-06-u1-registry-race-final-real-machine-test-plan.md)，S0–S4 全通过：独立紧凑滚动窗两帧可见，静默装入新版并自动打开；隔离作品回执 `project-ready`，快照仅 `.db`/`.json`，SQLite v23、`quick_check=ok`、正文散列保持。原机 0.1.7、原 1193 项、本轮 59 个用户文件和两个快捷方式全部恢复，缓存 7 文件可逆隔离后为 0，无相关进程。机器范围注册表与 15 分钟超时负向路径未真机注入。
