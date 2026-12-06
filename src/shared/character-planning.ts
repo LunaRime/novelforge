@@ -14,6 +14,7 @@ export interface CharacterPlanning {
 }
 
 export const MAX_CHARACTER_PLAN_DETAIL = 2000
+export const CHARACTER_PLANNING_ARCHIVE_KEY = 'character_planning'
 const MAX_PROTAGONIST_PLANS = 500
 
 export const EMPTY_CHARACTER_PLANNING: CharacterPlanning = {
@@ -60,4 +61,31 @@ export function parseCharacterPlanning(value: unknown): CharacterPlanning | unde
     protagonistRomances.push({ characterUid, ...intent })
   }
   return { version: 1, antagonist, romance, protagonistRomances }
+}
+
+export function parseStoredCharacterPlanning(body: unknown): CharacterPlanning | undefined {
+  if (typeof body !== 'string' || body.length > 6_500_000) return undefined
+  try { return parseCharacterPlanning(JSON.parse(body)) } catch { return undefined }
+}
+
+export interface ChapterCharacterRules {
+  noFinalAntagonist: boolean
+  noNovelRomance: boolean
+  noRomanceFor: string[]
+}
+
+/** 对模型公开明确的否定项，已有计划和说明仍由作者保管。 */
+export function projectChapterCharacterRules(plan: CharacterPlanning, names: readonly string[],
+  cards: readonly { name: string; uid?: string }[]): ChapterCharacterRules {
+  const noNovelRomance = plan.romance.status === 'none'
+  const noRomanceFor: string[] = []
+  if (!noNovelRomance) {
+    const noRomance = new Set(plan.protagonistRomances.filter(row => row.status === 'none').map(row => row.characterUid))
+    // 只对本章点名且身份唯一的人物输出约束，避免列出尚未出场的主角。
+    for (const name of new Set(names)) {
+      const matches = cards.filter(card => card.name === name)
+      if (matches.length === 1 && matches[0].uid && noRomance.has(matches[0].uid)) noRomanceFor.push(name)
+    }
+  }
+  return { noFinalAntagonist: plan.antagonist.status === 'none', noNovelRomance, noRomanceFor }
 }

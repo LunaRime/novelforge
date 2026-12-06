@@ -7,9 +7,7 @@
 import { getProjectDb } from '../database'
 import { logger } from '../utils/logger'
 import { t } from '../../src/shared/locale'
-import { parseCharacterPlanning, type CharacterPlanning } from '../../src/shared/character-planning'
-
-const CHARACTER_PLANNING_ARCHIVE_KEY = 'character_planning'
+import { CHARACTER_PLANNING_ARCHIVE_KEY, parseStoredCharacterPlanning, type CharacterPlanning } from '../../src/shared/character-planning'
 
 /** project_core 表行类型
  * 注意：premise/worldbuilding/characters_arch/synopsis 已在 v6 迁移中 DROP，
@@ -220,9 +218,7 @@ export class ProjectCoreRepository {
     // ===== project_archives 大文本字段读写（v4 schema） =====
 
     static getCharacterPlanning(): CharacterPlanning | undefined {
-        const body = ProjectCoreRepository.getArchiveField(CHARACTER_PLANNING_ARCHIVE_KEY)
-        if (!body) return undefined
-        try { return parseCharacterPlanning(JSON.parse(body)) } catch { return undefined }
+        return parseStoredCharacterPlanning(ProjectCoreRepository.getArchiveField(CHARACTER_PLANNING_ARCHIVE_KEY))
     }
 
     /** 根据 key 读取存档字段（premise / worldbuilding / characters_arch / synopsis） */

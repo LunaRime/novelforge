@@ -175,13 +175,23 @@ export function registerStoryMemoryController(): void {
     const { projectId, storyBranchId, sourceWatermark } = source.scope()
     return JSON.stringify({ format: 1, projectId, storyBranchId, sourceWatermark, ...repo.exportLedger(storyBranchId) }, null, 2)
   }))
-  guardedHandle('memory-v2:context', (event, precedingChapter: number, token?: string, characterScope?: ChapterCharacterContextRequest) => {
-    if (characterScope !== undefined && (!characterScope || typeof characterScope !== 'object'
+  guardedHandle('memory-v2:context', (event, precedingChapter: number, token?: string,
+    characterScope?: ChapterCharacterContextRequest | 'file-characters') => {
+    const fileCharacters = characterScope === 'file-characters'
+    // 文件角色读取必须绑定发送窗口已激活的文件会话，不能回退到普通项目。
+    if (fileCharacters && (typeof token !== 'string' || !token)) return null
+    if (!fileCharacters && characterScope !== undefined && (token !== undefined || !characterScope || typeof characterScope !== 'object'
       || typeof characterScope.projectPath !== 'string' || typeof characterScope.writeToken !== 'string'
       || (characterScope.characterName !== undefined && (typeof characterScope.characterName !== 'string'
         || !characterScope.characterName.trim() || characterScope.characterName.length > 128))
       || (characterScope.povEntityId !== undefined && !isCharacterUid(characterScope.povEntityId)))) return null
-    return withStoryMemory(event.sender.id, token, null, (repo, source) =>
-      repo?.isEnabled() ? readStoryMemoryContext(repo, source, precedingChapter, characterScope) : null)
+    return withStoryMemory(event.sender.id, token, null, (repo, source) => {
+      if (!repo?.isEnabled()) return null
+      if (characterScope === 'file-characters') {
+        if (!token) return null
+        return readStoryMemoryContext(repo, source, precedingChapter, { projectPath: source.projectPath, writeToken: token })
+      }
+      return readStoryMemoryContext(repo, source, precedingChapter, characterScope)
+    })
   })
 }

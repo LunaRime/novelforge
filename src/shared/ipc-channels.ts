@@ -3,7 +3,7 @@
  * 所有 IPC 调用都通过此文件定义频道名和参数/返回值类型
  */
 import type { LLMProtocol } from './llm-protocols'
-import type { CharacterPlanning } from './character-planning'
+import type { ChapterCharacterRules, CharacterPlanning } from './character-planning'
 import type { DraftFinalizationInput, DraftFinalizationResult, RevisionMergeInput, RevisionMergeResult, BlueprintWriteScope, MissingBlueprintInput, MissingBlueprintResult } from '../core'
 import type { DirectorySnapshotRequest, DirectoryWriteInput, DirectoryWriteResult, DirectoryWriteSnapshot, GeneratedBlueprintFields, MissingBlueprintReceipt } from '../core'
 import type { CharacterEditSnapshot, CharacterEditsInput, CharacterEditsResult, CharacterFieldWrite, CharacterMergeInput, CharacterWriteScope } from '../core'
@@ -168,7 +168,7 @@ export interface ProjectChannels {
   'project:file-editor-activate': { args: [token: string]; return: void }
   'project:file-editor-continuation-context': {
     args: [token: string, number: number, source: FileContinuationSource]
-    return: { previous: string; settings: Record<string, string>; blueprint: Record<string, string>; contextRevision: string }
+    return: { previous: string; settings: Record<string, string>; blueprint: Record<string, string>; contextRevision: string; characterRules?: ChapterCharacterRules }
   }
   'project:file-editor-agent-list': {
     args: [token: string, offset?: number, limit?: number]
@@ -1743,7 +1743,7 @@ export interface StoryMemoryChannels {
   'memory-v2:retry': { args: [jobId: string, fileToken?: string]; return: boolean }
   'memory-v2:resolve': { args: [candidateId: string, choice: import('./story-memory-ipc').StoryMemoryConflictChoice, fileToken?: string]; return: boolean }
   'memory-v2:export': { args: [fileToken?: string]; return: string | null }
-  'memory-v2:context': { args: [precedingChapter: number, fileToken?: string, characterScope?: import('./story-memory-ipc').ChapterCharacterContextRequest]; return: string | null }
+  'memory-v2:context': { args: [precedingChapter: number, fileToken?: string, characterScope?: import('./story-memory-ipc').ChapterCharacterContextRequest | 'file-characters']; return: string | null }
 }
 
 export interface EvidenceRetrievalChannels {
