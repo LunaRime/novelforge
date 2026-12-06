@@ -96,10 +96,12 @@ it('先展示两份原文证据再提交冲突选择，证据以文本渲染', a
   expect(dialog.textContent).toContain(t('memoryLedger.conflictSaved'))
 })
 
-it('人物卡按身份读取证据并沿用裁决，打开时不会启动模型', async () => {
+it('人物卡按身份读取证据并沿用裁决，按章切换时使用选定视角', async () => {
   const candidate = { ...fact, status: 'disputed' as const, versionId: 'candidate' }
-  mocks.invoke.mockImplementation(async (channel: string) => {
-    if (channel === 'memory-v2:status') return state({ facts: [fact], conflicts: [{ candidate, current: fact }] })
+  mocks.invoke.mockImplementation(async (channel: string, _token?: string, _uid?: string, evidenceScope?: unknown) => {
+    if (channel === 'memory-v2:status') return evidenceScope
+      ? state({ facts: [{ ...fact, value: '第三章前可见事实' }] })
+      : state({ facts: [fact], conflicts: [{ candidate, current: fact }] })
     if (channel === 'memory-v2:sync') return true
     if (channel === 'memory-v2:resolve') return true
   })
@@ -112,6 +114,16 @@ it('人物卡按身份读取证据并沿用裁决，打开时不会启动模型'
   expect(mocks.invoke.mock.calls.some(([channel]) => channel === 'memory-v2:run')).toBe(false)
   await click(t('memoryLedger.acceptCandidate'), dialog)
   expect(mocks.invoke).toHaveBeenCalledWith('memory-v2:resolve', candidate.versionId, 'accept-candidate', undefined)
+  const chapter = dialog.querySelector<HTMLInputElement>('input[inputmode="numeric"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(chapter, '3')
+    chapter.dispatchEvent(new Event('input', { bubbles: true }))
+    dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
+  })
+  await click(t('memoryLedger.applyChapter'), dialog)
+  expect(mocks.invoke).toHaveBeenCalledWith('memory-v2:status', undefined, 'char-1', { targetChapter: 3, useCharacterPov: true })
+  expect(dialog.textContent).toContain('第三章前可见事实')
+  expect(dialog.textContent).not.toContain(t('memoryLedger.acceptCandidate'))
 })
 
 it('切换工作区后旧读取不会覆盖新账本', async () => {
