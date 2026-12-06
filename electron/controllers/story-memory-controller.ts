@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { isEventSequence } from '../../src/core'
 import { isCharacterUid } from '../../src/shared/character-planning'
 import { capturePilotProject } from '../agent-context/pilot-project'
-import type { StoryMemoryConflictChoice, StoryMemoryRunResult, StoryMemoryStatusView } from '../../src/shared/story-memory-ipc'
+import type { CharacterEvidenceScope, ChapterCharacterContextRequest, StoryMemoryConflictChoice, StoryMemoryRunResult, StoryMemoryStatusView } from '../../src/shared/story-memory-ipc'
 import { guardedHandle } from '../security/ipc-guard'
 import { captureFileMemorySource } from '../services/memory-source-file'
 import type { MemorySourceReader } from '../services/memory-source-reader'
@@ -73,7 +73,8 @@ function publishHierarchy(repo: StoryMemoryRepository, source: MemorySourceReade
   repo.hierarchy().refresh(storyBranchId, sourceWatermark, volumes)
 }
 
-async function statusFor(repo: StoryMemoryRepository | null, source: MemorySourceReader, characterUid?: string): Promise<StoryMemoryStatusView> {
+async function statusFor(repo: StoryMemoryRepository | null, source: MemorySourceReader, characterUid?: string,
+  evidenceScope?: CharacterEvidenceScope): Promise<StoryMemoryStatusView> {
   const { projectId, storyBranchId, sourceWatermark } = source.scope()
   if (!repo?.isEnabled()) return DISABLED_STATUS
   let reconciling = sourceWatermark !== repo.watermark(storyBranchId)
@@ -89,11 +90,17 @@ async function statusFor(repo: StoryMemoryRepository | null, source: MemorySourc
   }
   if (!reconciling) {
     // 先按人物身份查询，再取有限条目，避免其他角色的事实挤掉本人物的来源。
-    for (const fact of repo.readFacts({ projectId, storyBranchId, sourceWatermark, acceptedThroughSeq: Number.MAX_SAFE_INTEGER, entityId: characterUid, limit: 50 })) {
+    for (const fact of repo.readFacts({
+      projectId, storyBranchId, sourceWatermark, entityId: characterUid, limit: 50,
+      acceptedThroughSeq: evidenceScope ? evidenceScope.targetChapter - 1 : Number.MAX_SAFE_INTEGER,
+      povEntityId: evidenceScope?.useCharacterPov ? characterUid : undefined,
+      characterFactsOnly: evidenceScope !== undefined,
+    })) {
       if (await isCurrent(fact.source.sourceEventSeq)) facts.push(fact)
       else reconciling = true
     }
-    for (const { candidate, current } of repo.listConflicts(storyBranchId, 30, characterUid)) {
+    // 按章视图只展示当时有效的正式证据，冲突裁决仍在当前账本中处理。
+    for (const { candidate, current } of evidenceScope ? [] : repo.listConflicts(storyBranchId, 30, characterUid)) {
       if (!await isCurrent(candidate.source.sourceEventSeq)) continue
       const live = current.status === 'active' && await isCurrent(current.source.sourceEventSeq)
       conflicts.push({ candidate, current: live ? current : { ...current, status: 'stale' } })
@@ -108,9 +115,11 @@ async function statusFor(repo: StoryMemoryRepository | null, source: MemorySourc
 }
 
 export function registerStoryMemoryController(): void {
-  guardedHandle('memory-v2:status', (event, token?: string, characterUid?: string) => {
+  guardedHandle('memory-v2:status', (event, token?: string, characterUid?: string, evidenceScope?: CharacterEvidenceScope) => {
     if (characterUid !== undefined && !isCharacterUid(characterUid)) return null
-    return withStoryMemory(event.sender.id, token, null, (repo, source) => statusFor(repo, source, characterUid), { disabled: DISABLED_STATUS })
+    if (evidenceScope !== undefined && (!characterUid || !evidenceScope || !isEventSequence(evidenceScope.targetChapter)
+      || evidenceScope.targetChapter < 1 || typeof evidenceScope.useCharacterPov !== 'boolean')) return null
+    return withStoryMemory(event.sender.id, token, null, (repo, source) => statusFor(repo, source, characterUid, evidenceScope), { disabled: DISABLED_STATUS })
   })
   guardedHandle('memory-v2:enable', (event, token?: string) => withStoryMemory(event.sender.id, token, false, async (repo, source) => {
     if (!repo) return false
@@ -166,6 +175,13 @@ export function registerStoryMemoryController(): void {
     const { projectId, storyBranchId, sourceWatermark } = source.scope()
     return JSON.stringify({ format: 1, projectId, storyBranchId, sourceWatermark, ...repo.exportLedger(storyBranchId) }, null, 2)
   }))
-  guardedHandle('memory-v2:context', (event, precedingChapter: number, token?: string) => withStoryMemory(event.sender.id, token, null,
-    (repo, source) => repo?.isEnabled() ? readStoryMemoryContext(repo, source, precedingChapter) : null))
+  guardedHandle('memory-v2:context', (event, precedingChapter: number, token?: string, characterScope?: ChapterCharacterContextRequest) => {
+    if (characterScope !== undefined && (!characterScope || typeof characterScope !== 'object'
+      || typeof characterScope.projectPath !== 'string' || typeof characterScope.writeToken !== 'string'
+      || (characterScope.characterName !== undefined && (typeof characterScope.characterName !== 'string'
+        || !characterScope.characterName.trim() || characterScope.characterName.length > 128))
+      || (characterScope.povEntityId !== undefined && !isCharacterUid(characterScope.povEntityId)))) return null
+    return withStoryMemory(event.sender.id, token, null, (repo, source) =>
+      repo?.isEnabled() ? readStoryMemoryContext(repo, source, precedingChapter, characterScope) : null)
+  })
 }

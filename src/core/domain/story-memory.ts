@@ -45,5 +45,6 @@ export interface StoryMemoryQuery extends StorySourceSnapshot {
   acceptedThroughSeq: number
   povEntityId?: string
   entityId?: string
+  characterFactsOnly?: boolean
   limit: number
 }

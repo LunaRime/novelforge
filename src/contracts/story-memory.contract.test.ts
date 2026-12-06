@@ -7,6 +7,9 @@ import { afterEach, expect, it } from 'vitest'
 import { openStoryMemory, StoryMemoryRepository } from '../../electron/story-memory/repository'
 import { migrateStoryMemory, STORY_MEMORY_SCHEMA_VERSION } from '../../electron/story-memory/schema'
 import type { StoryMemoryFact, StoryMemorySourceChange } from '../core/domain/story-memory'
+import { readStoryMemoryContext } from '../../electron/story-memory/context'
+import type { MemorySourceReader } from '../../electron/services/memory-source-reader'
+import { encode } from 'gpt-tokenizer'
 
 const cleanup: (() => void)[] = []
 afterEach(() => { for (const close of cleanup.splice(0).reverse()) close() })
@@ -156,6 +159,90 @@ it('人物证据在取条数上限前按稳定身份筛选，冲突裁决和撤�
   expect(repo.readFacts(scope(2, { entityId: 'char-1' }))).toMatchObject([{ value: '林昭', authority: 'confirmed' }])
   repo.recordSource(source(3, { sourceId: 'c2', storySeq: 2, kind: 'withdrawn' }))
   expect(repo.readFacts(scope(3, { entityId: 'char-1' }))).toEqual([])
+})
+
+it('按章角色读取排除后文、草稿分支和其他视角，并复核原文及连接身份', async () => {
+  const { repo } = fixture()
+  repo.upsertEntity('main', 'guide', 'character', '向导', ['船工'])
+  repo.upsertEntity('main', 'reader', 'character', '林昭')
+  repo.upsertEntity('discarded', 'guide', 'character', '向导')
+  repo.recordSource(source(1))
+  expect(repo.publish(repo.claim('main', 20)!, text, [
+    fact({ kind: 'state', entityId: 'guide', key: 'daily', value: '眼下仍是同伴' }),
+    fact({ kind: 'knowledge', entityId: 'guide', key: 'private', value: '仅林昭知情', povEntityId: 'reader' }),
+    fact({ kind: 'state', entityId: 'guide', key: 'reveal', value: '第三章揭示身份', revealedAtSeq: 3 }),
+    fact({ kind: 'event', key: 'general', value: '没有人物身份的事实' }),
+  ], 21)).toBe('committed')
+  repo.recordSource(source(2, { storyBranchId: 'discarded', sourceId: 'draft-only' }))
+  expect(repo.publish(repo.claim('discarded', 30)!, text, [
+    fact({ entityId: 'guide', value: '废稿分支关系' }),
+  ], 31)).toBe('committed')
+  repo.recordSource(source(3, { sourceId: 'chapter-three', storySeq: 3 }))
+  expect(repo.publish(repo.claim('main', 40)!, text, [
+    fact({ entityId: 'guide', storyFromSeq: 3, value: '第三章最新状态' }),
+  ], 41)).toBe('committed')
+  const projectPath = '/book'
+  let connectionToken = 'book-write-token'
+  let sourceAvailable = true
+  const reader: MemorySourceReader = {
+    projectPath, scope: () => ({ projectId: 'test-project', storyBranchId: 'main', sourceWatermark: 3, connectionToken }),
+    listChanges: async () => [], readCurrent: async () => sourceAvailable ? text : null,
+    commitIfCurrent: async () => null, reconcile: async () => ({ next: null }),
+  }
+  const request = { projectPath, writeToken: connectionToken, characterName: '船工' }
+  const earlier = await readStoryMemoryContext(repo, reader, 1, request)
+  expect(earlier).toContain('眼下仍是同伴')
+  for (const forbidden of ['仅林昭知情', '第三章揭示身份', '没有人物身份的事实', '废稿分支关系', '第三章最新状态']) {
+    expect(earlier).not.toContain(forbidden)
+  }
+  expect(await readStoryMemoryContext(repo, reader, 1, { ...request, povEntityId: 'reader' })).toContain('仅林昭知情')
+  expect(await readStoryMemoryContext(repo, reader, 3, request)).toContain('第三章最新状态')
+  expect(await readStoryMemoryContext(repo, reader, 1, { ...request, characterName: '尚未登场' })).toBe('')
+  sourceAvailable = false
+  expect(await readStoryMemoryContext(repo, reader, 1, request)).toBe('')
+  sourceAvailable = true
+  connectionToken = 'reopened'
+  expect(await readStoryMemoryContext(repo, reader, 1, request)).toBe('')
+})
+
+it('用 500 万字合成正文复验早期章节，记录角色上下文词元与读取时间', async () => {
+  // 保留真实 SQL 与索引，批量播种在内存库中运行，减少平台文件同步噪声。
+  const db = new DatabaseSync(':memory:')
+  cleanup.push(() => db.close())
+  migrateStoryMemory(db, 'test-project')
+  const repo = new StoryMemoryRepository(db, 'test-project')
+  repo.upsertEntity('main', 'guide', 'character', '向导')
+  const body = '向导仍与众人同行。' + '海'.repeat(8_325)
+  const bodies = new Map<number, string>()
+  const chapters = 600
+  for (let chapter = 1; chapter <= chapters; chapter++) {
+    const chapterText = chapter === 540 ? '向导公开了终局身份。' + body : body
+    bodies.set(chapter, chapterText)
+    const receipt = source(chapter, { sourceId: `chapter-${chapter}`, storySeq: chapter, contentHash: sha(chapterText) })
+    repo.recordSource(receipt)
+    const excerpt = chapterText.slice(0, 11)
+    expect(repo.publish(repo.claim('main', chapter * 10 + 1)!, chapterText, [
+      fact({ kind: 'state', entityId: 'guide', key: `guide-state-${chapter}`, storyFromSeq: chapter,
+        value: chapter === 540 ? '终局身份已公开' : `第 ${chapter} 章仍是同行者`,
+        evidence: { quote: excerpt, startOffset: 0, endOffset: excerpt.length } }),
+    ], chapter * 10 + 2)).toBe('committed')
+  }
+  const characters = [...bodies.values()].reduce((sum, value) => sum + value.length, 0)
+  expect(characters).toBeGreaterThanOrEqual(5_000_000)
+  const projectPath = '/long-book'
+  const writeToken = 'long-book-current'
+  const reader: MemorySourceReader = {
+    projectPath, scope: () => ({ projectId: 'test-project', storyBranchId: 'main', sourceWatermark: chapters, connectionToken: writeToken }),
+    listChanges: async () => [], readCurrent: async change => bodies.get(change.storySeq) ?? null,
+    commitIfCurrent: async () => null, reconcile: async () => ({ next: null }),
+  }
+  const started = performance.now()
+  const result = await readStoryMemoryContext(repo, reader, 100, { projectPath, writeToken, characterName: '向导' })
+  const ms = performance.now() - started
+  expect(result).toContain('第 100 章仍是同行者')
+  expect(result).not.toMatch(/第 101 章|终局身份|第 600 章/)
+  const tokens = encode(result).length
+  console.info(`C2_FIXED_REPLAY characters=${characters} chapters=${chapters} chapter=101 tokens=${tokens} query_ms=${ms.toFixed(2)}`)
 })
 
 it('人工采纳冲突候选后撤回旧事实及其依赖，保留证据和裁决历史', () => {
