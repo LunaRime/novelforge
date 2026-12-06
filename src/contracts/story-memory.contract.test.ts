@@ -134,6 +134,30 @@ it('角色改名保留稳定引用，别名冲突和其他分支不可误认', (
   expect(repo.resolveCharacter('main', '阿昭')).toBeNull()
 })
 
+it('人物证据在取条数上限前按稳定身份筛选，冲突裁决和撤稿沿用来源账本', () => {
+  const { repo } = fixture()
+  repo.upsertEntity('main', 'char-1', 'character', '林昭')
+  repo.upsertEntity('main', 'char-2', 'character', '周辞')
+  repo.recordSource(source(1))
+  expect(repo.publish(repo.claim('main', 20)!, text, [fact({ entityId: 'char-1' })], 21)).toBe('committed')
+  repo.recordSource(source(2, { sourceId: 'c2', storySeq: 2 }))
+  expect(repo.publish(repo.claim('main', 30)!, text, [
+    fact({ entityId: 'char-1', value: '林昭', storyFromSeq: 2 }),
+    fact({ entityId: 'char-2', value: '另一人物', storyFromSeq: 2 }),
+  ], 31)).toBe('committed')
+
+  repo.upsertEntity('main', 'char-1', 'character', '林晚')
+  expect(repo.readFacts(scope(2, { entityId: 'char-1', limit: 1 }))).toMatchObject([
+    { entityId: 'char-1', value: '周辞', source: { revisionId: 'rev-1' } },
+  ])
+  expect(repo.listConflicts('main', 1, 'char-2')).toEqual([])
+  const [{ candidate }] = repo.listConflicts('main', 1, 'char-1')
+  expect(repo.resolveConflict('main', candidate.versionId, 'accept-candidate', 40)).toBe(true)
+  expect(repo.readFacts(scope(2, { entityId: 'char-1' }))).toMatchObject([{ value: '林昭', authority: 'confirmed' }])
+  repo.recordSource(source(3, { sourceId: 'c2', storySeq: 2, kind: 'withdrawn' }))
+  expect(repo.readFacts(scope(3, { entityId: 'char-1' }))).toEqual([])
+})
+
 it('人工采纳冲突候选后撤回旧事实及其依赖，保留证据和裁决历史', () => {
   const { repo } = fixture()
   repo.recordSource(source(1))

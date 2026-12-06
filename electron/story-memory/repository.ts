@@ -346,17 +346,22 @@ export class StoryMemoryRepository {
       WHERE v.branch_id=? AND v.status='active' AND s.source_seq<=? AND s.story_seq<=?
         AND d.story_from_seq<=? AND (d.story_to_seq IS NULL OR d.story_to_seq>?)
         AND (d.revealed_at_seq IS NULL OR d.revealed_at_seq<=?) AND (d.pov_entity_id IS NULL OR d.pov_entity_id=?)
+        AND (? IS NULL OR i.entity_id=?)
       ORDER BY i.pinned DESC,d.story_from_seq DESC,s.source_seq DESC,v.version_id DESC LIMIT ?`)
       .all(query.storyBranchId, query.sourceWatermark, query.acceptedThroughSeq, query.acceptedThroughSeq, query.acceptedThroughSeq,
-        query.acceptedThroughSeq, query.povEntityId ?? null, Math.min(500, Math.max(0, query.limit))) as unknown as FactRow[]
+        query.acceptedThroughSeq, query.povEntityId ?? null, query.entityId ?? null, query.entityId ?? null,
+        Math.min(500, Math.max(0, query.limit))) as unknown as FactRow[]
     return rows.map(row => this.factView(row))
   }
 
-  listConflicts(branch: string, limit: number) {
+  listConflicts(branch: string, limit: number, entityId?: string) {
     const rows = this.db.prepare(`SELECT c.candidate_id,c.current_id FROM memory_conflicts c
       JOIN memory_versions v ON v.version_id=c.candidate_id
+      JOIN memory_items i ON i.memory_id=v.memory_id
       WHERE v.branch_id=? AND v.status='disputed' AND c.resolution IS NULL
-      ORDER BY v.created_at_ms DESC,c.candidate_id DESC,c.current_id DESC LIMIT ?`).all(branch, Math.min(200, Math.max(0, limit)))
+        AND (? IS NULL OR i.entity_id=?)
+      ORDER BY v.created_at_ms DESC,c.candidate_id DESC,c.current_id DESC LIMIT ?`)
+      .all(branch, entityId ?? null, entityId ?? null, Math.min(200, Math.max(0, limit)))
     return rows.flatMap(row => {
       const candidate = this.getFact(String(row.candidate_id))
       const current = this.getFact(String(row.current_id))

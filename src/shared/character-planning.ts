@@ -27,6 +27,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+export function isCharacterUid(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value)
+}
+
 function readIntent(value: unknown): CharacterIntent | undefined {
   if (!isRecord(value)) return undefined
   const { status, detail } = value
@@ -51,8 +55,7 @@ export function parseCharacterPlanning(value: unknown): CharacterPlanning | unde
     if (!isRecord(row)) return undefined
     const { characterUid } = row
     const intent = readIntent(row)
-    if (!intent || typeof characterUid !== 'string'
-      || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(characterUid) || seen.has(characterUid)) return undefined
+    if (!intent || !isCharacterUid(characterUid) || seen.has(characterUid)) return undefined
     seen.add(characterUid)
     protagonistRomances.push({ characterUid, ...intent })
   }

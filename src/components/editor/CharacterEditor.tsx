@@ -43,6 +43,7 @@ import type { TextKey } from '../../shared/locale'
 import { captureCharacterSource, CharacterEditCancelled, isCharacterSourceCurrent, refreshCharacterMergeProjections } from '../../services/characters/character-edits-adapter'
 import { listCharacterTemplates, readCharacterTemplate, saveCharacterTemplate } from '../../services/characters/character-template-adapter'
 import { CharacterIntentSummary } from './CharacterPlanningFields'
+import StoryMemoryLedgerPanel from '../panels/sidebar/StoryMemoryLedgerPanel'
 import './character-workspace.css'
 
 /**
@@ -52,6 +53,7 @@ export default function CharacterEditor() {
   const { t, locale } = useTranslation()
   const saveTitle = useSaveShortcutTitle()
   const currentProject = useProjectStore(s => s.currentProject)
+  const projectSession = useProjectStore(s => s.projectSession)
   const sidebarOwnsRoster = useLayoutStore(s =>
     s.sidebarView === 'characters' && !s.focusMode && s.sidebarOpen)
   const characters = useCharacterStore(s => s.characters)
@@ -508,6 +510,11 @@ export default function CharacterEditor() {
               <div className="mt-4 p-3 rounded-lg bg-[var(--color-hover)] text-xs text-[var(--color-text-secondary)]">
                 {t('character.stateHint')}
               </div>
+            )}
+            {currentProject && selectedCard.uid && (
+              <StoryMemoryLedgerPanel
+                scopeKey={JSON.stringify([currentProject.path, projectSession, selectedCard.uid])}
+                characterUid={selectedCard.uid} />
             )}
           </div>
         ) : (

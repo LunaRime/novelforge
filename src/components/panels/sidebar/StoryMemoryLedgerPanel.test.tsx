@@ -96,6 +96,24 @@ it('先展示两份原文证据再提交冲突选择，证据以文本渲染', a
   expect(dialog.textContent).toContain(t('memoryLedger.conflictSaved'))
 })
 
+it('人物卡按身份读取证据并沿用裁决，打开时不会启动模型', async () => {
+  const candidate = { ...fact, status: 'disputed' as const, versionId: 'candidate' }
+  mocks.invoke.mockImplementation(async (channel: string) => {
+    if (channel === 'memory-v2:status') return state({ facts: [fact], conflicts: [{ candidate, current: fact }] })
+    if (channel === 'memory-v2:sync') return true
+    if (channel === 'memory-v2:resolve') return true
+  })
+  await act(async () => { root.render(<StoryMemoryLedgerPanel scopeKey="book:char-1" characterUid="char-1" />) })
+  await click(t('memoryLedger.characterTitle'), container)
+  const dialog = document.querySelector('[role="dialog"]')!
+  expect(dialog.textContent).toContain(fact.evidence.quote)
+  expect(dialog.textContent).not.toContain(t('memoryLedger.update'))
+  expect(mocks.invoke).toHaveBeenCalledWith('memory-v2:status', undefined, 'char-1')
+  expect(mocks.invoke.mock.calls.some(([channel]) => channel === 'memory-v2:run')).toBe(false)
+  await click(t('memoryLedger.acceptCandidate'), dialog)
+  expect(mocks.invoke).toHaveBeenCalledWith('memory-v2:resolve', candidate.versionId, 'accept-candidate', undefined)
+})
+
 it('切换工作区后旧读取不会覆盖新账本', async () => {
   let finishOld!: (value: StoryMemoryStatusView) => void
   const old = new Promise<StoryMemoryStatusView>(resolve => { finishOld = resolve })
