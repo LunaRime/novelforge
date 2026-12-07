@@ -461,6 +461,7 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 - [x] 导入回放首次 `typecheck` 因 IPC 事件测试桩类型不匹配记 **×**，补上测试事件的类型声明后复验通过，导入定向测试 8 项通过。
 - [x] C2 文件项目和 R 本地回放作为同一批次通过 Windows 本地门禁。应用与 core 类型检查、零警告 Lint、边界、Vite 构建与构建契约通过，Vitest 4,447 项通过、2 项跳过，存储契约 106 项通过。Vite 继续报告既有的弃用、CSS 和分包体积告警。
 - **×** [PR #75 初次 Windows 1/3](https://github.com/LunaRime/novelforge/actions/runs/47654253476/job/146096958394) 在 `9ba5d88` 超过 100 轮 SQLite 磁盘回放的默认 5 秒时限。该用例时限调至 30 秒，保留 100 次落盘、五次重开及全部断言。本地按同一分片复跑，1,554 项通过、1 项跳过。
+- [x] [PR #75 最终验证](https://github.com/LunaRime/novelforge/pull/75) 的 `3228e6d` 通过 [Windows 三片、macOS 两片、Ubuntu、静态检查、存储契约及构建冒烟](https://github.com/LunaRime/novelforge/actions/runs/47728955968)。CodeQL 三项分析通过，PR 开放代码扫描告警为 0。四个模块提交保留在合并提交 `fe6cf7d` 中，主项目文件夹已快进同步。
 
 交付：实际证据文件，格式建议另建本目录 `acceptance/<构建版本>/`；未运行的用例标为未验证，不能勾选完成。
 
