@@ -8,6 +8,8 @@ import { parseChapter } from '../adapters/chapter-format'
 import { exportLegacyProject, type LegacyDraft } from './export-legacy-project'
 
 const roots: string[] = []
+// CLI 用例会启动真实 Node 进程并读写 SQLite，为 Windows 并行分片预留时间。
+const CLI_EXPORT_TIMEOUT_MS = 30_000
 afterEach(async () => { await Promise.all(roots.splice(0).map(p => rm(p, { recursive: true, force: true }))) })
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'nf-export-')); roots.push(root)
@@ -80,7 +82,7 @@ test('CLI exports a real SQLite snapshot with branches, linked tables and orphan
   changed.exec("UPDATE contents SET body = 'changed review' WHERE id = 2")
   changed.close()
   expect(command).toThrow()
-})
+}, CLI_EXPORT_TIMEOUT_MS)
 test.each([
   ['draft_snapshots', "CREATE TABLE draft_snapshots(id INTEGER PRIMARY KEY, content_id INTEGER, content_hash TEXT); INSERT INTO draft_snapshots VALUES(1, 1, 'bad-hash');", 'hash'],
   ['revisions', 'CREATE TABLE revisions(id INTEGER PRIMARY KEY, content_id INTEGER); INSERT INTO revisions VALUES(1, 999);', 'missing'],
@@ -98,4 +100,4 @@ test.each([
   db.close()
   expect(() => execFileSync(process.execPath, ['scripts/migrate-to-files.mjs', sourcePath, f.destination, f.projectId], { encoding: 'utf8', stdio: 'pipe' })).toThrow(reason)
   await expect(readFile(join(f.destination, 'novel.json'))).rejects.toThrow()
-})
+}, CLI_EXPORT_TIMEOUT_MS)

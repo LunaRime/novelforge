@@ -270,7 +270,7 @@ describe('会话账本规模与真实 SQLite 故障', () => {
     expect(restored.readPilotToolResult(child.source.conversationId, null, resultHash)).toEqual(bytes)
   }, 60_000)
 
-  // 直接约束测试连接，避免依赖文件权限或填满运行机器的磁盘。
+  // 直接约束测试连接，避免依赖文件权限或填满运行机器的磁盘。为提交和回读预留 Windows 磁盘同步时间。
   it.each(['BUSY', 'FULL'] as const)('真实 SQLITE_%s 时保留事件和水位，解除故障后同一操作可重试', (fault) => {
     const directory = tempDirectory()
     const db = new DatabaseSync(join(directory, 'sessions.db'))
@@ -305,5 +305,5 @@ describe('会话账本规模与真实 SQLite 故障', () => {
     const retried = append(repo, saved, 'retry', events)
     expect(repo.readEvents(retried)?.map(event => event.eventId)).toEqual(['message-1', 'message-2', 'message-3'])
     expect(repo.appendEvents(saved, 'retry', events)).toEqual({ status: 'already-appended', snapshot: retried })
-  })
+  }, 30_000)
 })
