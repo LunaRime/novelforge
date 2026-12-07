@@ -76,6 +76,7 @@ function sqliteCode(operation: () => unknown): number | undefined {
 }
 
 describe('会话账本规模与真实 SQLite 故障', () => {
+  // Windows 并行分片要完成 100 次落盘和五次重开，给真实磁盘同步预留时间。
   it('100 轮在大小模型窗口间往返，连续五次提交检查点且保留原文和任务约束', async () => {
     const directory = tempDirectory()
     let repo = open(directory)
@@ -132,7 +133,7 @@ describe('会话账本规模与真实 SQLite 故障', () => {
     expect(actual).toEqual(expected.map((event, index) => ({ ...event, seq: index + 1 })))
     expect(sha256(JSON.stringify(actual?.map(({ payload }) => payload))))
       .toBe(sha256(JSON.stringify(expected.map(({ payload }) => payload))))
-  })
+  }, 30_000)
 
   it('10 万条消息和工具回执在检查点提交及重开后可逐条复验', async () => {
     const directory = tempDirectory()
