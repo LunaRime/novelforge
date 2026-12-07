@@ -294,7 +294,7 @@ export function createFileDraftLifecycle(db: ChapterIndexDatabase, repo: FileCha
       return run({ operationId, kind, recordId: associatedId ?? chapter.number, expectedRevision,
         ...(review ? { review } : {}), chapter: { ...chapter, status, content, updatedAt: new Date().toISOString() } }, review && (async () => {
         const evidence = writingEvidenceForProof(db, writingSnapshot(), review)
-        if (!await fileWritingEvidenceIsCurrent(repo, evidence, chapter.number)) {
+        if (!await fileWritingEvidenceIsCurrent(db, repo, evidence, chapter.number)) {
           throw new ChapterError('conflict', 'writing-review-source-changed')
         }
       }), mergeJournal)

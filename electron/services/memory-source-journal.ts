@@ -10,9 +10,13 @@ export type MemorySourceChange = CommittedStorySourceChange & {
 
 export type MemorySourceDescriptor = Pick<MemorySourceChange, 'sourceId' | 'revisionId' | 'contentHash' | 'storySeq' | 'volumeId'>
 
+export function memorySourceRevision(editorRevision: string, sourceEventSeq: number): string {
+  return `${editorRevision}:${sourceEventSeq}`
+}
+
 /** 同一原文可在撤回后再次定稿。回执序号区分两次授权，原始 revision 仍能复核。 */
 export function matchesMemorySourceRevision(change: MemorySourceChange, editorRevision: string): boolean {
-  return change.revisionId === `${editorRevision}:${change.sourceEventSeq}`
+  return change.revisionId === memorySourceRevision(editorRevision, change.sourceEventSeq)
 }
 
 type SourceRow = {
@@ -87,7 +91,7 @@ export class MemorySourceJournal {
   private toChange(row: SourceRow): MemorySourceChange {
     return {
       projectId: this.projectId, storyBranchId: row.story_branch_id, sourceEventSeq: row.source_event_seq,
-      eventId: `story-source-${row.source_event_seq}`, sourceId: row.source_id, revisionId: `${row.revision_id}:${row.source_event_seq}`,
+      eventId: `story-source-${row.source_event_seq}`, sourceId: row.source_id, revisionId: memorySourceRevision(row.revision_id, row.source_event_seq),
       contentHash: row.content_hash, storySeq: row.story_seq, volumeId: row.volume_id ?? undefined,
       kind: row.kind, committedAtMs: row.committed_at_ms,
     }

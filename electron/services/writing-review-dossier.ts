@@ -7,6 +7,7 @@ import {
 import type {
   WritingFinalizationProof, WritingRangeAction, WritingReviewAction, WritingReviewSnapshot, WritingReviewState,
 } from '../../src/shared/writing-review-ipc'
+import { memorySourceRevision } from './memory-source-journal'
 
 const TABLE = 'writing_review_dossiers'
 const REVISION_HASH = /^[a-f0-9]{64}$/
@@ -224,8 +225,26 @@ export function writingEvidenceForProof(db: ChapterIndexDatabase, snapshot: Writ
   return readDossier(db, snapshot, proof.reportId)?.report.evidence ?? []
 }
 
+/** 审稿引用的是定稿回执的版本，撤回后同文重定稿也必须引用新回执。 */
+function prepareEvidenceReceipt(db: ChapterIndexDatabase) {
+  if (!hasTable(db, 'memory_story_source_outbox')) return null
+  const latest = db.prepare(`SELECT project_id, kind, revision_id, source_event_seq, content_hash FROM memory_story_source_outbox
+    WHERE story_branch_id='main' AND source_id=? AND story_seq=? ORDER BY source_event_seq DESC LIMIT 1`)
+  return (hit: WritingReviewEvidence, chapterNumber: number) => {
+    const [head] = latest.all(hit.sourceId, chapterNumber) as {
+      project_id: string; kind: string; revision_id: string; source_event_seq: number; content_hash: string
+    }[]
+    return head?.kind === 'accepted' && head.content_hash === hit.contentHash
+      && memorySourceRevision(head.revision_id, head.source_event_seq) === hit.revisionId ? head : null
+  }
+}
+
 /** 复核已经引用的文件来源，防止外部编辑超前于索引或记忆对账。 */
-export async function fileWritingEvidenceIsCurrent(repo: FileChapterStore, evidence: readonly WritingReviewEvidence[], before: number) {
+export async function fileWritingEvidenceIsCurrent(db: ChapterIndexDatabase, repo: FileChapterStore,
+  evidence: readonly WritingReviewEvidence[], before: number) {
+  if (!evidence.length) return true
+  const receipt = prepareEvidenceReceipt(db)
+  if (!receipt) return false
   const sources = new Map<number, Awaited<ReturnType<FileChapterStore['readCurrentChapterAt']>>>()
   for (const hit of evidence) {
     const number = /^chapter:([1-9]\d{0,9})$/.exec(hit.locator)?.[1]
@@ -233,8 +252,9 @@ export async function fileWritingEvidenceIsCurrent(repo: FileChapterStore, evide
     if (!number || storySeq >= before) return false
     if (!sources.has(storySeq)) sources.set(storySeq, await repo.readCurrentChapterAt(storySeq))
     const current = sources.get(storySeq)
-    if (!current || current.chapter.status !== 'finalized' || current.chapter.id !== hit.sourceId
-      || current.revision !== hit.revisionId || fileRevision(current.chapter.content) !== hit.contentHash
+    const head = receipt(hit, storySeq)
+    if (!current || !head || current.chapter.projectId !== head.project_id || current.chapter.status !== 'finalized'
+      || current.chapter.id !== hit.sourceId || current.revision !== head.revision_id || fileRevision(current.chapter.content) !== hit.contentHash
       || current.chapter.content.slice(hit.offsetStart, hit.offsetEnd) !== hit.text) return false
   }
   return true
@@ -243,19 +263,18 @@ export async function fileWritingEvidenceIsCurrent(repo: FileChapterStore, evide
 /** 引文再次核对主线正式稿及已登记的来源身份，避免信任仅由渲染端提供的定位。 */
 export function sqliteWritingEvidenceIsCurrent(db: ChapterIndexDatabase, evidence: readonly WritingReviewEvidence[], before: number) {
   if (!evidence.length) return true
-  if (!hasTable(db, 'memory_story_source_outbox') || !hasTable(db, 'memory_story_chapter_identity')) return false
-  const latest = db.prepare(`SELECT kind,revision_id,content_hash FROM memory_story_source_outbox WHERE story_branch_id='main'
-    AND source_id=? AND story_seq=? ORDER BY source_event_seq DESC LIMIT 1`)
+  const receipt = prepareEvidenceReceipt(db)
+  if (!receipt || !hasTable(db, 'memory_story_chapter_identity')) return false
   const read = db.prepare(`SELECT c.body FROM drafts d JOIN contents c ON c.id=d.content_id
-    JOIN memory_story_chapter_identity i ON i.chapter_number=d.chapter_number WHERE i.source_id=? AND d.chapter_number=?
+    JOIN memory_story_chapter_identity i ON i.chapter_number=d.chapter_number WHERE i.project_id=? AND i.source_id=? AND d.chapter_number=?
     AND d.branch_id IS NULL AND d.status='finalized' ORDER BY d.version DESC,d.id DESC LIMIT 1`)
   return evidence.every(hit => {
     const number = /^chapter:([1-9]\d{0,9})$/.exec(hit.locator)?.[1]
     const chapterNumber = Number(number)
     if (!number || chapterNumber >= before) return false
-    const [head] = latest.all(hit.sourceId, chapterNumber) as { kind: string; revision_id: string; content_hash: string }[]
-    if (!head || head.kind !== 'accepted' || head.revision_id !== hit.revisionId || head.content_hash !== hit.contentHash) return false
-    const [current] = read.all(hit.sourceId, chapterNumber) as { body: string }[]
+    const head = receipt(hit, chapterNumber)
+    if (!head) return false
+    const [current] = read.all(head.project_id, hit.sourceId, chapterNumber) as { body: string }[]
     return !!current && fileRevision(current.body) === hit.contentHash && current.body.slice(hit.offsetStart, hit.offsetEnd) === hit.text
   })
 }
