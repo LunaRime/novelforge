@@ -1,4 +1,5 @@
 import type { ProjectData } from '../../shared/ipc-channels'
+import { projectChapterCharacterRules, type ChapterCharacterRules } from '../../shared/character-planning'
 import { t } from '../../shared/locale'
 import { ipc } from '../ipc-client'
 
@@ -8,20 +9,15 @@ type ProjectScope = Pick<ProjectData, 'path' | 'writeToken' | 'characterPlanning
 export function chapterCharacterConstraints(project: ProjectScope, chapterNames: readonly string[] = [],
   cards: readonly { name: string; uid?: string }[] = []): string {
   const plan = project.characterPlanning
-  if (!plan) return ''
+  return plan ? formatChapterCharacterRules(projectChapterCharacterRules(plan, chapterNames, cards)) : ''
+}
+
+export function formatChapterCharacterRules(rules?: ChapterCharacterRules): string {
+  if (!rules) return ''
   const constraints = []
-  if (plan.antagonist.status === 'none') constraints.push(t('characterPlanning.noFinalAntagonist'))
-  if (plan.romance.status === 'none') constraints.push(t('characterPlanning.noNovelRomance'))
-  else {
-    const noRomance = new Set(plan.protagonistRomances.filter(row => row.status === 'none').map(row => row.characterUid))
-    // 只对本章点名且身份唯一的人物输出约束，避免列出尚未出场的主角。
-    for (const name of new Set(chapterNames)) {
-      const matches = cards.filter(card => card.name === name)
-      if (matches.length === 1 && matches[0].uid && noRomance.has(matches[0].uid)) {
-        constraints.push(t('characterPlanning.noCharacterRomance').replace('{name}', () => name))
-      }
-    }
-  }
+  if (rules.noFinalAntagonist) constraints.push(t('characterPlanning.noFinalAntagonist'))
+  if (rules.noNovelRomance) constraints.push(t('characterPlanning.noNovelRomance'))
+  for (const name of rules.noRomanceFor) constraints.push(t('characterPlanning.noCharacterRomance').replace('{name}', () => name))
   return constraints.join('\n')
 }
 

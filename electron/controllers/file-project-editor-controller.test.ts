@@ -349,7 +349,30 @@ test('restores candidate operations and verifies import snapshots against receip
       await expect(invoke('commit', active.token, { ...contextual, source: { ...previousSource, contextRevision: updated.contextRevision } }))
         .rejects.toThrow('Continuation context changed')
       await expect(readFile(join(project, 'chapters/0006.md'))).rejects.toMatchObject({ code: 'ENOENT' })
-      contextRevision = (await invoke('continuation-context', active.token, 6, previousSource) as { contextRevision: string }).contextRevision
+      // 文件项目只投影作者明确的禁设，规划内容留在保留库，且规划变化会使旧生成结果失效。
+      contextDb.exec(`CREATE TABLE project_archives (project_id TEXT, field_key TEXT, body TEXT);
+        CREATE TABLE characters (name TEXT, uid TEXT);
+        INSERT INTO characters VALUES ('Guide', 'guide'), ('Future person', 'future');
+        UPDATE project_core SET core_outline = 'FUTURE_IDENTITY' WHERE id = 'main';
+        UPDATE blueprints SET characters = '["Guide"]' WHERE chapter_number = 6`)
+      const planning = { version: 1, antagonist: { status: 'planned', detail: 'PRIVATE_PLAN' }, romance: { status: 'undecided' },
+        protagonistRomances: [{ characterUid: 'guide', status: 'none' }, { characterUid: 'future', status: 'none' }] }
+      contextDb.prepare("INSERT INTO project_archives VALUES ('main', 'character_planning', ?)").run(JSON.stringify(planning))
+      const planned = await invoke('continuation-context', active.token, 6, previousSource) as ProjectChannels['project:file-editor-continuation-context']['return']
+      expect(planned.characterRules).toEqual({ noFinalAntagonist: false, noNovelRomance: false, noRomanceFor: ['Guide'] })
+      expect(JSON.stringify(planned)).not.toMatch(/PRIVATE_PLAN|FUTURE_IDENTITY|Future person/)
+      contextDb.exec("INSERT INTO characters VALUES ('Guide', 'other-guide')")
+      const ambiguous = await invoke('continuation-context', active.token, 6, previousSource) as ProjectChannels['project:file-editor-continuation-context']['return']
+      expect(ambiguous.characterRules?.noRomanceFor).toEqual([])
+      await expect(invoke('commit', active.token, { ...contextual, source: { ...previousSource, contextRevision: planned.contextRevision } }))
+        .rejects.toThrow('Continuation context changed')
+      contextDb.prepare("UPDATE project_archives SET body=? WHERE field_key='character_planning'")
+        .run(JSON.stringify({ ...planning, romance: { status: 'none' } }))
+      await expect(invoke('commit', active.token, { ...contextual, source: { ...previousSource, contextRevision: ambiguous.contextRevision } }))
+        .rejects.toThrow('Continuation context changed')
+      const changed = await invoke('continuation-context', active.token, 6, previousSource) as ProjectChannels['project:file-editor-continuation-context']['return']
+      expect(changed.characterRules).toEqual({ noFinalAntagonist: false, noNovelRomance: true, noRomanceFor: [] })
+      contextRevision = changed.contextRevision
     } finally { contextDb.close() }
     const continuation = { ...create, chapterId: 'ch_123456abcdef', number: 6, source: { ...previousSource, contextRevision } }
     await writeFile(previousPath, previousText.replace('text B', 'external edit'))

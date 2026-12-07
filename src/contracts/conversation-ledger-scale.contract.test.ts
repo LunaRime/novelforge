@@ -9,7 +9,9 @@ import { importLegacyArchive } from '../../electron/agent-context/archive-migrat
 import { ConversationRepository, openConversationRepository } from '../../electron/agent-context/conversation-repository'
 import { migrateConversationSchema } from '../../electron/agent-context/schema'
 import type { ChatBranchSnapshot, ConversationEventInput, PreparedChatCheckpoint } from '../core'
+import { createChatInputMeter, getChatInputLimits, planAutomaticCompaction } from '../services/agent/auto-compaction-budget'
 import { AGENT_RESULT_URI_PREFIX } from '../shared/agent-result-reference'
+import type { ModelProfile } from '../shared/ipc-channels'
 
 const TEMP_PREFIX = 'nf-ledger-acceptance-'
 const rootDirectory = resolve(tmpdir())
@@ -74,6 +76,65 @@ function sqliteCode(operation: () => unknown): number | undefined {
 }
 
 describe('会话账本规模与真实 SQLite 故障', () => {
+  // Windows 并行分片要完成 100 次落盘和五次重开，给真实磁盘同步预留时间。
+  it('100 轮在大小模型窗口间往返，连续五次提交检查点且保留原文和任务约束', async () => {
+    const directory = tempDirectory()
+    let repo = open(directory)
+    let head = repo.createChat(conversation)!
+    const largeModel: ModelProfile = {
+      id: 'local-large', name: '本地大窗口', provider: 'custom', protocol: 'openai', modelName: 'fixture-large',
+      baseUrl: '', maxTokens: 4096, contextWindow: 131_072, purposes: ['generation'],
+    }
+    const smallModel = { ...largeModel, id: 'local-small', contextWindow: 8192 }
+    const large = getChatInputLimits(largeModel)
+    const small = getChatInputLimits(smallModel)
+    const task = '只续写当前分支，必须保留灯塔伏笔，不提前揭晓终局对手。'
+    const meter = createChatInputMeter(largeModel.protocol, '按当前分支继续。')
+    const expected: ConversationEventInput[] = []
+    let system = task
+    let history = 0
+
+    for (let turn = 1; turn <= 100; turn++) {
+      const first = turn * 2 - 1
+      const request = `第 ${turn} 轮场景要求。${'保留场景原文\n'.repeat(24)}`
+      const response = `第 ${turn} 轮续写。${'维持人物视角 🐟\n'.repeat(24)}`
+      const events = [message(first, request), message(first + 1, response)]
+      expected.push(...events)
+      head = append(repo, head, `turn-${turn}`, events)
+      history += meter.historyInput({ role: 'user', content: request })
+        + meter.historyInput({ role: 'assistant', content: response })
+      if (turn % 20 !== 0) continue
+
+      const required = meter.requiredInput(system)
+      expect(planAutomaticCompaction(required, history, large.preferred, large.hard).stage).toBe('normal')
+      expect(planAutomaticCompaction(required, history, small.preferred, small.hard).stage).toBe('compact')
+      const lastEventSeq = head.eventWatermark
+      const checkpoint: PreparedChatCheckpoint = {
+        checkpointId: `checkpoint-${turn}`, source: head, firstEventSeq: 1, lastEventSeq,
+        sourceManifestHash: repo.manifestForRange(head, 1, lastEventSeq)!,
+      }
+      // 固定摘要隔离模型输出差异，只核验压缩水位及重开后读取的内容。
+      const summary = repo.storeBlob(Buffer.from(`已处理 ${turn} 轮。${task}`))
+      expect(repo.stageCheckpoint(checkpoint, summary)).toEqual({ status: 'staged' })
+      expect(await repo.commitCheckpoint(checkpoint)).toEqual({ status: 'committed', checkpointId: checkpoint.checkpointId })
+      repo.close()
+      repo = open(directory)
+      head = repo.readSnapshot(conversation)!
+      expect(head.eventWatermark).toBe(turn * 2)
+      const restored = repo.readActiveCheckpoint(head)
+      expect(restored).toEqual({ checkpoint, summary, committedRevision: head.revision })
+      system = repo.readBlob(restored!.summary)!.toString('utf8')
+      expect(system).toContain(task)
+      expect(planAutomaticCompaction(meter.requiredInput(system), 0, small.preferred, small.hard).stage).toBe('normal')
+      history = 0
+    }
+
+    const actual = repo.readEvents(head)
+    expect(actual).toEqual(expected.map((event, index) => ({ ...event, seq: index + 1 })))
+    expect(sha256(JSON.stringify(actual?.map(({ payload }) => payload))))
+      .toBe(sha256(JSON.stringify(expected.map(({ payload }) => payload))))
+  }, 30_000)
+
   it('10 万条消息和工具回执在检查点提交及重开后可逐条复验', async () => {
     const directory = tempDirectory()
     const repo = open(directory)
