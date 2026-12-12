@@ -2,10 +2,9 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { openTavern } from '../../../electron/services/tavern-ledger'
 import { openTavernTab } from '../../services/open-tavern'
 import { t } from '../../shared/locale'
-import type { TavernCommand } from '../../shared/tavern'
+import type { TavernCommand, TavernTable } from '../../shared/tavern'
 import { useEditorStore } from '../../stores/editor-store'
 import TavernEditor from './TavernEditor'
 
@@ -21,20 +20,33 @@ vi.mock('../../stores/llm-store', () => ({ useLLMStore: (select: (state: unknown
 
 const host = document.createElement('div')
 let root: ReturnType<typeof createRoot>
-let ledger: ReturnType<typeof openTavern>
+let table: TavernTable | undefined
+const commands: TavernCommand[] = []
 const context = { name: '船主', evidence: '', tone: [], sourceHash: 'abc' }
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   document.body.append(host)
   root = createRoot(host)
-  ledger = openTavern(':memory:', 'book')
+  // jsdom 只回放 IPC 快照。真实 SQLite 的事务与重开由 Node 契约测试覆盖。
+  table = undefined
+  commands.length = 0
   mocks.invoke.mockImplementation(async (channel, scope, command: TavernCommand | string) => {
     expect(scope).toEqual({ projectPath: '/book', writeToken: 'conn' })
-    if (channel === 'tavern:list') return { characters: [{ uid: 'captain', name: '船主' }], tables: ledger.list() }
-    if (channel === 'tavern:read' && typeof command === 'string') return ledger.read(command)
+    if (channel === 'tavern:list') return { characters: [{ uid: 'captain', name: '船主' }], tables: table ? [table] : [] }
+    if (channel === 'tavern:read' && command === table?.id) return table
     if (channel !== 'tavern:commit' || typeof command === 'string') throw new Error('unexpected')
-    const table = ledger.commit(command, context)
+    commands.push(command)
+    if (command.type === 'create') {
+      table = { ...command.setup, name: '船主', id: 'desk', storyBranchId: 'main', turns: [], calls: 0, revision: 0, closed: false }
+    } else if (table && command.type === 'send') {
+      table = { ...table, revision: 1, calls: 1, turns: [{ id: 'turn', seq: 1, kind: command.kind, text: command.text,
+        speaker: '船主', status: 'pending', taskId: 'first', modelId: command.modelId, sourceHash: 'abc', reply: null }] }
+    } else if (table && command.type === 'retry') {
+      table = { ...table, revision: 2, calls: 2, turns: [{ ...table.turns[0], taskId: 'second' }] }
+    } else if (table && command.type === 'answer') {
+      table = { ...table, revision: 3, turns: [{ ...table.turns[0], status: 'answered', reply: command.reply }] }
+    } else throw new Error('unexpected command')
     return { table, context: command.type === 'send' || command.type === 'retry' ? context : undefined }
   })
   const store = useEditorStore.getState()
@@ -46,7 +58,6 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
-  ledger.close()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
 })
@@ -61,9 +72,7 @@ it('旧会话带入角色并默认当前章，中断后重开重试，关闭回�
   expect(host.querySelector<HTMLInputElement>('[name=chapter]')?.value).toBe('28')
   for (const key of ['author', 'place', 'goal']) host.querySelector<HTMLInputElement>('[name=' + key + ']')!.value = key
   await act(async () => button(t('tavern.create')).click())
-  expect(ledger.list()).toHaveLength(1)
-  const id = ledger.list()[0].id
-  expect(ledger.read(id)).toMatchObject({ conversationId: 'old', characterUid: 'captain', chapter: 28 })
+  expect(commands).toMatchObject([{ type: 'create', setup: { conversationId: 'old', characterUid: 'captain', chapter: 28 } }])
   const input = host.querySelector('textarea')!
   act(() => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, '开船吗？')
@@ -74,13 +83,17 @@ it('旧会话带入角色并默认当前章，中断后重开重试，关闭回�
   }))
   await act(async () => button(t('tavern.send')).click())
   await act(async () => button(t('action.stop')).click())
-  expect(ledger.read(id).turns[0].status).toBe('pending')
+  expect(table?.turns[0].status).toBe('pending')
   act(() => root.render(null))
   await mount()
   expect(mocks.generate).toHaveBeenCalledTimes(1)
   mocks.generate.mockResolvedValueOnce('再等等。')
   await act(async () => button(t('action.retry')).click())
-  expect(ledger.read(id).turns).toMatchObject([{ text: '开船吗？', reply: '再等等。' }])
+  expect(commands.slice(1)).toEqual([
+    { type: 'send', id: 'desk', revision: 0, kind: 'speech', text: '开船吗？', modelId: 'm' },
+    { type: 'retry', id: 'desk', revision: 1, modelId: 'm' },
+    { type: 'answer', id: 'desk', revision: 2, taskId: 'second', reply: '再等等。' },
+  ])
   expect(host.textContent).toContain('再等等。')
   useEditorStore.getState().closeTab(tab().id)
   expect(useEditorStore.getState().activeTabId).toBe('draft')
@@ -91,5 +104,5 @@ it('未匹配的旧角色必须手动选卡，不自动绑定第一人', async (
   openTavernTab({ legacyName: '已改名', conversationId: 'unmatched' })
   await mount()
   expect(button(t('tavern.create')).disabled).toBe(true)
-  expect(ledger.list()).toHaveLength(0)
+  expect(commands).toHaveLength(0)
 })
