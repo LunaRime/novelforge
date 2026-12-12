@@ -56,8 +56,9 @@ describe('renderer document opening adapter', () => {
 
   it('reopens a canonical draft without overwriting dirty text or inline state', async () => {
     // 草稿箱按 ID 打开历史版本，章节入口按最新版本打开同一草稿。
-    invoke.mockResolvedValueOnce({ content: 'initial' })
+    invoke.mockResolvedValueOnce({ content: 'initial', chapterNumber: 2 })
     await openRendererEditorDocument({ kind: 'draft', draftId: 7, name: 'Old' })
+    expect(useEditorStore.getState().tabs[0].chapterNumber).toBe(2)
     useEditorStore.getState().updateTabContent('doc:7', 'local unsaved')
     useEditorStore.getState().beginInlineSession('doc:7', { sessionId: 'inline', sourceKind: 'selection', baseDocSnapshot: 'initial', hunks: [], decisions: {} })
     const before = useEditorStore.getState().tabs[0]

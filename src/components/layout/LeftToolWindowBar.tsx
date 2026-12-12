@@ -1,4 +1,5 @@
-import { Activity, BookOpen, FolderOpen, Home, Settings, Users, Zap } from 'lucide-react'
+import { Activity, BookOpen, Drama, FolderOpen, Home, Settings, Users, Zap } from 'lucide-react'
+import { openTavernTab } from '../../services/open-tavern'
 import { useShallow } from 'zustand/shallow'
 import { useTranslation } from '../../hooks/useTranslation'
 import { useLayoutStore } from '../../stores/layout-store'
@@ -15,6 +16,7 @@ export default function LeftToolWindowBar() {
   })))
   const hasOtherProjects = useProjectStore(state => state.recentProjects.some(project => project.path !== state.currentProject?.path))
   const layout = useLayoutStore.getState()
+  const canRehearse = useProjectStore(state => !!state.currentProject?.writeToken)
   const views = [
     ['home', Home, t('panel.welcome')],
     ['project', FolderOpen, t('nav.projectTree')],
@@ -35,6 +37,13 @@ export default function LeftToolWindowBar() {
             </Button>
           )
         })}
+        {canRehearse && (
+          <Button type="button" variant="ghost" size="icon" className="nf-activity-button"
+            aria-label={t('tavern.title')} data-tooltip={t('tavern.title')} data-tooltip-side="right"
+            onClick={() => openTavernTab()}>
+            <Drama size={17} aria-hidden="true" />
+          </Button>
+        )}
       </nav>
       {/* 主页侧栏显示完整最近项目列表，其他视图才用轨道里的快速切换入口。 */}
       {hasOtherProjects && !(activeView === 'home' && sidebarOpen) && (

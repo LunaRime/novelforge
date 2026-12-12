@@ -17,6 +17,7 @@ import PendingToolConfirmation from './PendingToolConfirmation'
 import WorkflowProgressEntry from './WorkflowProgressEntry'
 import type { SubAgentSession } from '../../../services/agent/subagent/types'
 import { ipc } from '../../../services/ipc-client'
+import { openTavernTab } from '../../../services/open-tavern'
 import { formatRelativeTime } from '../../../utils/time'
 import { useTranslation } from '../../../hooks/useTranslation'
 import { confirm } from '../../ui/Confirm'
@@ -186,6 +187,7 @@ function ActiveConversation({ scope, conversationId }: { scope: string; conversa
   const scrollRef = useRef<HTMLDivElement>(null)
   const [isAtBottom, setIsAtBottom] = useState(() => readAgentPosition(scope, conversationId)?.following ?? true)
   const currentProjectName = useProjectStore(s => s.currentProject?.name ?? null)
+  const rehearsalPath = useProjectStore(s => s.currentProject?.writeToken ? s.currentProject.path : null)
 
   useLayoutEffect(() => {
     const position = readAgentPosition(scope, conversationId)
@@ -271,6 +273,13 @@ function ActiveConversation({ scope, conversationId }: { scope: string; conversa
 
   return (
     <div className="flex flex-col h-full relative">
+      {/* 同名作品不能互相带入试演。只传旧角色名和会话出处，不复制聊天正文。 */}
+      {activeConv.roleplayCharacter && rehearsalPath && rehearsalPath === activeConv.projectPath && (
+        <Button type="button" variant="outline" className="mx-4 mt-2 self-start"
+          onClick={() => openTavernTab({ conversationId: activeConv.id, legacyName: activeConv.roleplayCharacter })}>
+          {t('tavern.bring')}
+        </Button>
+      )}
       {/* 消息列表滚动区 */}
       <div
         ref={scrollRef}
