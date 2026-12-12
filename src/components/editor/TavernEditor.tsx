@@ -16,6 +16,15 @@ import { toast } from '../ui/Toast'
 
 const kinds = ['speech', 'action', 'scene'] as const
 
+/** 每次操作单独计时，日志不记录角色台词和模型输出。 */
+function startSaveTimer() {
+  const start = performance.now()
+  return (message: string) => {
+    renderLog('info', 'Save:Tavern', message + ' ' + Math.round(performance.now() - start) + ' ms')
+    toast.success(message)
+  }
+}
+
 export default function TavernEditor({ tab }: { tab: EditorTab }) {
   const project = useProjectStore(state => state.currentProject)
   if (!project?.writeToken) return null
@@ -93,7 +102,7 @@ function Scene({ tab, projectName, scope }: { tab: EditorTab; projectName: strin
     const controller = new AbortController()
     const { signal } = controller
     operation.current = controller
-    const start = performance.now()
+    const savedFeedback = startSaveTimer()
     setBusy(true)
     setFailed(false)
     let waiting = false
@@ -106,9 +115,8 @@ function Scene({ tab, projectName, scope }: { tab: EditorTab; projectName: strin
         const { table: saved, context } = await ipc.invoke('tavern:commit', scope, cmd)
         signal.throwIfAborted()
         if (cmd.type === 'create') {
-          renderLog('info', 'Save:Tavern', t('tavern.saved') + ' ' + Math.round(performance.now() - start) + ' ms')
           navigate(saved.id)
-          toast.success(t('tavern.saved'))
+          savedFeedback(t('tavern.saved'))
           return
         }
         setTable(saved)
@@ -127,10 +135,7 @@ function Scene({ tab, projectName, scope }: { tab: EditorTab; projectName: strin
           setTable(result.table)
         }
       }
-      if (!signal.aborted) {
-        renderLog('info', 'Save:Tavern', t('tavern.saved') + ' ' + Math.round(performance.now() - start) + ' ms')
-        toast.success(t('tavern.saved'))
-      }
+      if (!signal.aborted) savedFeedback(t('tavern.saved'))
     } catch (error) {
       if (!signal.aborted) {
         const message = t(waiting ? 'tavern.interrupted' : 'tavern.failed')
