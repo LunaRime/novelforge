@@ -1,0 +1,32 @@
+import { expect, it } from 'vitest'
+import type { ModelProfile } from '../shared/ipc-channels'
+import type { TavernTable } from '../shared/tavern'
+import { tavernRequest } from './tavern'
+
+const model: ModelProfile = { id: 'm', provider: 'openai', protocol: 'openai', name: 'test', modelName: 'test',
+  baseUrl: '', maxTokens: 512, contextWindow: 8192, purposes: ['generation'] }
+const context = { name: '船主', tone: ['冷静'], evidence: '桥已断', sourceHash: 'local-only' }
+const turn = { id: 'turn', seq: 1, kind: 'speech', text: '前一轮', reply: '还没到。', speaker: '老周', taskId: 'task',
+  sourceHash: context.sourceHash, status: 'answered', modelId: 'm' } as const
+const table: TavernTable = { id: 'table', place: '码头', author: '信使', goal: '导演秘密', chapter: 28,
+  name: '老周', storyBranchId: 'main', characterUid: 'captain', conversationId: 'history-only', revision: 3,
+  budget: 10, closed: false, calls: 2, turns: [turn, { ...turn, id: 'second', seq: 2, text: '开船吗？', reply: null, status: 'pending' }] }
+
+it('只发送场景、许可证据和当前桌公开对白，不带导演计划、任务标识、会话和工具', () => {
+  const request = tavernRequest(table, context, model)
+  const payload = JSON.stringify(request)
+  for (const value of ['船主', '桥已断', '冷静', '信使', '还没到。', '开船吗？']) expect(payload).toContain(value)
+  expect(payload).not.toMatch(/导演秘密|local-only|history-only|task|captain/)
+  expect(request.tools).toBeUndefined()
+  expect(() => tavernRequest(table, { ...context, sourceHash: 'changed' }, model)).toThrow()
+})
+
+it('换小窗口时按整轮裁剪，当前动作无法装入则拒绝发送且保留原文', () => {
+  const long = { ...table, turns: [{ ...turn, reply: '渡'.repeat(5000) }, table.turns[1]] }
+  expect(JSON.stringify(tavernRequest(long, context, { ...model, contextWindow: 64000 }))).toContain('前一轮')
+  const small = JSON.stringify(tavernRequest(long, context, model))
+  expect(small).not.toContain('前一轮')
+  expect(small).toContain('开船吗？')
+  expect(() => tavernRequest(long, context, { ...model, maxInputTokens: 20 })).toThrow()
+  expect(long.turns[0].reply).toHaveLength(5000)
+})

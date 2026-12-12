@@ -21,6 +21,7 @@ import { toast } from '../ui/Toast'
 import ArchFileViewer from './ArchFileViewer'
 import ChapterCardEditor from './ChapterCardEditor'
 import CharacterEditor from './CharacterEditor'
+import TavernEditor from './TavernEditor'
 import CodeMirrorEditor from './CodeMirrorEditor'
 import { saveFinalizedUnderline } from './save-finalized-underline'
 import DraftEditor from './DraftEditor'
@@ -177,17 +178,22 @@ function ProseEditorWrapper({
 // 按文档类型选择视图。正文以标签 ID 为键，同一标签的内容更新会沿用当前实例。
 export default function EditorDocumentView({ activeTab, projectPath }: { activeTab?: EditorTab; projectPath?: string }) {
   const { t } = useTranslation()
+  const origin = useEditorStore(s => activeTab?.type === 'tavern'
+    ? s.tabs.find(tab => tab.id === activeTab.tavern?.returnTabId && tab.type === 'chapter') : undefined)
+  const draft = origin ?? activeTab
 
   return (
     <div className="flex-1 overflow-hidden">
-      {activeTab?.type === 'chapter' && activeTab.filePath?.startsWith(VELA.DRAFT) && (
-        // 草稿文件：使用 DraftEditor（工具栏含修稿/审稿/定稿按钮）
-        <DraftEditor
-          key={activeTab.id}
-          tabId={activeTab.id}
-          filePath={activeTab.filePath}
-          content={activeTab.content ?? ''}
-        />
+      {draft?.type === 'chapter' && draft.filePath?.startsWith(VELA.DRAFT) && (
+        // 从正文进入酒馆时保留稿纸实例，返回后沿用选区、滚动位置和撤销栈。
+        <div className="h-full" hidden={!!origin} inert={!!origin}>
+          <DraftEditor
+            key={draft.id}
+            tabId={draft.id}
+            filePath={draft.filePath}
+            content={draft.content ?? ''}
+          />
+        </div>
       )}
       {activeTab?.type === 'chapter' && !activeTab.filePath?.startsWith(VELA.DRAFT) && (
         <ProseEditorWrapper
@@ -267,6 +273,7 @@ export default function EditorDocumentView({ activeTab, projectPath }: { activeT
       {activeTab?.type === 'character' && (
         <CharacterEditor />
       )}
+      {activeTab?.type === 'tavern' && <TavernEditor key={activeTab.id} tab={activeTab} />}
       {activeTab?.type === 'chapter-card' && (
         <ChapterCardEditor />
       )}

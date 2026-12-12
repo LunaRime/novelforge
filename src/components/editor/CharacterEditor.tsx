@@ -4,12 +4,13 @@ import { characterRoles, characterTier } from './character-labels'
 import { FeatureSplit } from '../ui/FeatureSplit'
 import MenuRow from '../ui/MenuRow'
 import { useState, useRef, useMemo, useEffect, useId } from 'react'
-import { Save, Trash2, Users, Network, Link2, X, MessagesSquare, BookmarkPlus, FileInput, Sparkles, GitMerge, MoreHorizontal, Activity, BookOpen, ArrowRight } from 'lucide-react'
+import { Drama, Save, Trash2, Users, Network, Link2, X, MessagesSquare, BookmarkPlus, FileInput, Sparkles, GitMerge, MoreHorizontal, Activity, BookOpen, ArrowRight } from 'lucide-react'
 import { useProjectStore } from '../../stores/project-store'
 import { useLayoutStore } from '../../stores/layout-store'
 import { confirm } from '../ui/Confirm'
 import { toast } from '../ui/Toast'
 import { renderLog } from '../../services/render-logger'
+import { openTavernTab } from '../../services/open-tavern'
 import {
   useCharacterStore,
   EMPTY_STATE,
@@ -363,6 +364,10 @@ export default function CharacterEditor() {
                     label={t('roleplay.enter')}
                     onClick={() => { setMenuOpen(false); handleRoleplay() }}
                   />
+                  {currentProject?.writeToken && selectedCard?.uid && (
+                    <MenuItem icon={<Drama size={12} />} label={t('tavern.bring')}
+                      onClick={() => { setMenuOpen(false); openTavernTab({ uid: selectedCard.uid }) }} />
+                  )}
                   <div className="my-1" style={{ height: 1, backgroundColor: 'var(--color-border)' }} />
                   {/* 角色卡模板：存为模板（当前卡 → ~/.novelforge/templates/） */}
                   <MenuItem

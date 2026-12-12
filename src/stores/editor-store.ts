@@ -85,7 +85,9 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
           ? { content: tab.content }
           : {}
         set((s) => ({
-          tabs: s.tabs.map((t) => t.id === existing.id ? { ...t, name: tab.name, ...contentUpdate } : t),
+          tabs: s.tabs.map((t) => t.id === existing.id ? { ...t, name: tab.name, ...contentUpdate,
+            ...(tab.type === 'tavern' && tab.tavern?.returnTabId !== t.id
+              ? { tavern: { ...t.tavern, returnTabId: tab.tavern?.returnTabId } } : {}) } : t),
           activeTabId: existing.id,
         }))
       }
@@ -107,7 +109,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
     set({
       tabs: newTabs,
       activeTabId: activeTabId === tabId
-        ? (newTabs.length > 0 ? newTabs[newTabs.length - 1].id : null)
+        ? (newTabs.find(tab => tab.id === target?.tavern?.returnTabId)?.id ?? newTabs.at(-1)?.id ?? null)
         : activeTabId,
     })
   },

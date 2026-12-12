@@ -13,7 +13,8 @@ async function resolveDraft(draftId: number, name: string, assertCurrent: () => 
   assertCurrent()
   if (full === null) return null
   if (typeof full?.content !== 'string') throw readFailure()
-  return { id: `doc:${draftId}`, docId: draftId, locator: draftUri(draftId), name, kind: 'chapter', content: full.content }
+  return { id: `doc:${draftId}`, docId: draftId, chapterNumber: full.chapterNumber,
+    locator: draftUri(draftId), name, kind: 'chapter', content: full.content }
 }
 
 /** Renderer IO adapter: each read boundary is checked before another project-scoped IPC. */
@@ -47,7 +48,7 @@ export function createRendererEditorOpenPort(): EditorOpenPort {
     },
     publish: (document: OpenedEditorDocument) => useEditorStore.getState().openFile({
       id: document.id, docId: document.docId, filePath: document.locator,
-      type: document.kind, name: document.name, content: document.content,
+      type: document.kind, name: document.name, content: document.content, chapterNumber: document.chapterNumber,
     }),
   }
 }

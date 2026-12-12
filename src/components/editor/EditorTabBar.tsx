@@ -1,4 +1,4 @@
-import { ArrowLeftRight, BookOpen, Brain, PanelRightClose, XCircle, ChevronLeft, ChevronRight, ClipboardCheck, FileText, Globe, History, LayoutGrid, List, Satellite, Settings, Users, X } from 'lucide-react'
+import { ArrowLeftRight, BookOpen, Brain, Drama, PanelRightClose, XCircle, ChevronLeft, ChevronRight, ClipboardCheck, FileText, Globe, History, LayoutGrid, List, Satellite, Settings, Users, X } from 'lucide-react'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { useStoreWithEqualityFn } from 'zustand/traditional'
 import { useTranslation } from '../../hooks/useTranslation'
@@ -16,6 +16,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 function TabIcon({ type }: { type: EditorTab['type'] }) {
   if (type === 'config') return <Settings size={14} />
   if (type === 'character') return <Users size={14} />
+  if (type === 'tavern') return <Drama size={14} />
   if (type === 'diff') return <ArrowLeftRight size={14} />
   if (type === 'chapter-card') return <BookOpen size={14} />
   if (type === 'world-building') return <Globe size={14} />

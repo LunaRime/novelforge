@@ -6,7 +6,9 @@ export interface EditorTab {
   /** SQLite 草稿 ID，用于生成统一的 doc 标签身份。 */
   docId?: number
   name: string
-  type: 'chapter' | 'outline' | 'character' | 'config' | 'diff' | 'chapter-card' | 'world-building' | 'arch-file' | 'version-history' | 'review-report' | 'memory' | 'publication' | 'manuscript-board' | 'world-timeline'
+  type: 'chapter' | 'outline' | 'character' | 'config' | 'diff' | 'chapter-card' | 'world-building' | 'arch-file' | 'version-history' | 'review-report' | 'memory' | 'publication' | 'manuscript-board' | 'world-timeline' | 'tavern'
+  /** 酒馆入口只保留角色与出处，不复制原对话。 */
+  tavern?: { uid?: string; legacyName?: string; conversationId?: string; returnTabId?: string; tableId?: string; draft?: string }
   filePath?: string
   content?: string
   /** diff 视图的原始内容 */

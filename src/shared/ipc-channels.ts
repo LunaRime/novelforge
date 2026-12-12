@@ -3,6 +3,7 @@
  * 所有 IPC 调用都通过此文件定义频道名和参数/返回值类型
  */
 import type { LLMProtocol } from './llm-protocols'
+import type { TavernCommand, TavernScope, TavernLobby, TavernResult, TavernTable } from './tavern'
 import type { ChapterCharacterRules, CharacterPlanning } from './character-planning'
 import type { DraftFinalizationInput, DraftFinalizationResult, RevisionMergeInput, RevisionMergeResult, BlueprintWriteScope, MissingBlueprintInput, MissingBlueprintResult } from '../core'
 import type { DirectorySnapshotRequest, DirectoryWriteInput, DirectoryWriteResult, DirectoryWriteSnapshot, GeneratedBlueprintFields, MissingBlueprintReceipt } from '../core'
@@ -1024,6 +1025,9 @@ export interface DatabaseChannels {
   'db:draft-next-version': { args: [chapterNumber: number]; return: number }
   'db:draft-update-status': { args: [id: number, status: string, wordCount?: number]; return: { success: boolean; error?: string } }
   'db:writing-range': { args: [scope: { projectPath: string; writeToken?: string }, action: WritingRangeAction]; return: string }
+  'tavern:list': { args: [scope: TavernScope]; return: TavernLobby }
+  'tavern:read': { args: [scope: TavernScope, id: string]; return: TavernTable }
+  'tavern:commit': { args: [scope: TavernScope, command: TavernCommand]; return: TavernResult }
   'db:writing-review': { args: [scope: { projectPath: string; writeToken?: string; draftId: number }, action: WritingReviewAction]; return: WritingReviewState }
   'db:draft-finalize': { args: [input: DraftFinalizationInput & { projectPath: string; writeToken?: string }]; return: DraftFinalizationResult }
   'db:draft-format-underline': {

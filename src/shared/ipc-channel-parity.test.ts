@@ -100,16 +100,19 @@ describe('IPC 通道对账（L4 §6 第 1 类）', () => {
 
   it('④ 通道数量快照（防无声增删；新增通道时同步更新）', () => {
     // 类型声明另包含十一个更新及其他主进程事件。
-    // U1 增加项目健康回执，以及快照查询和受控导出两个通道。
-    expect(registered.size).toBe(333)
-    expect(declared.size).toBe(344)
+    // G1 增加酒馆列表、单桌回读和回合提交，前两个通道仅授予读取权限。
+    expect(registered.size).toBe(336)
+    expect(declared.size).toBe(347)
   })
 
   it('⑤ 策略表与已注册集合双向一致', () => {
     const policyKeys = new Set(Object.keys(IPC_CHANNEL_POLICY))
     expect([...registered.keys()].filter(c => !policyKeys.has(c)), '已注册但策略表未登记').toEqual([])
     expect([...policyKeys].filter(c => !registered.has(c)), '策略表登记了未注册的通道').toEqual([])
-    expect(policyKeys.size).toBe(333)
+    expect(policyKeys.size).toBe(336)
+    expect(IPC_CHANNEL_POLICY['tavern:list'].authority).toBe('read-project')
+    expect(IPC_CHANNEL_POLICY['tavern:read'].authority).toBe('read-project')
+    expect(IPC_CHANNEL_POLICY['tavern:commit'].authority).toBe('write-project')
   })
 
   it('⑥ 事件通道清单 === 声明中「非注册」的那部分（运行时清单与类型侧双向一致）', () => {

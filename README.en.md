@@ -41,6 +41,7 @@ Open a chapter from the sidebar, select text in the editor, and use the formatti
 | Stage | What you can do |
 | --- | --- |
 | Plan a novel | Manage worldbuilding, plot, and character profiles. Break an outline into chapter blueprints, organize them into volumes, and track progress on a chapter board. |
+| Rehearse in Tavern | In a SQLite project, rehearse dialogue with one character at the start of a main-story chapter. Resume, retry or export the scene without editing the manuscript. |
 | Draft and revise | Write on a Markdown manuscript page and use focus mode to concentrate on the current paragraph. Stream an AI draft, rewrite selected passages, request editorial reviews, and compare versions using snapshots and experimental branches. |
 | Maintain continuity | Track events, foreshadowing, and character state with chapter, volume, and book summaries. Inspect, edit, and rebuild the project's AI memory. |
 | Give AI project context | Search research and story material in a local knowledge base that combines full-text and semantic search. The writing assistant can consult project context, run workflows, and use tools from MCP servers. |
