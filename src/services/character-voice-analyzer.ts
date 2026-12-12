@@ -12,26 +12,8 @@
 
 // ===== 类型定义 =====
 
-export interface CharacterVoiceProfile {
-  /** 角色名 */
-  name: string
-  /** 语气标签 */
-  tone: string[]
-  /** 高频词 Top-20 */
-  topWords: string[]
-  /** 平均句长（字数） */
-  avgSentenceLength: number
-  /** 典型句式（2-3 句） */
-  sampleLines: string[]
-  /** 敬语使用频率 (0-1) */
-  formalityLevel: number
-  /** 感叹词偏好 */
-  interjections: string[]
-  /** 分析来源章节范围 */
-  analyzedChapters: string
-  /** 最后更新时间 */
-  updatedAt: string
-}
+import { extractVoiceProfileFromNotes, type CharacterVoiceProfile } from '../shared/character-voice'
+export { extractVoiceProfileFromNotes, type CharacterVoiceProfile }
 
 /** 角色声音卡（可注入 prompt） */
 export interface CharacterVoiceCard {
@@ -193,26 +175,6 @@ export async function loadCharacterVoiceProfiles(): Promise<CharacterVoiceProfil
   } catch {
     return []
   }
-}
-
-/**
- * 从单角色 notes 解析其 [VOICE:name] 声音档案（同步；供试演 prompt 注入）。
- * 匹配全部 [VOICE:角色名]\n{JSON}\n 块（P2 修复：此前非全局正则只读首个块——
- * notes 被其他角色名块污染时读到错误档案；且校验块内 name 与角色名一致）
- */
-export function extractVoiceProfileFromNotes(notes: string, name: string): CharacterVoiceProfile | null {
-  if (!notes || !name) return null
-  const matches = notes.matchAll(/\[VOICE:([^\]]+)\]\s*\n?([\s\S]*?)(?=\n\[VOICE:|$)/g)
-  for (const match of matches) {
-    if (match[1].trim() !== name) continue // 块内 name 与角色名不一致 → 跳过（污染块）
-    try {
-      const parsed = JSON.parse(match[2].trim()) as Partial<CharacterVoiceProfile>
-      if (parsed && typeof parsed === 'object' && Array.isArray(parsed.topWords)) {
-        return { ...parsed, name: match[1] } as CharacterVoiceProfile
-      }
-    } catch { /* 单条解析失败跳过 */ }
-  }
-  return null
 }
 
 // ===== 内部工具函数 =====

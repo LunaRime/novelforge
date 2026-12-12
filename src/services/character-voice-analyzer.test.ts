@@ -81,7 +81,7 @@ describe('loadCharacterVoiceProfiles', () => {
     expect(result.length).toBe(0)
   })
 
-  it('[VOICE:] 块与读端正则格式一致（写读闭环）', () => {
+  it('[VOICE:] 块保留旧版正则支持的档案格式', () => {
     // 与 finalize voice_analysis 写端产物逐字节对照读端解析正则
     const profile = makeProfile()
     const notes = `背景：某国公主。\n[VOICE:测试角色]\n${JSON.stringify(profile)}\n`

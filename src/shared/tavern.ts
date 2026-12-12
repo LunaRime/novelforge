@@ -50,6 +50,7 @@ export interface TavernContext {
   name: string
   tone: string[]
   evidence: string
+  rules?: import('./character-planning').ChapterCharacterRules
   sourceHash: string
 }
 

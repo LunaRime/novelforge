@@ -13,12 +13,13 @@ function field(value: unknown, limit: number): string {
 }
 
 /** 独立账本不升级作品库。只有新库可以写入所属作品，旧库缺失身份时拒绝接管。 */
-export function openTavern(path: string, projectId: string) {
-  const db = new DatabaseSync(path)
+export function openTavern(path: string, projectId: string, readOnly = false) {
+  const db = new DatabaseSync(path, { readOnly })
   try {
-    db.exec('PRAGMA trusted_schema = OFF; BEGIN IMMEDIATE')
+    db.exec('PRAGMA trusted_schema = OFF')
+    db.exec(readOnly ? 'BEGIN' : 'BEGIN IMMEDIATE')
     const version = db.prepare('PRAGMA user_version').get()?.user_version
-    if (version === 0) {
+    if (version === 0 && !readOnly) {
       db.exec(`CREATE TABLE owner(project TEXT PRIMARY KEY) STRICT;
         CREATE TABLE tables(
           id TEXT PRIMARY KEY, characterUid TEXT NOT NULL, name TEXT NOT NULL,
