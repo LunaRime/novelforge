@@ -501,6 +501,15 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 
 - [x] Windows 本地 `pnpm run test --maxWorkers=6` 全量复验 4,457 项通过、2 项跳过。拆分 jsdom 和 Node 验证后另跑界面与账本 5 项，均通过。
 
+- [x] `e1b65c6` 再次通过 Windows 本地类型检查、零警告 Lint 和完整测试（4,457 通过、2 跳过）。生产构建保留既有 Vite 弃用、输出选项、CSS 和分包体积告警。实窗另抽查中文浅色、英文深色、俄文星空与纸张主题，开桌和续桌 8 个窄面板画面（374–380 CSS 像素）横向溢出及按钮文字截断均为 0。
+- [x] [PR #78](https://github.com/LunaRime/novelforge/pull/78) 的 `e1b65c6` 通过 [Ubuntu、Windows 三片、macOS 两片、静态检查、存储契约和构建冒烟](https://github.com/LunaRime/novelforge/actions/runs/48980847741)及 [CodeQL 三项分析](https://github.com/LunaRime/novelforge/actions/runs/48980842996)，PR 开放告警为 0。已合并为 `fb9db68`，主目录快进同步，合并提交文件树与受检分支一致。
+
+- [x] 实窗关闭后只读检查两个临时项目。四个 SQLite 库完整性检查通过，桌与作品身份、角色 UID、导出回合与原记录均一致，未产生正文草稿。
+
+- [x] 合并提交 `fb9db68c06d9346e8fd184c4626034e2008bc8c4` 的 [master 推送 CI](https://github.com/LunaRime/novelforge/actions/runs/48981188145) 六个测试作业、静态、契约、构建冒烟及 [CodeQL](https://github.com/LunaRime/novelforge/actions/runs/48981187568) 三项分析全部通过。核对时主分支已有 83 条开放代码扫描告警，涉及本次变更文件 0 条。
+- [ ] G2 群戏、私语、轮转、分支和中断恢复。按渡口样例核对每个角色的请求。
+- [ ] G3 选段、差异预览和修订提案。验证并发改稿、重复采纳和出处追溯。
+
 ### N：小说网站连接（8–14 人日）
 
 先交付手动资料兼容和只读订阅，再接批量拉取及冲突比较。投稿依赖 W 的正式稿回执，首批覆盖自有站点与人工稿包交接。商业站点后续专属接口单独估算。[站点验收](10-novel-site-connectors.md)
