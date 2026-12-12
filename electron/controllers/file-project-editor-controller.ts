@@ -434,7 +434,7 @@ export function registerFileProjectEditorController() {
       if (!stored || ['finalized','archived'].includes(stored.chapter.status)) throw new Error('writing-review-target')
       if (action?.kind === 'report') {
         const evidence = action.report?.evidence
-        if (!Array.isArray(evidence) || evidence.length > 20 || !await fileWritingEvidenceIsCurrent(session.repo, evidence, stored.chapter.number)) {
+        if (!Array.isArray(evidence) || evidence.length > 20 || !await fileWritingEvidenceIsCurrent(db, session.repo, evidence, stored.chapter.number)) {
           throw new Error('writing-review-source-changed')
         }
       }

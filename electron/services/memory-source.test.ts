@@ -1,18 +1,23 @@
 import { mkdtemp, mkdir, rm } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { backup, DatabaseSync } from 'node:sqlite'
 import type Database from 'better-sqlite3'
 import { expect, it, vi } from 'vitest'
-import { FileChapterStore, MemoryChapterIndex, fileRevision } from '../../src/core'
+import { buildDraftReview, FileChapterStore, MemoryChapterIndex, fileRevision } from '../../src/core'
+import { openConversationRepository } from '../agent-context/conversation-repository'
 import { getCurrentProjectPath, getProjectDb } from '../database'
 import { DraftRepository } from '../repositories/draft-repository'
 import { openProjectStoryMemory } from '../story-memory/project'
 import { refreshStoryMemorySources, runStoryMemoryJob } from '../story-memory/worker'
-import { commitDatabaseDraft, commitDatabaseDraftFinalization } from './draft-write-service'
+import { commitDatabaseDraft, commitDatabaseDraftFinalization, databaseWritingReview } from './draft-write-service'
 import { createFileDraftLifecycle } from './file-draft-lifecycle'
 import { createFileMemorySource } from './memory-source-file'
 import { captureSqliteMemorySource } from './memory-source-sqlite'
+import { captureProjectWriteScope } from './project-write-scope'
+import { createProjectUpdateSnapshot, exportProjectUpdateSnapshot } from '../update/project-snapshot'
+import { fileWritingEvidenceIsCurrent, sqliteWritingEvidenceIsCurrent } from './writing-review-dossier'
 
 vi.mock('../database', () => ({ getProjectDb: vi.fn(), getCurrentProjectPath: vi.fn() }))
 vi.mock('./draft-snapshot-service', () => ({ maybeCreateAutoSnapshot: vi.fn() }))
@@ -161,6 +166,138 @@ it('SQLite 正式稿事务登记来源，草稿合并隔离，改名、写入中
   }
 }, 30_000)
 
+it('长章跨卷审查后改稿，经会话压缩和升级快照重开仍须复审，前章来源仅消费一次', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'nf-memory-joint-'))
+  const file = join(root, '.novelforge', 'vela.db')
+  const ledgerDirectory = join(root, 'conversations')
+  const snapshots = join(root, 'snapshots')
+  const previous = '卷一收尾：风暴前备用灯已经熄灭。'
+  const contradiction = '备用灯仍亮着，守桥人正等它亮起。'
+  const paragraphs = Array.from({ length: 180 }, (_, index) => `第 ${index + 1} 段。守桥人记下潮位 ${index + 16}，沿栈桥向南查验记号与绳结。`)
+  const original = [...paragraphs.slice(0, 90), contradiction, ...paragraphs.slice(90)].join('\n')
+  const edited = original.replace(contradiction, '备用灯仍然熄灭，守桥人改用手势联络。')
+  const contradictionOffset = original.indexOf(contradiction)
+  expect(contradictionOffset).toBeGreaterThan(2_400)
+  expect(original.length - contradictionOffset).toBeGreaterThan(2_400)
+  let db: Database.Database | undefined
+  let ledger: ReturnType<typeof openConversationRepository> | undefined
+  try {
+    await mkdir(join(root, '.novelforge'))
+    db = connection(file)
+    vi.mocked(getProjectDb).mockReturnValue(db)
+    vi.mocked(getCurrentProjectPath).mockReturnValue(root)
+    db.exec(`PRAGMA journal_mode = WAL;
+      CREATE TABLE contents (id INTEGER PRIMARY KEY, body TEXT, updated_at INTEGER);
+      CREATE TABLE drafts (id INTEGER PRIMARY KEY, chapter_number INTEGER, version INTEGER,
+        status TEXT, source TEXT, content_id INTEGER, word_count INTEGER, created_at INTEGER,
+        updated_at INTEGER, content_hash TEXT, last_auto_snapshot_at INTEGER, branch_id INTEGER);
+      CREATE TABLE blueprints (chapter_number INTEGER PRIMARY KEY, title TEXT, volume_number INTEGER);
+      INSERT INTO blueprints VALUES (1, '卷一收尾', 1), (2, '卷二开场', 2);`)
+    const putBody = db.prepare('INSERT INTO contents VALUES (?, ?, 100)')
+    const putDraft = db.prepare("INSERT INTO drafts VALUES (?, ?, 1, 'draft', 'write', ?, ?, 100, 100, ?, 0, NULL)")
+    for (const [index, content] of [previous, original].entries()) {
+      const id = index + 1
+      putBody.run(id, content)
+      putDraft.run(id, id, id, content.length, fileRevision(content))
+    }
+    const before = captureSqliteMemorySource(true)!
+    const { projectId } = before.scope()
+    enableWorksets(root, projectId)
+    expect(commitDatabaseDraftFinalization({ projectPath: root, draftId: 1, chapterNumber: 1,
+      expectedContent: previous, wordCount: previous.length })).toEqual({ success: true })
+    const [receipt] = await before.listChanges(0, 10)
+    expect(receipt).toMatchObject({ kind: 'accepted', storySeq: 1, volumeId: 'volume-1', contentHash: fileRevision(previous) })
+    const evidence = { chunkId: 'volume-one-ending', sourceId: receipt.sourceId, revisionId: receipt.revisionId,
+      contentHash: receipt.contentHash, locator: 'chapter:1', title: '卷一收尾', offsetStart: 0, offsetEnd: previous.length, text: previous }
+    expect(sqliteWritingEvidenceIsCurrent(db, [{ ...evidence, revisionId: receipt.revisionId.replace(/:\d+$/, ':0') }], 2)).toBe(false)
+
+    const scope = () => ({ projectPath: root, writeToken: captureProjectWriteScope().token, draftId: 2 })
+    const check = async (modelId: string) => {
+      const { snapshot } = databaseWritingReview(scope(), { kind: 'read' })
+      // 固定模型响应驱动真实分段审查与跨卷证据校验。
+      const report = await buildDraftReview({ ...snapshot, reviewId: randomUUID(), modelId, evidence: [evidence],
+        fingerprint: async text => fileRevision(text), isCurrent: () => true,
+        inspect: async ({ text }) => JSON.stringify({ checked: true, findings: text.includes(contradiction) ? [{
+          category: 'continuity', severity: 'blocking', quote: contradiction, description: '备用灯状态与前一卷矛盾', evidenceId: evidence.chunkId,
+        }] : [] }) })
+      databaseWritingReview(scope(), { kind: 'report', report })
+      return report
+    }
+    const authorize = (report: Awaited<ReturnType<typeof check>>) => databaseWritingReview(scope(), {
+      kind: 'authorize', reportId: report.id, revision: report.target.revision,
+    }).authorizationId!
+    const stale = await check('fixture-large')
+    expect(stale.status).toBe('needs-author')
+    expect(stale.findings).toMatchObject([{ start: contradictionOffset, quote: contradiction, evidenceId: evidence.chunkId }])
+    expect(() => authorize(stale)).toThrow('writing-review-blocked')
+    databaseWritingReview(scope(), { kind: 'dispose', reportId: stale.id, findingId: stale.findings[0].id, reason: '作者保留修订前版本供回放' })
+    const staleProof = { reportId: stale.id, authorizationId: authorize(stale) }
+    expect(commitDatabaseDraft({ draftId: 2, content: edited, wordCount: edited.length, actor: 'user' }).success).toBe(true)
+
+    ledger = openConversationRepository(ledgerDirectory)
+    const branch = { projectId, conversationId: 'cross-volume-review', branchId: 'main' }
+    const head = ledger.createChat(branch)!
+    const event = { eventId: 'keep-established-fact', kind: 'message', role: 'user', createdAtMs: 100,
+      payload: { kind: 'inline', text: previous } } as const
+    const appended = ledger.appendEvents(head, 'review-edit', [event])
+    if (appended.status !== 'appended') throw new Error('无法写入审查会话')
+    const checkpoint = { checkpointId: 'before-update', source: appended.snapshot, firstEventSeq: 1, lastEventSeq: 1,
+      sourceManifestHash: ledger.manifestForRange(appended.snapshot, 1, 1)! }
+    const summary = ledger.storeBlob(Buffer.from(previous))
+    expect(ledger.stageCheckpoint(checkpoint, summary)).toEqual({ status: 'staged' })
+    expect(await ledger.commitCheckpoint(checkpoint)).toEqual({ status: 'committed', checkpointId: checkpoint.checkpointId })
+
+    const originalConnection = db as unknown as DatabaseSync
+    const verify = (snapshotPath: string) => {
+      const copy = new DatabaseSync(snapshotPath, { readOnly: true })
+      try {
+        expect(copy.prepare('PRAGMA quick_check').get()).toEqual({ quick_check: 'ok' })
+        expect(copy.prepare('SELECT body FROM contents WHERE id=2').get()).toEqual({ body: edited })
+      } finally { copy.close() }
+    }
+    const snapshot = await createProjectUpdateSnapshot({ backup: destination => backup(originalConnection, destination),
+      pragma: () => originalConnection.prepare('PRAGMA wal_checkpoint(TRUNCATE)').all() }, root, snapshots, verify, () => true)
+    const recovered = await exportProjectUpdateSnapshot(snapshot, snapshots, join(root, 'recovered'), verify)
+    verify(recovered)
+
+    db.close()
+    db = connection(file)
+    vi.mocked(getProjectDb).mockReturnValue(db)
+    ledger.close()
+    ledger = openConversationRepository(ledgerDirectory)
+    const reopenedHead = ledger.readSnapshot(branch)!
+    expect(ledger.readEvents(reopenedHead)).toEqual([{ ...event, seq: 1 }])
+    expect(ledger.readActiveCheckpoint(reopenedHead)?.summary).toEqual(summary)
+    expect(ledger.readBlob(summary)?.toString('utf8')).toBe(previous)
+    await expect(before.listChanges(0, 10)).rejects.toThrow('connection changed')
+    const after = captureSqliteMemorySource()!
+    expect(await after.listChanges(0, 10)).toEqual([receipt])
+    const memory = openProjectStoryMemory(root, projectId)!
+    try {
+      await refreshStoryMemorySources(memory, after)
+      await refreshStoryMemorySources(memory, after)
+      const extract = vi.fn(async () => JSON.stringify({ facts: [{ kind: 'event', key: 'bridge.lamp', value: '备用灯已经熄灭', quote: '备用灯已经熄灭' }] }))
+      expect(await runStoryMemoryJob(memory, after, extract, Date.now, 1)).toEqual({ status: 'committed' })
+      expect(await runStoryMemoryJob(memory, after, extract, Date.now, 1)).toEqual({ status: 'idle' })
+      expect(extract).toHaveBeenCalledOnce()
+      expect(memory.exportLedger('main').versions).toMatchObject([{ status: 'active', source: { revisionId: receipt.revisionId } }])
+    } finally { memory.close() }
+    const finalize = (review: typeof staleProof) => commitDatabaseDraftFinalization({ ...scope(), chapterNumber: 2,
+      expectedContent: edited, wordCount: edited.length, review })
+    expect(finalize(staleProof)).toMatchObject({ success: false, error: 'writing-review-required' })
+    const current = await check('fixture-small')
+    expect(current).toMatchObject({ status: 'ready', modelId: 'fixture-small', contentHash: fileRevision(edited), findings: [] })
+    const proof = { reportId: current.id, authorizationId: authorize(current) }
+    expect(finalize(proof)).toEqual({ success: true })
+    expect(finalize(proof)).toEqual({ success: true, alreadyFinalized: true })
+    expect(await after.listChanges(receipt.sourceEventSeq, 10)).toMatchObject([{ storySeq: 2, contentHash: fileRevision(edited) }])
+  } finally {
+    ledger?.close()
+    db?.close()
+    await rm(root, { recursive: true, force: true })
+  }
+}, 45_000)
+
 it('文件项目等待保留库发出完成回执，外部正文变化后拒绝旧候选', async () => {
   const root = await mkdtemp(join(tmpdir(), 'nf-memory-file-'))
   const db = connection(join(root, 'retained.db'))
@@ -207,6 +344,12 @@ it('文件项目等待保留库发出完成回执，外部正文变化后拒绝�
     expect(accepted).toMatchObject({ kind: 'accepted', sourceId: 'ch_12345678' })
     expect(await source.readCurrent(accepted)).toBe('这段正文已经保存。修订。')
     const finalized = (await repo.readCurrentChapterAt(1))!
+    const evidence = { chunkId: 'file-chapter-one', sourceId: accepted.sourceId, revisionId: accepted.revisionId,
+      contentHash: accepted.contentHash, locator: 'chapter:1', title: '正式章节', offsetStart: 0,
+      offsetEnd: finalized.chapter.content.length, text: finalized.chapter.content }
+    expect(await fileWritingEvidenceIsCurrent(db, repo, [evidence], 2)).toBe(true)
+    expect(await fileWritingEvidenceIsCurrent(db, repo, [{ ...evidence, revisionId: finalized.revision }], 2)).toBe(false)
+    expect(await fileWritingEvidenceIsCurrent(db, repo, [evidence], 1)).toBe(false)
     const memory = openProjectStoryMemory(root, projectId)!
     try {
       await refreshStoryMemorySources(memory, source)
@@ -217,6 +360,7 @@ it('文件项目等待保留库发出完成回执，外部正文变化后拒绝�
       expect(result).toEqual({ status: 'obsolete' })
       expect(memory.exportLedger('main').versions).toEqual([])
     } finally { memory.close() }
+    expect(await fileWritingEvidenceIsCurrent(db, repo, [evidence], 2)).toBe(false)
     expect(await source.commitIfCurrent(accepted, vi.fn())).toBeNull()
     await source.reconcile()
     const [withdrawn] = await source.listChanges(accepted.sourceEventSeq, 10)
