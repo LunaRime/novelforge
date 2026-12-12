@@ -1,5 +1,5 @@
 /**
- * 角色试演 system prompt 构建 — 纯函数，可单测
+ * 快捷试演和酒馆共用角色声音模板。酒馆只传角色名，按章证据另行组装。
  *
  * 链路：CharacterEditor「试演」→ agent-store 新建 roleplay 会话（绑定角色卡）
  * → sendMessage 时注入 buildRoleplaySystemPrompt 到 system → Agent 以角色身份回复。
@@ -67,7 +67,7 @@ const TEXTS: Record<SupportedLocale, RoleplayTexts> = {
 }
 
 /** 由角色卡构建角色扮演 system prompt（locale 可选传入，默认当前运行时语言） */
-export function buildRoleplaySystemPrompt(character: CharacterData, locale?: SupportedLocale): string {
+export function buildRoleplaySystemPrompt(character: Pick<CharacterData, 'name'> & Partial<CharacterData>, locale?: SupportedLocale): string {
   const lang = locale ?? getCurrentLocale()
   const tx = TEXTS[lang] ?? TEXTS['zh-CN']
   const state = character.currentState
@@ -76,7 +76,7 @@ export function buildRoleplaySystemPrompt(character: CharacterData, locale?: Sup
   const voiceText = voice ? formatVoiceProfileForRoleplay(voice) : ''
 
   const parts = [
-    tx.persona.replace('{name}', character.name),
+    tx.persona.replace('{name}', () => character.name),
     tx.identity,
     character.personality ? `${tx.fieldPersonality}${character.personality}` : '',
     character.background ? `${tx.fieldBackground}${character.background}` : '',
