@@ -470,6 +470,7 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 - [x] R 真机长篇工作稿保存。Windows 0.1.24 打开含 500 万汉字、2,000 章的独立合成 SQLite 作品，在第 2000 章末保存标记，逐章比对确认其余 1,999 章原来正文不变。窗口自动输入首次光标位置有误记 **×**，撤销并校验原散列后复验通过。[候选和真机记录](acceptance/r-joint-local.md#候选和真机记录)
 - **×** R 真机 R2 被自动审批以 `blocked by policy` 拒绝。被拦截的操作是写入离线更新缓存并重开旧候选，未返回更具体原因；缓存保持 0 文件，0.1.25 未运行。新版重启、健康回执和升级快照继续待验收。
 - [x] R 真机本机恢复通过。已恢复 0.1.7 和安装登记，逐一核验 21,539 个原文件（含两个入口），恢复变化的 20 项。散列不符、额外文件、更新缓存文件及相关进程均为 0。
+- [x] [PR #77](https://github.com/LunaRime/novelforge/pull/77) 的 `47a55ac` 通过[三平台 CI](https://github.com/LunaRime/novelforge/actions/runs/47797812214) 和 CodeQL，PR 开放代码扫描告警为 0。主目录已同步合并提交 `f03801f`，[主分支自动检查](https://github.com/LunaRime/novelforge/actions/runs/48929283437) 的六个测试作业、静态检查、存储契约和构建冒烟均通过，[CodeQL 三项分析](https://github.com/LunaRime/novelforge/actions/runs/48929283019)通过。旧工作树已移除，Markdown 记录已归档。
 
 交付：实际证据文件，格式建议另建本目录 `acceptance/<构建版本>/`；未运行的用例标为未验证，不能勾选完成。
 
