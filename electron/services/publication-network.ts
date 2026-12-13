@@ -49,7 +49,7 @@ function validator(value?: string) {
 }
 
 /** 只连接已校验的公网 IPv4，TLS 及 Host 保留原域名。不跟随重定向，不带 Cookie。仅自有站显式验证时使用会话认证。 */
-async function request(url: URL, saved: Validators, authorization?: string, post?: { json: string; beforeSend: () => void }) {
+async function request(url: URL, saved: Validators, authorization?: string, post?: { json: string; beforeSend: () => void | Promise<void> }) {
   if (isIPv4(url.hostname) || url.hostname.endsWith('.') || url.hostname.endsWith('.local')) throw new SiteFailure('invalid')
   const signal = AbortSignal.timeout(15000)
   const ips = await Promise.race([resolve4(url.hostname), new Promise<never>((_, reject) =>
@@ -61,11 +61,11 @@ async function request(url: URL, saved: Validators, authorization?: string, post
   const date = validator(saved.modified)
   if (tag) headers['If-None-Match'] = tag
   if (date) headers['If-Modified-Since'] = date
+  await post?.beforeSend()
   return new Promise<{ text: string; validators: Validators; pages: number } | null>((resolve, reject) => {
     if (post) {
       headers['Content-Type'] = 'application/json; charset=utf-8'
       headers['Content-Length'] = String(Buffer.byteLength(post.json))
-      post.beforeSend()
     }
     const req = httpsRequest({ method: post ? 'POST' : 'GET', hostname: ips[0], servername: url.hostname, path: url.pathname + url.search, agent: false, signal, headers }, res => {
       const status = res.statusCode
@@ -94,7 +94,7 @@ async function request(url: URL, saved: Validators, authorization?: string, post
 }
 
 /** 投稿只允许已授权站点的文章接口。请求间隔在主进程等待，服务端要求长时间退避时把水位交回任务。 */
-export async function readSource(url: URL, auth?: { origin: string; header: string }, post?: { json: string; beforeSend: () => void }) {
+export async function readSource(url: URL, auth?: { origin: string; header: string }, post?: { json: string; beforeSend: () => void | Promise<void> }) {
   if (post && (!auth || !/^\/wp-json\/wp\/v2\/posts(?:\/[1-9]\d*)?$/.test(url.pathname))) throw new SiteFailure('invalid')
   if (url.protocol !== 'https:' || url.username || url.password || url.port || (auth && auth.origin !== url.origin)) {
     throw new SiteFailure('invalid')

@@ -21,7 +21,7 @@ export class ZipWriter {
     this.entries.push({ name, content: Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf-8') })
   }
 
-  async writeToFile(outputPath: string): Promise<void> {
+  async writeToFile(outputPath: string, exclusive = false): Promise<void> {
     const zlib = await import('node:zlib')
     const localHeaders: Buffer[] = []
     const centralHeaders: Buffer[] = []
@@ -96,7 +96,7 @@ export class ZipWriter {
     await fsPromises.mkdir(dir, { recursive: true })
     const parts = [...localHeaders, ...centralHeaders, eocd]
     const totalBuffer = Buffer.concat(parts)
-    await fsPromises.writeFile(outputPath, totalBuffer)
+    await fsPromises.writeFile(outputPath, totalBuffer, { flag: exclusive ? 'wx' : 'w' })
   }
 }
 

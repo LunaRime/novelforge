@@ -29,6 +29,7 @@ export interface SubmissionPreview {
 export type SubmissionCommand =
   | { op: 'preview'; destination: Destination; chapters: number[] }
   | { op: 'history' }
+  | { op: 'official'; site: 'fanqie' | 'yuewen' }
   | { op: 'send'; token: string; id: string; retry?: boolean }
   | { op: 'verify'; id: string; remote: number; destination: Extract<Destination, { site: 'wordpress' }> }
   | { op: 'record'; id: string; state: 'received' | 'pending' | 'publish' | 'returned'; feedback: string }

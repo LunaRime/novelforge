@@ -70,7 +70,7 @@ export async function connectWordPress(input: { address: string; username: strin
   const category = positive(input.category)
   const origin = endpoint.origin
   const header = 'Basic ' + Buffer.from(input.username.trim() + ':' + input.password).toString('base64')
-  const call = async (path: string, params: Record<string, string>, post?: { json: string; beforeSend: () => void }) => {
+  const call = async (path: string, params: Record<string, string>, post?: { json: string; beforeSend: () => void | Promise<void> }) => {
     const url = new URL('/wp-json/wp/v2/' + path, origin)
     url.search = new URLSearchParams(params).toString()
     const response = await readSource(url, { origin, header }, post)
@@ -97,7 +97,7 @@ export async function connectWordPress(input: { address: string; username: strin
     book,
     /** 对账读取编辑态原文，不能凭标题或公开渲染结果认领文章。 */
     async article(expected: { title: string; hash: string; slug: string }, remote?: number,
-      send?: { text: string; beforeSend: () => void }) {
+      send?: { text: string; beforeSend: () => void | Promise<void> }) {
       if (!action || (!send && !remote)) throw new SiteFailure('permission')
       const path = remote === undefined ? 'posts' : 'posts/' + positive(remote)
       const { data } = await call(path, { context: 'edit', _fields: 'id,author,categories,status,title,content,slug' },
