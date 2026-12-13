@@ -518,7 +518,7 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 - [x] 374 像素窄面板实窗检查。中文浅色、英文深色、俄文星空和纸张主题各覆盖开桌、三席轮转和点名，12 个画面横向溢出及按钮文字截断均为 0。重跑渡口后只读核验两库完整性、父子分支各 3 和 5 条事件、共享 5 次调用、角色离场和私语受众，草稿行数仍为 0。
 - [x] [PR #79](https://github.com/LunaRime/novelforge/pull/79) 的 [三平台 CI](https://github.com/LunaRime/novelforge/actions/runs/49062483823) 和 [CodeQL 三项分析](https://github.com/LunaRime/novelforge/actions/runs/49062481521) 通过，PR 开放告警 0。四个模块提交随 `2b6b24e` 合并，主目录快进同步，文件树与受检分支完全一致。
 - [x] 主分支合并提交 `2b6b24e4445b9f76e03e1d059041859a9fd03b71` 的 [push CI](https://github.com/LunaRime/novelforge/actions/runs/49062859888) 和 [CodeQL](https://github.com/LunaRime/novelforge/actions/runs/49062859718) 均通过。核对时主分支 83 条开放代码扫描告警均在本次变更文件之外。
-- [ ] G3 选段、差异预览和修订提案。验证并发改稿、重复采纳和出处追溯。
+- [x] G3 选段、差异预览和修订提案。验证并发改稿、重复采纳和出处追溯。
 
 - [x] G3 选段与回执。主进程按事件和发言侧重取原句，按时间线排序。灵感留在本作品，提案与出处同事务提交。草稿与 IPC 定向 25 项通过，含收桌回查、重复提交、基线变更、定稿保护和写入失败回滚。
 
@@ -529,6 +529,12 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 - [x] Windows Electron 生产实窗完成草稿合并。关闭后只读核对两库完整性、原始事件、灵感、唯一修稿及最终草稿。374 像素宽面板覆盖中文浅色、英文深色、俄文星空和纸张主题的试演、预览与回查，12 个画面无横向溢出和按钮文字截断。见[带回作品验收](09-tavern-roleplay.md#g3-带回作品验收)。
 
 - **×** G3 首轮全量测试中酒馆控制器测试加载作品库时，配置替身缺少日志目录，1 个套件未加载，4,464 项通过、2 项跳过。已隔离该套件未使用的作品库连接，重跑控制器 2 项通过。应用和 core 类型检查、零警告 Lint、边界、生产构建、构建契约和存储契约 112 项均已通过。
+
+- [x] G3 最终提交 `c90cc7cfb0db8c7e3252cd06ce417a1819333ac0` 在 Windows 复验通过。完整 Vitest 使用 6 个并发进程，4,466 项通过、2 项跳过。构建前后清单无改动，保留既有构建选项、CSS 和分包体积告警。
+- [x] [PR #80](https://github.com/LunaRime/novelforge/pull/80) 的 [pull_request 三平台 CI](https://github.com/LunaRime/novelforge/actions/runs/49064507496) 和 [CodeQL 三项分析](https://github.com/LunaRime/novelforge/actions/runs/49064505757) 通过，PR 开放告警 0。四个模块提交随 `79c77ee` 合并。主项目目录已快进同步，20 个变更文件及完整文件树与受检分支一致。
+
+- **×** 合并后的 [push CI 首轮](https://github.com/LunaRime/novelforge/actions/runs/49094896188/attempts/1) 中 Windows 1/3 的 VectorConfigSection.test.tsx 一项超过 5 秒。本地单文件 40 项通过，保持代码、断言及时限不变，重跑失败分片。
+- [x] 主分支 `79c77ee59488379ba7223b1bd4ef33ad0960c885` 的 [push CI 复验](https://github.com/LunaRime/novelforge/actions/runs/49094896188/attempts/2) 和 [CodeQL](https://github.com/LunaRime/novelforge/actions/runs/49094895961) 均通过。核对时主分支已有 83 条开放代码扫描告警，涉及本次变更文件 0 条。
 
 ### N：小说网站连接（8–14 人日）
 
