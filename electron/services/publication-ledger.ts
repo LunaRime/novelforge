@@ -1,11 +1,12 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { digest, sourceShelf } from './publication-shelf'
+import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import type { PublicationEntry } from '../repositories/publication-repository'
 import type { SiteSnapshot, Subscription } from '../../src/shared/publication-sites'
 
 export type SiteState = Subscription & { etag?: string; modified?: string; failures: number; revision: number }
 export const interval = 30 * 60_000
-export const digest = (value: string) => createHash('sha256').update(value).digest('hex')
+export { digest }
 
 /** 作品库继续负责手动导入和审计。独立库只同步 manual 映射及散列，不再复制整部正文。 */
 export function openSites(path: string, owner: string) {
@@ -32,10 +33,15 @@ export function openSites(path: string, owner: string) {
           CREATE TABLE seen(site TEXT, version TEXT, PRIMARY KEY(site,version)) STRICT;
           PRAGMA user_version=1`)
         db.prepare('INSERT INTO owner VALUES (?)').run(owner)
-      } else if (version !== 1 || !db.prepare('SELECT 1 FROM owner WHERE id=?').get(owner)) throw new Error('identity')
+      } else if ((version !== 1 && version !== 2) || !db.prepare('SELECT 1 FROM owner WHERE id=?').get(owner)) throw new Error('identity')
+      // 旧库保留订阅和手动映射。独立来源版本在解绑后仍可离线阅读。
+      if (version !== 2) db.exec(`CREATE TABLE pulls(id TEXT PRIMARY KEY, book TEXT NOT NULL, data TEXT NOT NULL) STRICT;
+        CREATE TABLE sources(id TEXT PRIMARY KEY, book TEXT NOT NULL, fetched INTEGER NOT NULL, data TEXT NOT NULL) STRICT;
+        PRAGMA user_version=2`)
     })
   } catch (error) { db.close(); throw error }
 
+  const shelf = sourceShelf(db, path, atomic)
   const list = () => db.prepare('SELECT state FROM sites ORDER BY rowid').all().map(row => JSON.parse(String(row.state)) as SiteState)
   function save(row: SiteState) {
     db.prepare('INSERT INTO sites VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state')
@@ -43,7 +49,7 @@ export function openSites(path: string, owner: string) {
   }
 
   return {
-    close: () => db.close(), list,
+    close: () => db.close(), list, shelf,
     manual(entries: PublicationEntry[]) {
       return atomic(() => {
         const hashes = new Map(entries.map(row => [row.chapterNumber, digest(row.externalContent)]))
@@ -63,6 +69,7 @@ export function openSites(path: string, owner: string) {
         if (current?.revision !== before.revision) return
         if (patch) save({ ...before, ...patch, revision: before.revision + 1 })
         else {
+          shelf.forgetSubscription(before.id)
           db.prepare('DELETE FROM seen WHERE site=?').run(before.id)
           db.prepare('DELETE FROM sites WHERE id=?').run(before.id)
         }
