@@ -29,11 +29,12 @@ export interface ArtJob {
   adopted?: boolean
 }
 export type ArtCommand =
+  | { op: 'cover'; command: import('./cover-design').CoverCommand }
   | { op: 'list' | 'models' }
   | { op: 'create'; id: string; prompt: string; model: string; excerpt?: Excerpt }
   | { op: 'poll' | 'pause' | 'resume' | 'image' | 'export' | 'chapter' | 'adopt' | 'detach'; id: string }
   | { op: 'bind'; id: string; excerpt: Excerpt }
-export type ArtResult = { jobs: ArtJob[]; models?: string[]; png?: string; position?: number | null; error?: 'local' | 'invalid' | 'model' | 'storage' | 'cancel' }
+export type ArtResult = { cover?: import('./cover-design').CoverResult; jobs: ArtJob[]; models?: string[]; png?: string; position?: number | null; error?: 'size' | 'local' | 'invalid' | 'model' | 'storage' | 'cancel' }
 
 /** CodeMirror 与 textarea 都按 UTF-16 计数。只把选文和短上下文交给主进程。 */
 export async function captureExcerpt(text: string, from: number, to: number, locator: string, chapter: number, dirty: boolean): Promise<Excerpt> {

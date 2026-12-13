@@ -1,5 +1,6 @@
 /** 作品画册和本地单图任务。 */
 export const artworkTexts = {
+  'art.size': { 'zh-CN': '文件超出限制，请降低尺寸或 JPEG 质量。', 'en-US': 'File too large. Reduce dimensions or JPEG quality.', 'ru-RU': 'Уменьшите размер или качество JPEG.' },
   'art.long': { 'zh-CN': '请回稿纸选择不超过 4000 字符的片段。', 'en-US': 'Select up to 4000 characters in the editor.', 'ru-RU': 'Выделите до 4000 символов в редакторе.' },
   'art.title': { 'zh-CN': '作品画册', 'en-US': 'Artwork', 'ru-RU': 'Иллюстрации' },
   'art.back': { 'zh-CN': '返回稿纸', 'en-US': 'Back to editor', 'ru-RU': 'К рукописи' },

@@ -10,6 +10,7 @@ import { artworkChapter, captureFileMemorySource } from '../services/memory-sour
 import { captureSqliteMemorySource } from '../services/memory-source-sqlite'
 import { getProjectDataDir } from '../utils/config-utils'
 import { ZipWriter } from '../utils/zip-writer'
+import { coverCommand } from './artwork-cover'
 import { currentSiteProject } from './publication-sites-controller'
 
 const pending = new Set<string>()
@@ -53,6 +54,7 @@ async function command(sender: number, scope: ArtScope, cmd: ArtCommand): Promis
   const list = () => db.list().map(job => job.state === 'queued' && !pending.has(projectId + '/' + job.id)
     ? { ...job, state: 'check' as const } : job)
   try {
+    if (cmd.op === 'cover') return { jobs: [], cover: await coverCommand(db.covers, cmd.command, () => source.scope()) }
     if (cmd.op === 'list') return { jobs: list() }
     if (cmd.op === 'models') return { jobs: [], models: await models() }
     if (!('id' in cmd)) throw new Error('invalid')
@@ -143,7 +145,7 @@ async function command(sender: number, scope: ArtScope, cmd: ArtCommand): Promis
     return { jobs: list() }
   } catch (error) {
     const reason = error instanceof Error ? error.message : ''
-    return { jobs: list(), error: reason === 'model' || reason === 'cancel' || reason === 'invalid' ? reason
+    return { jobs: list(), error: reason === 'size' || reason === 'model' || reason === 'cancel' || reason === 'invalid' ? reason
       : reason === 'storage' || (error instanceof Error && 'code' in error) ? 'storage' : 'local' }
   } finally {
     if (locked) pending.delete(key)
