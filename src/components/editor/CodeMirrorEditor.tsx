@@ -9,7 +9,9 @@ import { languages } from '@codemirror/language-data'
 import { EditorSelection, EditorState, Transaction } from '@codemirror/state'
 import { openSearchPanel, closeSearchPanel, search, searchKeymap } from '@codemirror/search'
 import { history, historyKeymap, undo, redo } from '@codemirror/commands'
-import { Sparkles, Bold, Underline, Undo2, Redo2, Share2 } from 'lucide-react'
+import { captureExcerpt } from '../../shared/artwork'
+import { globalEventBus } from '../../shared/event-bus'
+import { ImagePlus, Sparkles, Bold, Underline, Undo2, Redo2, Share2 } from 'lucide-react'
 import { handleSaveShortcut } from '../../lib/save-shortcut'
 import { cn } from '../../lib/utils'
 import { useTranslation } from '../../hooks/useTranslation'
@@ -768,7 +770,7 @@ export default function CodeMirrorEditor({
       } else {
         setSelectionRange({ from: sel.from, to: sel.to })
         // 交由下方的 useEffect 进行精准防越界座标计算与位置同步
-        // 正式稿的工具栏只提供下划线。归档稿与工作流占用的草稿没有编辑动作。
+        // 正式稿可加下划线或捕获选段，配图不会修改正文。
         if (!aiResult && (editable || canUnderline)) {
           setBubbleOpen(true)
         }
@@ -1328,6 +1330,19 @@ export default function CodeMirrorEditor({
                 </>
               )}
               {editable && <MarkdownFormatMenu compact onFormat={formatMarkdown} />}
+              {filePath?.startsWith('vela://draft/') && <button type="button" className="grid size-8 place-items-center rounded hover:bg-[var(--color-hover)]"
+                aria-label={t('art.select')} data-tooltip={t('art.select')} onMouseDown={e => e.preventDefault()}
+                onClick={async () => {
+                  const view = editorRef.current?.view
+                  const tab = resolveHostTab(filePath, tabId)
+                  const token = useProjectStore.getState().currentProject?.writeToken
+                  if (!view || view.composing || !tab || !token) return
+                  const { from, to } = view.state.selection.main
+                  if (from === to) return
+                  const excerpt = await captureExcerpt(view.state.doc.toString(), from, to, filePath, tab.chapterNumber ?? 0, !!tab.dirty)
+                  setBubbleOpen(false)
+                  globalEventBus.emit('OPEN_ARTWORK', { token, excerpt })
+                }}><ImagePlus size={14} aria-hidden="true" /></button>}
               {canUnderline && (
                 <button type="button"
                   className="grid size-8 place-items-center rounded text-[var(--color-text-secondary)] hover:bg-[var(--color-hover)] disabled:opacity-50 pointer-coarse:size-11"

@@ -29,7 +29,9 @@ async function documentFor(sender: number, scope: ArtScope, locator: string, cha
 
 async function anchorFor(sender: number, scope: ArtScope, source: Excerpt): Promise<Anchor> {
   const { from, to, quote, before, after, locator, revision } = source
-  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to - from !== quote.length
+  if (!Number.isSafeInteger(source.chapter) || source.chapter < 0 || typeof locator !== 'string' || locator.length > 512
+    || typeof quote !== 'string' || typeof before !== 'string' || typeof after !== 'string' || typeof source.dirty !== 'boolean'
+    || !Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to - from !== quote.length
     || !quote.trim() || quote.length > 4000 || before.length > 24 || after.length > 24 || !/^[a-f0-9]{64}$/.test(revision)) throw new Error('invalid')
   const { branch, chapter, text } = await documentFor(sender, scope, locator, source.chapter)
   const dirty = source.dirty || artHash(text) !== revision
@@ -64,7 +66,7 @@ async function command(sender: number, scope: ArtScope, cmd: ArtCommand): Promis
     locked = true
     if (cmd.op === 'create') {
       if (job) return { jobs: list() }
-      if (!cmd.prompt.trim() || cmd.prompt.length > 4000) throw new Error('invalid')
+      if (typeof cmd.prompt !== 'string' || !cmd.prompt.trim() || cmd.prompt.length > 4000) throw new Error('invalid')
       const anchor = cmd.excerpt && await anchorFor(sender, scope, cmd.excerpt)
       if (!(await models()).includes(cmd.model)) throw new Error('model')
       source.scope()
@@ -126,12 +128,13 @@ async function command(sender: number, scope: ArtScope, cmd: ArtCommand): Promis
         if (!job.anchor) throw new Error('invalid')
         const zip = new ZipWriter()
         let total = 0
+        let count = 0
         for (const entry of list()) {
           if (!entry.adopted || !entry.image || entry.anchor?.chapter !== job.anchor.chapter || entry.anchor.branch !== job.anchor.branch) continue
           const bytes = db.read(entry.image)
           total += bytes.length
           if (total > 64_000_000) throw new Error('storage')
-          zip.addFile(String(total) + '-' + entry.image + '.png', bytes)
+          zip.addFile(String(++count).padStart(3, '0') + '-' + entry.image + '.png', bytes)
         }
         if (!total) throw new Error('invalid')
         await zip.writeToFile(choice.filePath, true)

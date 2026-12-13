@@ -22,6 +22,7 @@ export type GlobalEventType =
   | 'FINALIZE_COMPLETE'
   // --- 项目级事件 ---
   | 'PROJECT_CHANGED'
+  | 'OPEN_ARTWORK'
   | 'OPEN_FILE_PROJECT_EDITOR'
   | 'OPEN_KNOWLEDGE_SEARCH'
   | 'KNOWLEDGE_DOCUMENT_REMOVED'
@@ -57,6 +58,7 @@ export interface EventPayloadMap {
   'PROJECT_CHANGED': {
     projectPath: string
   }
+  'OPEN_ARTWORK': { token: string; excerpt?: import('./artwork').Excerpt }
   'OPEN_FILE_PROJECT_EDITOR': { projectPath?: string }
   'OPEN_KNOWLEDGE_SEARCH': Record<string, never>
   'KNOWLEDGE_DOCUMENT_REMOVED': { projectSession: number }

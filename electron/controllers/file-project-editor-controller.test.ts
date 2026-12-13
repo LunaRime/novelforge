@@ -20,6 +20,7 @@ vi.mock('better-sqlite3', () => ({
 vi.mock('../security/ipc-guard', () => ({ guardedHandle: (key: string, handler: never) => handlers.set(key, handler) }))
 vi.mock('./fs-controller', () => ({ assertPathAllowedForIpc: (path: string) => path }))
 
+import { artworkChapter } from '../services/memory-source-file'
 import { registerFileProjectEditorController } from './file-project-editor-controller'
 import { prepareFileProjectForUpdate } from '../update/file-project-readiness'
 
@@ -479,6 +480,11 @@ test('restores candidate operations and verifies import snapshots against receip
     registerFileProjectEditorController()
     const activated = await invoke('open', project, [imported.firstLocator]) as ProjectChannels['project:file-editor-open']['return']
     expect(activated.canActivate).toBe(false)
+    // 画册只能从当前窗口的已激活文件项目读取选段来源。
+    const page = activated.tabs.find(tab => tab.locator === imported.firstLocator)!
+    expect(await artworkChapter(sender.id, activated.token, page.number!)).toMatchObject({ content: page.content })
+    await expect(artworkChapter(sender.id, switched.token, page.number!)).rejects.toThrow('invalid')
+    await expect(artworkChapter(sender.id + 1, activated.token, page.number!)).rejects.toThrow('invalid')
     expect(activated.activation).toMatchObject({ generation: expect.any(String), activatedAt: expect.any(String) })
     const retainedPath = join(project, '.novelforge/retained.db')
     const retainedBytes = await readFile(retainedPath)
