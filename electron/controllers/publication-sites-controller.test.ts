@@ -68,3 +68,15 @@ it('网络返回前同路径换库，旧回执不能写入新会话', async () =
   const result = await siteCommand({ ...scope, writeToken: state.token }, { type: 'open' })
   expect(result.sites![0].episodes).toBe(2)
 })
+
+it('手动与自动刷新重叠时只请求一次，保留先发检查的更新', async () => {
+  const { scope, id } = await follow()
+  vi.advanceTimersByTime(3600000)
+  let finish!: (value: ReturnType<typeof feed>) => void
+  vi.mocked(readSite).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const pending = siteCommand(scope, { type: 'poll' })
+  await siteCommand(scope, { type: 'refresh', id })
+  finish(feed(5))
+  expect((await pending).notices).toEqual(['书'])
+  expect(readSite).toHaveBeenCalledTimes(2)
+})

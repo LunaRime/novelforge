@@ -15,6 +15,7 @@ import { getProjectDataDir } from '../utils/config-utils'
 
 type Ledger = ReturnType<typeof openSites>
 type Preview = NonNullable<Awaited<ReturnType<typeof readSite>>>
+const refreshing = new Set<string>()
 const previews = new Map<string, { token: string; expires: number; data: Preview }>()
 
 function current(scope: SiteScope) {
@@ -100,8 +101,14 @@ export async function siteCommand(scope: SiteScope, cmd: SiteCommand): Promise<S
         current(scope)
         // 前一站等待期间作者可能已暂停或解绑后一站。
         if (!access(scope, false, db => db.list().some(item => item.id === row.id && item.revision === row.revision))) continue
-        const changes = await refresh(scope, row, work.owner)
-        if (changes.length) notices.push(row.title)
+        // 自动和手动检查可能同时到达。后发请求不能用限频回执覆盖先发请求的有效结果。
+        const key = scope.writeToken + '/' + row.id
+        if (refreshing.has(key)) continue
+        refreshing.add(key)
+        try {
+          const changes = await refresh(scope, row, work.owner)
+          if (changes.length) notices.push(row.title)
+        } finally { refreshing.delete(key) }
       }
     }
     if (cmd.type === 'poll') return { notices }

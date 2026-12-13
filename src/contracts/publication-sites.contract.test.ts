@@ -49,10 +49,11 @@ it('首轮静默、相同时间戳、改名、缺项恢复及重启去重，暂�
 
 it('N 码只记录作品级变化，拒绝其他作品和外部实体', () => {
   const source = resolveSite('N0001A')
-  const raw = JSON.stringify([{ allcount: 1 }, { title: '书', writer: '作者', ncode: 'N0001A', general_lastup: '2026-01-01', general_all_no: 42 }])
+  const raw = JSON.stringify([{ allcount: 1 }, { title: '书', writer: '作者', ncode: 'N0001A', general_lastup: '2026-01-01', novelupdated_at: '2026-01-02', general_all_no: 42 }])
   const snapshot = parseSite(raw, source)
   expect(snapshot.items).toHaveLength(1)
   expect(snapshot.episodes).toBe(42)
+  expect(snapshot.items[0].updated).toBe('2026-01-02')
   expect(() => parseSite(raw, resolveSite('N0002A'))).toThrow()
   expect(() => parseSite('<!DOCTYPE feed><feed/>', site)).toThrow()
 })

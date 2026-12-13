@@ -97,34 +97,36 @@ function SiteDialog({ scope, name, close }: { scope: SiteScope; name: string; cl
   return <Dialog open onOpenChange={open => { if (!open) close() }}>
     <DialogContent preventOutsideClose className="max-h-[85vh] max-w-xl overflow-y-auto [overflow-wrap:anywhere]">
       <DialogHeader>
-        <DialogTitle>{t('sites.sites')} · {name}</DialogTitle>
+        <DialogTitle className="pr-6">{t('sites.sites')} · {name}</DialogTitle>
         <DialogDescription>{t('sites.hint')}</DialogDescription>
       </DialogHeader>
-      {manual !== undefined && <p className="text-xs">{t('sites.manual').replace('{n}', String(manual))}</p>}
-      <form className="grid gap-2" onSubmit={e => { e.preventDefault(); void perform({ type: 'preview', address }) }}>
-        <label>{t('sites.address')}<Input maxLength={2048} autoComplete="off" disabled={busy} value={address}
-          onChange={e => { setAddress(e.target.value); setPreview(undefined) }} /></label>
-        <Button type="submit" disabled={busy || !address.trim()}>{t('sites.preview')}</Button>
-      </form>
-      {busy && <p role="status">{t('status.loading')}</p>}
-      {issue && <p role="alert">{t(`sites.${issue}`)}</p>}
-      {preview && <div className="grid gap-2">
-        <Source book={preview.snapshot} />
-        <Button disabled={busy} onClick={() => void perform({ type: 'subscribe', id: preview.id })}>{t('sites.follow')}</Button>
-      </div>}
-      {sites.map(site => <article key={site.id} className="grid min-w-0 gap-2 border-t border-[var(--color-border)] pt-3">
-        <Source book={site} changed={site.changed} />
-        <p className="text-xs">{t('sites.last')} · {date(site.last)}
-          {!site.paused && ' · ' + t('sites.next') + ' · ' + date(site.next)}</p>
-        {site.issue && <p>{t(`sites.${site.issue}`)}</p>}
-        <div className="flex flex-wrap gap-2">
-          {!site.paused && <Button variant="outline" disabled={busy} onClick={() => void perform({ type: 'refresh', id: site.id })}>{t('sites.refresh')}</Button>}
-          <Button variant="outline" disabled={busy} onClick={() => void perform(site.paused
-            ? { type: 'resume', id: site.id, address: site.address } : { type: 'pause', id: site.id })}>
-            {t(site.paused ? 'sites.resume' : 'sites.pause')}</Button>
-          <Button variant="ghost" disabled={busy} onClick={() => void perform({ type: 'remove', id: site.id })}>{t('sites.remove')}</Button>
-        </div>
-      </article>)}
+      <div className="space-y-4 px-6 py-4 text-sm">
+        {manual !== undefined && <p className="text-xs text-[var(--color-text-secondary)]">{t('sites.manual').replace('{n}', String(manual))}</p>}
+        <form className="grid gap-2" onSubmit={e => { e.preventDefault(); void perform({ type: 'preview', address }) }}>
+          <label className="grid gap-2">{t('sites.address')}<Input maxLength={2048} autoComplete="off" disabled={busy} value={address}
+            onChange={e => { setAddress(e.target.value); setPreview(undefined) }} /></label>
+          <Button type="submit" disabled={busy || !address.trim()}>{t('sites.preview')}</Button>
+        </form>
+        {busy && <p role="status">{t('status.loading')}</p>}
+        {issue && <p role="alert">{t(`sites.${issue}`)}</p>}
+        {preview && <div className="grid gap-2">
+          <Source book={preview.snapshot} />
+          <Button disabled={busy} onClick={() => void perform({ type: 'subscribe', id: preview.id })}>{t('sites.follow')}</Button>
+        </div>}
+        {sites.map(site => <article key={site.id} className="grid min-w-0 gap-2 border-t border-[var(--color-border)] pt-3">
+          <Source book={site} changed={site.changed} />
+          <p className="text-xs">{t('sites.last')} · {date(site.last)}
+            {!site.paused && ' · ' + t('sites.next') + ' · ' + date(site.next)}</p>
+          {site.issue && <p>{t(`sites.${site.issue}`)}</p>}
+          <div className="flex flex-wrap gap-2">
+            {!site.paused && <Button variant="outline" disabled={busy} onClick={() => void perform({ type: 'refresh', id: site.id })}>{t('sites.refresh')}</Button>}
+            <Button variant="outline" disabled={busy} onClick={() => void perform(site.paused
+              ? { type: 'resume', id: site.id, address: site.address } : { type: 'pause', id: site.id })}>
+              {t(site.paused ? 'sites.resume' : 'sites.pause')}</Button>
+            <Button variant="ghost" disabled={busy} onClick={() => void perform({ type: 'remove', id: site.id })}>{t('sites.remove')}</Button>
+          </div>
+        </article>)}
+      </div>
     </DialogContent>
   </Dialog>
 }

@@ -18,7 +18,7 @@ export function resolveSite(input: string) {
   if (url.hostname !== 'ncode.syosetu.com') return { address: url.href, endpoint: url, ncode: '' }
   const ncode = url.pathname.split('/')[1].toLowerCase()
   if (!code.test(ncode)) throw new Error('invalid')
-  const endpoint = new URL('https://api.syosetu.com/novelapi/api/?out=json&of=t-n-w-gl-ga')
+  const endpoint = new URL('https://api.syosetu.com/novelapi/api/?out=json&of=t-n-w-gl-ga-nu')
   endpoint.searchParams.set('ncode', ncode)
   return { address: 'https://ncode.syosetu.com/' + ncode + '/', endpoint, ncode }
 }
@@ -86,5 +86,5 @@ export function parseSite(raw: string, site: ReturnType<typeof resolveSite>): Si
   if (field(book.ncode).toLowerCase() !== ncode || !Number.isSafeInteger(book.general_all_no) || book.general_all_no < 0) throw new Error('invalid')
   const title = field(book.title)
   return { kind: 'narou', address, work: ncode, title, author: field(book.writer), episodes: book.general_all_no,
-    items: [{ id: ncode, title, updated: field(book.general_lastup, 64), summary: '', link: address }] }
+    items: [{ id: ncode, title, updated: field(book.novelupdated_at ?? book.general_lastup, 64), summary: '', link: address }] }
 }
