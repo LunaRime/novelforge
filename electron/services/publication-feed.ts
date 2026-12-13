@@ -32,13 +32,15 @@ function linkFor(raw: string, address: string) {
 }
 
 /** 流式解析，不解析外部实体、不执行 HTML。仅采集直接子字段，永不把 content 当作摘要。 */
-export function parseAtom(xml: string, address: string): SiteSnapshot {
+export type AtomBody = { raw: string; html: boolean }
+export function parseAtom(xml: string, address: string, bodies?: Map<string, AtomBody>): SiteSnapshot {
   const parser = new SaxesParser({ xmlns: true })
   const path: string[] = []
   const entries = new Map<string, SiteItem>()
   const feed = { id: '', title: '', author: '' }
   let entry: SiteItem | undefined
   let text = ''
+  let body: AtomBody | undefined
   parser.on('doctype', () => { throw new Error('invalid') })
   parser.on('opentag', tag => {
     path.push(tag.uri === namespace ? tag.local : '-')
@@ -46,12 +48,23 @@ export function parseAtom(xml: string, address: string): SiteSnapshot {
     const key = path.join('/')
     text = ''
     if (key === 'feed/entry') entry = { id: '', title: '', updated: '', summary: '', link: '' }
+    // 只允许内嵌文本或转义 HTML。外链、二进制和嵌套标记不作为获准全文。
+    if (entry && bodies && key === 'feed/entry/content') {
+      const type = tag.attributes.type?.value ?? 'text'
+      if (!tag.attributes.src && ['text', 'html', 'text/plain', 'text/html'].includes(type)) {
+        body = { raw: '', html: type.endsWith('html') }
+      }
+    }
+    if (key.startsWith('feed/entry/content/')) body = undefined
     if (entry && key === 'feed/entry/link') {
       const { href, rel } = tag.attributes
       if (href && (!rel || rel.value === 'alternate')) entry.link = linkFor(href.value, address)
     }
   })
-  const append = (value: string) => { if (text.length < 4096) text += value.slice(0, 4096) }
+  const append = (value: string) => {
+    if (body && path.length === 3 && path[2] === 'content') body.raw += value
+    if (text.length < 4096) text += value.slice(0, 4096)
+  }
   parser.on('text', append)
   parser.on('cdata', append)
   parser.on('closetag', () => {
@@ -67,7 +80,12 @@ export function parseAtom(xml: string, address: string): SiteSnapshot {
       if (key === 'feed/entry') {
         if (!entry.id || !entry.title || !entry.updated) throw new Error('invalid')
         const old = entries.get(entry.id)
-        if (!old || entry.updated >= old.updated) entries.set(entry.id, entry)
+        if (!old || entry.updated >= old.updated) {
+          entries.set(entry.id, entry)
+          if (body?.raw.trim()) bodies?.set(entry.id, body)
+          else bodies?.delete(entry.id)
+        }
+        body = undefined
         entry = undefined
       }
     }

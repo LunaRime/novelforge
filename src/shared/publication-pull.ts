@@ -1,5 +1,8 @@
 import type { SiteIssue } from './publication-sites'
 
+export type DomesticSite = 'fanqie' | 'yuewen'
+export type PublicationStatus = 'draft' | 'review' | 'published' | 'returned'
+export type Manuscript = { number: number; title: string; content: string }
 export interface SourceBook {
   key: string
   address: string
@@ -7,6 +10,7 @@ export interface SourceBook {
   author: string
   work: string
   binding: { kind: 'atom'; subscription: string } | { kind: 'wordpress'; account: number; category: number }
+    | { kind: DomesticSite; status: PublicationStatus }
 }
 export interface SourceChapter {
   id: string
@@ -53,6 +57,8 @@ export interface SourceComparison {
 }
 export type PullCommand =
   | { type: 'shelf' }
+  | { type: 'official'; site: DomesticSite }
+  | { type: 'manual'; site: DomesticSite; work: string; title: string; author: string; status: PublicationStatus; chapters: Manuscript[] }
   | { type: 'atom'; id: string }
   | { type: 'login'; address: string; category: number; username: string; password: string }
   | { type: 'catalog'; session: string }
