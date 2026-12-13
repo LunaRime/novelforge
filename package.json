@@ -98,6 +98,7 @@
     "react-resizable-panels": "^4.9.0",
     "rehype-raw": "^7.0.0",
     "remark-gfm": "^4.0.1",
+    "saxes": "6.0.0",
     "storybook": "^10.3.5",
     "tailwind-merge": "^3.5.0",
     "tailwindcss": "^4.2.2",
