@@ -6,6 +6,7 @@ import type { SiteSnapshot, Subscription } from '../../src/shared/publication-si
 
 export type SiteState = Subscription & { etag?: string; modified?: string; failures: number; revision: number }
 export const interval = 30 * 60_000
+import { submissionLedger } from './publication-outbox'
 export { digest }
 
 /** 作品库继续负责手动导入和审计。独立库只同步 manual 映射及散列，不再复制整部正文。 */
@@ -33,11 +34,14 @@ export function openSites(path: string, owner: string) {
           CREATE TABLE seen(site TEXT, version TEXT, PRIMARY KEY(site,version)) STRICT;
           PRAGMA user_version=1`)
         db.prepare('INSERT INTO owner VALUES (?)').run(owner)
-      } else if ((version !== 1 && version !== 2) || !db.prepare('SELECT 1 FROM owner WHERE id=?').get(owner)) throw new Error('identity')
+      } else if ((version !== 1 && version !== 2 && version !== 3) || !db.prepare('SELECT 1 FROM owner WHERE id=?').get(owner)) throw new Error('identity')
       // 旧库保留订阅和手动映射。独立来源版本在解绑后仍可离线阅读。
-      if (version !== 2) db.exec(`CREATE TABLE pulls(id TEXT PRIMARY KEY, book TEXT NOT NULL, data TEXT NOT NULL) STRICT;
+      if (version === 0 || version === 1) db.exec(`CREATE TABLE pulls(id TEXT PRIMARY KEY, book TEXT NOT NULL, data TEXT NOT NULL) STRICT;
         CREATE TABLE sources(id TEXT PRIMARY KEY, book TEXT NOT NULL, fetched INTEGER NOT NULL, data TEXT NOT NULL) STRICT;
         PRAGMA user_version=2`)
+      if (version !== 3) db.exec(`CREATE TABLE submissions(seq INTEGER PRIMARY KEY, id TEXT NOT NULL, data TEXT NOT NULL) STRICT;
+        CREATE INDEX submissions_id ON submissions(id,seq);
+        PRAGMA user_version=3`)
     })
   } catch (error) { db.close(); throw error }
 
@@ -49,7 +53,7 @@ export function openSites(path: string, owner: string) {
   }
 
   return {
-    close: () => db.close(), list, shelf,
+    close: () => db.close(), list, shelf, outbox: submissionLedger(db, atomic),
     manual(entries: PublicationEntry[]) {
       return atomic(() => {
         const hashes = new Map(entries.map(row => [row.chapterNumber, digest(row.externalContent)]))

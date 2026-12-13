@@ -27,6 +27,11 @@ export function currentSiteProject(scope: SiteScope) {
 /** 无订阅时后台轮询不创建目录或身份。网络等待期间不持有 SQLite 连接。 */
 export function accessSites<T>(scope: SiteScope, create: boolean, run: (db: Ledger, owner: string) => T) {
   const root = currentSiteProject(scope)
+  return accessSitesAt(root, () => pilotProjectIdentity(capturePilotProject(), create ? root : undefined), create, run)
+}
+
+export function accessSitesAt<T>(root: string, identity: () => string | null | undefined, create: boolean,
+  run: (db: Ledger, owner: string) => T) {
   const dir = join(getProjectDataDir(root), 'publication')
   const file = join(dir, 'sites.db')
   for (const suffix of ['', '-wal', '-shm', '-journal']) {
@@ -36,7 +41,7 @@ export function accessSites<T>(scope: SiteScope, create: boolean, run: (db: Ledg
     if (!stat && !suffix && !create) return
     if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new Error('invalid-site-file')
   }
-  const owner = pilotProjectIdentity(capturePilotProject(), create ? root : undefined)
+  const owner = identity()
   if (!owner) throw new Error('missing-site-owner')
   if (create) mkdirSync(dir, { recursive: true })
   const db = openSites(file, owner)

@@ -71,7 +71,31 @@ it('v1 原子升级，批次部分失败不推进游标，手动章号保持不�
   expect(ledger.shelf.job(task.id).cursor).toBe(0)
   ledger.close()
   const check = new DatabaseSync(file, { readOnly: true })
-  expect(check.prepare('PRAGMA user_version').get()?.user_version).toBe(2)
+  expect(check.prepare('PRAGMA user_version').get()?.user_version).toBe(3)
   expect(check.prepare('SELECT chapter FROM manual').get()?.chapter).toBe(8)
   check.close()
+})
+
+it('断线重启后保留逐章状态，已成功的章节不能重复认领', () => {
+  const path = fixture()
+  let db = openSites(path, 'book')
+  const first = { id: 'a', chapter: 1, target: 'site', action: 'draft', title: '首章',
+    revision: 'v1', hash: 'hash', state: 'queued', at: 0 } as const
+  const second = { ...first, chapter: 2, id: 'b' }
+  db.outbox.queue([first, second])
+  expect(db.outbox.claim(first, false)).toBe(true)
+  db.outbox.append({ ...first, state: 'draft', remote: 42 })
+  expect(db.outbox.claim(second, false)).toBe(true)
+  db.close()
+  db = openSites(path, 'book')
+  try {
+    db.outbox.queue([first, second])
+    expect(db.outbox.claim(first, true)).toBe(false)
+    expect(db.outbox.latest('a')?.remote).toBe(42)
+    expect(() => db.outbox.claim(second, false)).toThrow('check')
+    expect(db.outbox.claim(second, true)).toBe(true)
+    db.outbox.append({ ...second, state: 'returned', feedback: '修改结尾' })
+    expect(db.outbox.claim(second, true)).toBe(false)
+    expect(db.outbox.history()[0].feedback).toBe('修改结尾')
+  } finally { db.close() }
 })
