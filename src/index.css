@@ -33,6 +33,12 @@
   font-display: swap;
 }
 
+/* 封面是交付物，文字和透明底图的衬色不随工作台主题变化。 */
+:root {
+  --color-cover-light: white;
+  --color-cover-dark: black;
+}
+
 /* ===== 写作字体按需加载 =====
  * LXGW WenKai / Noto Serif SC / Noto Sans SC 的 @font-face 声明
  * 已移至 theme-store.ts 的 applyWritingFont()/applyUiFont() 中动态注入。

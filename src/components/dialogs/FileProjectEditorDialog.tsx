@@ -1,3 +1,4 @@
+import { confirm } from '../ui/Confirm'
 import ArtworkStudio from '../panels/ArtworkStudio'
 import { captureExcerpt, type Excerpt } from '../../shared/artwork'
 import PublicationSubmit from './PublicationSubmit'
@@ -60,6 +61,7 @@ export function FileProjectEditorDialog({ showTrigger = true }: { showTrigger?: 
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const [workspace, setWorkspace] = useState<Workspace>()
+  const coverDirty = useRef(false)
   const [art, setArt] = useState<{ token: string; excerpt?: Excerpt }>()
   const paper = useRef<HTMLTextAreaElement>(null)
   const [text, setText] = useState('')
@@ -500,7 +502,14 @@ export function FileProjectEditorDialog({ showTrigger = true }: { showTrigger?: 
   }
 
   function changeOpen(next: boolean) {
-    if (!next && art) { setArt(undefined); return }
+    if (!next && art) {
+      if (coverDirty.current) {
+        void confirm(t('cover.discard')).then(ok => {
+          if (ok) { coverDirty.current = false; setArt(current => current === art ? undefined : current) }
+        })
+      } else setArt(undefined)
+      return
+    }
     if (!next) {
       if (pending.current) return
       if (dirty) { toast.warning(t('project.fileEditorSaveFirst')); return }
@@ -543,7 +552,8 @@ export function FileProjectEditorDialog({ showTrigger = true }: { showTrigger?: 
           <DialogDescription>{t('project.fileEditorDescription')}</DialogDescription>
         </DialogHeader>
         {art && workspace?.token === art.token && <ArtworkStudio key={art.token} scope={{ token: art.token }}
-          excerpt={art.excerpt} back={() => { setArt(undefined); requestAnimationFrame(() => paper.current?.focus()) }} />}
+          excerpt={art.excerpt} onCoverDirty={value => { coverDirty.current = value }}
+          back={() => { coverDirty.current = false; setArt(undefined); requestAnimationFrame(() => paper.current?.focus()) }} />}
         <div className={art && workspace?.token === art.token ? 'hidden' : 'flex min-h-0 flex-col gap-3 overflow-auto bg-[var(--color-panel)] p-4'} aria-busy={busy}>
           <Button variant="outline" className="w-fit" disabled={busy || dirty} onClick={() => void load()}>{t('project.fileEditorChoose')}</Button>
           {workspace && recovery && (
