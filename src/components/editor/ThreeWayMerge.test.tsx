@@ -3,7 +3,7 @@
  * ThreeWayMerge 弹窗行为回归锁（L1 Task 1 R1）——
  * diff-core 抽取（src/services/diff/paragraph-align.ts）前后，弹窗两个入口共用
  * 的 computeSegments→buildMergeSegments 语义必须字节级等价：本文件在改动前先绿，
- * 组件切换 import 后 4 条仍绿 = 行为零变化证据。
+ * 另覆盖整段替换和对齐占位行的回归。
  */
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest'
 import { createRoot, type Root } from 'react-dom/client'
@@ -44,6 +44,15 @@ describe('ThreeWayMerge 弹窗行为（抽取回归锁 R1）', () => {
     act(() => { findButton(container, '全部修稿').click() })
     act(() => { findButton(container, '完成合并').click() })
     expect(onComplete).toHaveBeenCalledWith('一改\n\n二\n\n三')
+  })
+  it('全文替换的空占位不会向正文首尾添加空行，保留已有换行', () => {
+    const { container, onComplete } = renderMerge('本地原稿', '船已靠岸。\n')
+    act(() => { findButton(container, '全部修稿').click() })
+    act(() => { findButton(container, '完成合并').click() })
+    expect(onComplete).toHaveBeenCalledWith('船已靠岸。\n')
+    act(() => { findButton(container, '全部原稿').click() })
+    act(() => { findButton(container, '完成合并').click() })
+    expect(onComplete).toHaveBeenLastCalledWith('本地原稿')
   })
   it('不动任何 hunk → 完成：onComplete 返回 originalContent', () => {
     const original = '甲\n\n乙\n\n丙'
