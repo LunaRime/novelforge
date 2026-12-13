@@ -158,3 +158,14 @@ export function createFileMemorySource(session: FileSourceSession): MemorySource
     },
   }
 }
+
+/** 文件画册仅通过已激活项目的读取端口解析章号，项目切换后废弃旧结果。 */
+export async function artworkChapter(senderId: number, token: string, number: number) {
+  const session = sessions.get(senderId)
+  if (!session || !token || session.token !== token) throw new Error('invalid')
+  await session.assertCandidate()
+  const stored = await session.repo.readCurrentChapterAt(number)
+  session.assertCurrent()
+  if (sessions.get(senderId) !== session || stored?.chapter.projectId !== session.projectId) throw new Error('invalid')
+  return stored.chapter
+}
