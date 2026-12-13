@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { nextSeat, presentSeats } from '../../src/shared/tavern'
 import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { isCharacterUid, projectChapterCharacterRules } from '../../src/shared/character-planning'
@@ -39,7 +40,7 @@ function withLedger<T>(scope: TavernScope, mode: 'read' | 'write' | 'create', ru
 
 const tones = new Set(['冷酷', '温柔', '热血', '冷静', '傲娇', '幽默', '严肃', '悲伤', '中性'])
 
-async function seatContext(scope: TavernScope, uid: string, chapter: number): Promise<TavernContext> {
+async function seatContext(scope: TavernScope, uid: string, chapter: number, seats?: string[]): Promise<TavernContext> {
   const root = current(scope)
   if (!isCharacterUid(uid) || !Number.isSafeInteger(chapter) || chapter < 1) throw new Error('Invalid tavern seat')
   const card = CharacterRepository.getByUid(uid)
@@ -62,18 +63,32 @@ async function seatContext(scope: TavernScope, uid: string, chapter: number): Pr
     } finally { repo?.close() }
   }
   current(scope)
-  const input = { name, tone, rules, evidence }
+  const cast = seats?.flatMap(id => {
+    const member = CharacterRepository.getByUid(id)
+    return member ? [{ uid: id, name: member.name }] : []
+  })
+  const input = { name, tone, rules, evidence, cast }
   const sourceHash = createHash('sha256').update(JSON.stringify([uid, chapter, identity, input])).digest('hex')
-  return { ...input, sourceHash }
+  return { ...input, uid, sourceHash }
 }
 
 export async function commitTavern(scope: TavernScope, cmd: TavernCommand): Promise<TavernResult> {
   const generate = cmd.type === 'retry' || (cmd.type === 'send' && cmd.modelId !== null)
   let context: TavernContext | undefined
-  if (cmd.type === 'create' || generate || cmd.type === 'answer') {
-    const seat = cmd.type === 'create' ? cmd.setup : withLedger(scope, 'read', ledger => ledger.read(cmd.id))
-    if (!seat) throw new Error('Unknown tavern table')
-    context = await seatContext(scope, seat.characterUid, seat.chapter)
+  if (cmd.type === 'create') {
+    const guests = cmd.setup.guests ?? []
+    current(scope)
+    if (!Array.isArray(guests) || guests.length > 2 || !guests.every(uid => isCharacterUid(uid) && CharacterRepository.getByUid(uid))) {
+      throw new Error('Unknown tavern guest')
+    }
+    context = await seatContext(scope, cmd.setup.characterUid, cmd.setup.chapter)
+  } else if (generate || cmd.type === 'answer') {
+    const table = withLedger(scope, 'read', ledger => ledger.read(cmd.id))
+    if (!table || table.revision !== cmd.revision) throw new Error('Unknown tavern revision')
+    // 回执和重试只能使用已经落盘的席位，不能由渲染端改派收件人。
+    const uid = cmd.type === 'send' ? nextSeat(table, cmd) : table.turns.at(-1)?.responder
+    if (!uid) throw new Error('Missing tavern responder')
+    context = await seatContext(scope, uid, table.chapter, presentSeats(table))
   }
   // 不跨 await 持有写事务。重取连接令牌并在事务里校验回合版本、任务和证据散列。
   const table = withLedger(scope, cmd.type === 'create' ? 'create' : 'write', ledger => ledger.commit(cmd, context))

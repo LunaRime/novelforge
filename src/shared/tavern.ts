@@ -56,6 +56,7 @@ export type TavernCommand =
   | (Cursor & { type: 'skip' | 'close' })
 
 export interface TavernContext {
+  cast?: { uid: string; name: string }[]
   uid?: string
   name: string
   tone: string[]

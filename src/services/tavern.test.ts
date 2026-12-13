@@ -30,3 +30,19 @@ it('换小窗口时按整轮裁剪，当前动作无法装入则拒绝发送且�
   expect(() => tavernRequest(long, context, { ...model, maxInputTokens: 20 })).toThrow()
   expect(long.turns[0].reply).toHaveLength(5000)
 })
+
+it('渡口私语先按席位隔离再压缩，换窗和分支恢复都不会把船主的私语或回复发给护卫', () => {
+  const secret = { ...turn, text: '密信藏在舵下', reply: '暗号是月光', privateTo: 'captain', responder: 'captain' }
+  const branch = { ...table, parentBranchId: 'original', guests: ['guard'], turns: [
+    { ...turn, text: '远处', reply: '水'.repeat(5000) }, secret, turn, { ...table.turns[1], responder: 'guard' },
+  ] }
+  for (const window of [64000, 8192, 64000]) {
+    const request = tavernRequest(branch, { ...context, name: '护卫', uid: 'guard' }, { ...model, contextWindow: window })
+    expect(JSON.stringify(request)).not.toMatch(/密信|月光|captain|original/)
+    expect(JSON.stringify(request)).toContain('开船吗？')
+  }
+  expect(() => tavernRequest(branch, context, model)).toThrow()
+  const own = tavernRequest({ ...branch, turns: [secret, table.turns[1]] }, context, model)
+  expect(JSON.stringify(own)).toContain('密信藏在舵下')
+  expect(JSON.stringify(own)).toContain('暗号是月光')
+})
