@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { commitTavern } from './tavern-controller'
 
 const state = vi.hoisted(() => ({ root: '', token: '', name: '', resolved: '', read: vi.fn(), close: vi.fn() }))
+// 此处只连临时酒馆库。作品库的事务、回执和并发改稿由 draft-write-service.test 覆盖。
+vi.mock('../database', () => ({ getProjectDb: vi.fn() }))
 vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() } }))
 vi.mock('../security/ipc-guard', () => ({ guardedHandle: vi.fn() }))
 vi.mock('../services/project-write-scope', () => ({ captureProjectWriteScope: () => ({ projectPath: state.root, token: state.token }) }))
