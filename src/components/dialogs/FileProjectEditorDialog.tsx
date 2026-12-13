@@ -1,3 +1,4 @@
+import PublicationSubmit from './PublicationSubmit'
 import { handleSaveShortcut } from '../../lib/save-shortcut'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useTranslation } from '../../hooks/useTranslation'
@@ -553,6 +554,7 @@ export function FileProjectEditorDialog({ showTrigger = true }: { showTrigger?: 
             <>
               <p className="truncate text-sm" title={workspace.path}>{workspace.path}</p>
               {workspace.activation && <p className="text-sm">{t('project.fileEditorActivated')}</p>}
+              {workspace.activation && <PublicationSubmit key={workspace.token} scope={{ token: workspace.token }} disabled={busy || dirty} />}
               {workspace.activation && <StoryMemoryLedgerPanel scopeKey={workspace.token} fileToken={workspace.token} disabled={busy || dirty} />}
               {workspace.activation && <EvidenceIndexPanel fileToken={workspace.token} disabled={busy || dirty} />}
               {workspace.activation && <ExperienceLearningPanel scope="project" scopeKey={workspace.token} fileToken={workspace.token} disabled={busy || dirty} />}

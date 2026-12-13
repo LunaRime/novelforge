@@ -16,6 +16,8 @@ export interface MemorySourceReader {
   /** 持来源锁复核后提交，撤回回执使用空文本，旧回执不调用回调。 */
   commitIfCurrent<T>(change: MemorySourceChange, commit: (text: string) => T): Promise<T | null>
   reconcile(after?: number, limit?: number): Promise<{ next: number | null }>
+  /** 投稿标题由对应项目存储读取，禁止从文件名推断。 */
+  publicationTitle?(chapter: number): Promise<string | null | undefined>
   volumeRanges?(): { number: number; start: number; end: number }[]
   characterIdentities?(): MemoryCharacterIdentity[]
 }

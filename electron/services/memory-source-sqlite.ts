@@ -90,6 +90,7 @@ export function captureSqliteMemorySource(create = false): MemorySourceReader | 
         WHERE chapter_end>0 ORDER BY volume_number`).all() as { number: number; start: number; end: number }[]
     },
     characterIdentities() { requireCurrent(); return readMemoryCharacterIdentities(db) },
+    async publicationTitle(number) { return readAcceptedDraft(db, number)?.title },
     async readCurrent(change) { return readCurrent(change) },
     async commitIfCurrent(change, commit) {
       return db.transaction(() => {

@@ -193,6 +193,7 @@ export const IPC_CHANNEL_POLICY: Record<InvokeChannel, ChannelPolicy> = {
   'db:project-core-get': { authority: 'read-project' },
   'db:project-core-update': { authority: 'write-project' },
   'db:publication-delete': { authority: 'destructive' },
+  'sites:submit': { authority: 'network-secret' },
   'sites:pull': { authority: 'network-secret' },
   'sites:monitor': { authority: 'write-project' },
   'db:publication-list': { authority: 'read-project' },

@@ -53,3 +53,21 @@ it('番茄与阅文同号隔离，长编号不丢精度，不请求平台、不�
   expect(() => domesticCatalog({ ...data, site: 'fanqie', work: '123', chapters: [...data.chapters, ...data.chapters] })).toThrow()
   expect(read).not.toHaveBeenCalled()
 })
+
+it('投稿必须有对应权限，按原文、账号、分类、文章号和操作标识核实回执', async () => {
+  const input = { address: 'https://example.org', username: 'author', password: 'fixture', category: 9 }
+  const user = { id: 8, name: '作者', capabilities: { edit_posts: true } }
+  read.mockResolvedValueOnce(response(user))
+  await expect(connectWordPress(input, 'publish')).rejects.toThrow('permission')
+  read.mockResolvedValueOnce(response(user)).mockResolvedValueOnce(response({ id: 9, name: '作品' }))
+  const client = await connectWordPress(input, 'pending')
+  const post = { id: 10, author: 8, categories: [9], title: { raw: '江湖' }, content: { raw: '风' }, slug: 'nf-1', status: 'pending' }
+  const expected = { title: '江湖', slug: 'nf-1', hash: (await import('./publication-shelf')).digest('风') }
+  read.mockResolvedValueOnce(response(post))
+  expect(await client.article(expected, undefined, { text: '风', beforeSend: vi.fn() })).toEqual({ remote: 10, state: 'pending' })
+  expect(JSON.parse(read.mock.calls[3][2]!.json)).toMatchObject({ author: 8, status: 'pending', categories: [9] })
+  for (const change of [{ id: 11 }, { author: 9 }, { categories: [1] }, { slug: 'other' }, { content: { raw: '雨' } }]) {
+    read.mockResolvedValueOnce(response({ ...post, ...change }))
+    await expect(client.article(expected, 10)).rejects.toThrow('identity')
+  }
+})

@@ -111,6 +111,11 @@ export function createFileMemorySource(session: FileSourceSession): MemorySource
         FROM volumes WHERE chapter_end>0 ORDER BY volume_number`).all() as { number: number; start: number; end: number }[])
     },
     characterIdentities() { return withJournal((_journal, db) => readMemoryCharacterIdentities(db)) },
+    async publicationTitle(number) {
+      await session.assertCandidate()
+      session.assertCurrent()
+      return (await repo.readCurrentChapterAt(number))?.chapter.title
+    },
     readCurrent: change => readCurrent(change),
     async commitIfCurrent(change, commit) {
       return repo.withCommitLock(async () => {
