@@ -106,3 +106,36 @@ it('未匹配的旧角色必须手动选卡，不自动绑定第一人', async (
   expect(button(t('tavern.create')).disabled).toBe(true)
   expect(commands).toHaveLength(0)
 })
+
+it('两个走向分别选句，过期预览需确认最新基线，脏草稿不能提交', async () => {
+  const { TavernTransferPanel } = await import('./TavernTransferPanel')
+  const make = (id: string) => ({ id, chapter: 28, closed: true,
+    turns: [{ id, seq: 1, text: id, speaker: id, status: 'skipped' }] }) as unknown as TavernTable
+  const scope = { projectPath: '/book', writeToken: 'conn' }
+  const draft = { id: 5, version: 2, content: '旧稿', updatedAt: 10, contentHash: 'old' }
+  let reads = 0
+  mocks.invoke.mockImplementation(async channel => {
+    if (channel === 'db:draft-list') return [draft]
+    if (channel === 'db:draft-get-full') return ++reads === 1 ? draft : { ...draft, updatedAt: 11, content: '新稿', contentHash: 'new' }
+    if (channel === 'tavern:history') return []
+    if (channel === 'tavern:transfer') return null
+    throw new Error('unexpected')
+  })
+  await act(async () => root.render(<TavernTransferPanel table={make('child')} parent={make('parent')} scope={scope} back={vi.fn()} />))
+  for (const box of host.querySelectorAll<HTMLInputElement>('input[type=checkbox]')) act(() => box.click())
+  await act(async () => button(t('editor.draft') + ' #5 · v2').click())
+  const submit = () => button(t('tavern.proposal'))
+  await act(async () => submit().click())
+  expect(mocks.invoke).toHaveBeenLastCalledWith('db:draft-get-full', 5)
+  expect(mocks.invoke).toHaveBeenCalledWith('tavern:transfer', scope, expect.objectContaining({ excerpt: 'child', keys: ['child/text'] }))
+  expect(submit().disabled).toBe(true)
+  act(() => button(t('tavern.latest')).click())
+  act(() => button(t('tavern.useExcerpt')).click())
+  await act(async () => submit().click())
+  expect(mocks.invoke).toHaveBeenCalledWith('tavern:transfer', scope, expect.objectContaining({
+    excerpt: 'parent', target: { draftId: 5, expectedUpdatedAt: 11, expectedHash: 'new' },
+  }))
+  act(() => button(t('tavern.latest')).click())
+  act(() => useEditorStore.getState().openFile({ id: 'doc:5', docId: 5, type: 'chapter', name: '新稿', dirty: true }))
+  expect(submit().disabled).toBe(true)
+})

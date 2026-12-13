@@ -46,6 +46,10 @@ it('keeps save available and runs the same version actions from the overflow', a
     act(() => trigger?.click())
     const busy = host.querySelector(`[id="${trigger?.getAttribute('aria-controls')}"]`)
     expect(button(t('editor.finalizeBtn'), busy!)?.disabled).toBe(true)
+    const pending = [{ id: 8 }, { id: 12 }] as EditorToolbarProps['pendingRevisions']
+    await act(async () => root.render(<EditorToolbar {...props} pendingRevisions={pending} />))
+    act(() => button(t('editor.pendingMergeBtn').replace('{n}', '2') + ' #12', busy!)!.click())
+    expect(props.onOpenRevision).toHaveBeenCalledWith(pending[1])
   } finally {
     act(() => root.unmount())
     host.remove()
