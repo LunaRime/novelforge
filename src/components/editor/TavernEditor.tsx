@@ -9,6 +9,7 @@ import type { TavernCommand, TavernKind, TavernLobby, TavernScope, TavernTable }
 import { useEditorStore, type EditorTab } from '../../stores/editor-store'
 import { useLLMStore } from '../../stores/llm-store'
 import { useProjectStore } from '../../stores/project-store'
+import { TavernTransferPanel } from './TavernTransferPanel'
 import { Button } from '../ui/Button'
 import { Input } from '../ui/Input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/Select'
@@ -44,6 +45,7 @@ function Scene({ tab, projectName, scope }: { tab: EditorTab; projectName: strin
   const [parent, setParent] = useState<TavernTable>()
   const [kind, setKind] = useState<TavernKind>('speech')
   const [text, setText] = useState(tab.tavern?.draft ?? '')
+  const [transfer, setTransfer] = useState(false)
   const [busy, setBusy] = useState(true)
   const [generating, setGenerating] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -188,6 +190,7 @@ function Scene({ tab, projectName, scope }: { tab: EditorTab; projectName: strin
   const next = table && !staleTarget && (pending ? table.turns.at(-1)?.responder ?? table.characterUid : nextSeat(table, action))
   const name = next && seatName(next)
   const send = (modelId: string | null) => void perform({ ...action, modelId })
+  if (transfer && table) return <TavernTransferPanel table={table} parent={parent} scope={scope} back={() => setTransfer(false)} />
   const point = parent?.turns.find(turn => turn.id === table?.forkEventId)
   return (
     <section className="h-full overflow-auto bg-[var(--color-editor-bg)] text-sm text-[var(--color-text)]">
@@ -256,6 +259,8 @@ function Scene({ tab, projectName, scope }: { tab: EditorTab; projectName: strin
               {' · '}{table.author} ↔ {seats.map(label).join(' / ')}{' · '}
               {t('tavern.calls').replace('{used}', String(table.calls)).replace('{limit}', String(table.budget))}</p>
             <p className="whitespace-pre-wrap">{table.goal}</p>
+            {table.turns.length > 0 && <Button className="justify-self-start" variant="outline" disabled={busy}
+              onClick={() => setTransfer(true)}>{t('tavern.transfer')}</Button>}
             {parent && point && <details>
               <summary className="cursor-pointer">{t('tavern.compare')} · {point.seq}</summary>
               <div className="grid max-h-48 grid-cols-2 gap-3 overflow-auto text-xs">
