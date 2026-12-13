@@ -86,6 +86,26 @@ export default function App() {
   const currentProject = useProjectStore((s) => s.currentProject)
   // 订阅 locale 只为让下面那个「窗口标题」effect 在**切语言时重跑**（回落标题是本地化的）
   const { locale } = useTranslation()
+  const projectPath = currentProject?.path
+  const writeToken = currentProject?.writeToken
+  useEffect(() => {
+    if (!projectPath || !writeToken) return
+    let active = true
+    let running = false
+    // 始终按持久化的到期时间补查，休眠或退出期间不堆积轮次。
+    const poll = async () => {
+      if (running) return
+      running = true
+      try {
+        const result = await ipc.invoke('sites:monitor', { projectPath, writeToken }, { type: 'poll' })
+        if (active) for (const name of result.notices ?? []) toast.info(t('sites.updated') + ' · ' + name)
+      } catch { /* 切换作品时旧令牌会失效，不向新作品发送通知。 */ }
+      finally { running = false }
+    }
+    void poll()
+    const timer = window.setInterval(() => void poll(), 60000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [projectPath, writeToken])
   const readingMode = useLayoutStore(s => s.readingMode)
 
   // 窗口标题 = 「项目名 — NovelForge」（无项目回落应用标题）。见 lib/window-title 的说明：
