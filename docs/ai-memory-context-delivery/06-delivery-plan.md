@@ -542,7 +542,7 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 
 - [x] N1 手动资料兼容、Atom 与小説家になろう作品级只读订阅。固定响应验收通过，公网联调限制见下方 × 记录。
 - [x] N2 授权批量拉取、续传、来源版本和冲突比较。含番茄小说与阅文作家助手人工交接，真实账号联调限制见下方 × 记录。
-- [ ] N3 自有站投稿、掉线对账与人工稿包交接。
+- [x] N3 自有站投稿、掉线对账与人工稿包交接。
 
 - [x] N1 手动兼容与基线。原表继续保存正文、相似度和审计结果，独立 sites.db v1 按原章号和 SHA-256 校验 manual 映射，不补造远端身份。三项 SQLite 契约覆盖重复迁移、错项目拒绝、同时间戳多章、旧章改名、缺项恢复、迟到响应、摘要隔离与 N 码元数据。
 
@@ -595,6 +595,11 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 
 - [x] N3.5 Windows 生产实窗复验两站人工稿包、退稿及提案。标准解压逐项复核三章 SHA-256。模拟 WordPress 草稿、送审掉线、文章号核对及公开通过。应用与 core 类型检查、零警告 Lint、边界、生产构建、构建契约及 119 项存储契约通过。全量 4,489 项通过，2 项跳过，另复验 ZIP 回归。两个清单无变化。[验收记录](10-novel-site-connectors.md#n3-投稿与人工交接验收)
 - **×** N3 未使用真实作者账号，国内站点按人工交接验收。修订提案为回执内的修订说明，需由作者编辑后重新定稿。
+
+- [x] [PR #83](https://github.com/LunaRime/novelforge/pull/83) 的 `d77db311e18bd0093fcf78238b254c0b48c36cc6` 复跑全量 4,489 项通过、2 项跳过。[三平台 CI](https://github.com/LunaRime/novelforge/actions/runs/49128770063) 和 [CodeQL 三项分析](https://github.com/LunaRime/novelforge/actions/runs/49128767156) 通过，PR 开放扫描告警 0。六次模块提交合并为 `949e64f`，主目录快进同步，31 个文件变更及完整文件树与受检分支一致。
+
+- **×** 主分支首轮 Ubuntu 测试在 `LearningExperimentSection.test.tsx` 结束时出现 React 调度器访问 `window` 的未捕获异常。该文件未改动，本地定向 2 项通过，同一 SHA 重跑 Ubuntu 成功。未调低门禁，未改动无关组件。
+- [x] 主分支 `949e64ffc4a28d78d5d656daa4e1107a7ba454f9` 的 [push CI](https://github.com/LunaRime/novelforge/actions/runs/49129188691) 和 [CodeQL](https://github.com/LunaRime/novelforge/actions/runs/49129187569) 均通过。83 条既有开放扫描告警均在本次改动文件之外。
 
 ### I：作品画册（7–12 人日）
 
