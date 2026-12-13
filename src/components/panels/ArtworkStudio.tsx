@@ -1,3 +1,4 @@
+import CoverEditor from './CoverEditor'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useTranslation } from '../../hooks/useTranslation'
 import { ipc } from '../../services/ipc-client'
@@ -10,7 +11,7 @@ import { confirm } from '../ui/Confirm'
 import { Textarea } from '../ui/Textarea'
 import { toast } from '../ui/Toast'
 
-type Props = { scope: ArtScope; excerpt?: Excerpt; back: () => void }
+type Props = { scope: ArtScope; excerpt?: Excerpt; back: () => void; onCoverDirty?: (dirty: boolean) => void }
 const clock = () => performance.now()
 
 /** 画册在工作区中央切换，稿纸保持挂载，避免重建 CodeMirror 历史。 */
@@ -28,8 +29,10 @@ export function ArtworkWorkspace({ children }: { children: React.ReactNode }) {
   </>
 }
 
-export default function ArtworkStudio({ scope, excerpt, back }: Props) {
+export default function ArtworkStudio({ scope, excerpt, back, onCoverDirty }: Props) {
   const { t } = useTranslation()
+  const [coverOpen, setCoverOpen] = useState(false)
+  const [coverDirty, setCoverDirty] = useState(false)
   const [jobs, setJobs] = useState<ArtJob[]>([])
   const [models, setModels] = useState<string[]>([])
   const [model, setModel] = useState('')
@@ -94,16 +97,23 @@ export default function ArtworkStudio({ scope, excerpt, back }: Props) {
     finally { lock.current = false; setBusy(false) }
   }
 
+  async function returnToPaper() {
+    if (!coverDirty || await confirm(t('cover.discard'))) back()
+  }
   async function create() {
     if (!await confirm(t('art.confirm') + '\n' + model + ' · 512 × 768\n' + prompt)) return
     await run({ op: 'create', id: crypto.randomUUID(), prompt, model, excerpt })
   }
   return <section className="flex h-full min-h-0 min-w-0 flex-col bg-[var(--color-panel)] [&_button]:h-auto [&_button]:min-h-8 [&_button]:max-w-full [&_button]:whitespace-normal" aria-label={t('art.title')}>
     <div className="flex shrink-0 flex-wrap gap-1 border-b border-[var(--color-border)] p-2" role="tablist">
-      <Button type="button" role="tab" aria-selected={false} variant="ghost" onClick={back}>{t('art.back')}</Button>
-      <Button type="button" role="tab" aria-selected active variant="ghost">{t('art.title')}</Button>
+      <Button type="button" role="tab" aria-selected={false} variant="ghost" onClick={() => void returnToPaper()}>{t('art.back')}</Button>
+      <Button type="button" role="tab" aria-selected={!coverOpen} active={!coverOpen} variant="ghost" onClick={() => setCoverOpen(false)}>{t('art.title')}</Button>
+      <Button type="button" role="tab" aria-selected={coverOpen} active={coverOpen} variant="ghost" onClick={() => setCoverOpen(true)}>{t('cover.tab')}</Button>
     </div>
-    <div role="tabpanel" className="min-h-0 overflow-auto p-4 text-sm [overflow-wrap:anywhere]">
+    <div hidden={!coverOpen} role="tabpanel" className="@container min-h-0 overflow-auto p-4 text-sm [overflow-wrap:anywhere]">
+      <CoverEditor scope={scope} jobs={jobs} onDirty={dirty => { setCoverDirty(dirty); onCoverDirty?.(dirty) }} />
+    </div>
+    <div hidden={coverOpen} role="tabpanel" className="min-h-0 overflow-auto p-4 text-sm [overflow-wrap:anywhere]">
       <div className="mx-auto grid max-w-4xl grid-cols-1 gap-4">
         {excerpt && <blockquote className="max-h-32 overflow-auto border-l-2 border-[var(--color-border)] pl-3">
           <strong>{t(excerpt.dirty ? 'art.snapshot' : 'art.source')} · {excerpt.chapter}</strong>
@@ -114,6 +124,8 @@ export default function ArtworkStudio({ scope, excerpt, back }: Props) {
           <p className="text-[var(--color-text-muted)]">{t('art.hint')}</p>
           {(excerpt?.quote.length ?? 0) > 4000 && <p role="alert">{t('art.long')}</p>}
           <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" variant="outline" disabled={prompt.includes(t('cover.brief'))}
+              onClick={() => setPrompt([prompt, t('cover.brief')].filter(Boolean).join('\n'))}>{t('cover.template')}</Button>
             <Button type="button" variant="outline" onClick={() => void run({ op: 'models' })}>{t('art.models')}</Button>
             {models.length > 0 && <select aria-label={t('art.models')} className="min-w-0 max-w-full rounded border bg-[var(--color-editor-bg)] p-2"
               value={model} onChange={e => setModel(e.target.value)}>

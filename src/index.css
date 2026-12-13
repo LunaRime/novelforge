@@ -153,6 +153,10 @@
   /* 浅色配色同时可用于独立的主题预览，其他主题也按各自的类名作用于局部。 */
   .light,
   :root {
+    /* 封面是交付物，文字和透明底图的衬色不随工作台主题变化。 */
+    --color-cover-light: white;
+    --color-cover-dark: black;
+
     /* 浅色主题以定稿 Logo 的苔绿、棉纸和麦金为色彩来源。 */
     --color-workbench-spine: #405c47;
     --color-workbench-spine-text: #fffefa;
