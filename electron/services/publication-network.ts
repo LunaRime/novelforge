@@ -1,5 +1,5 @@
 import { resolve4 } from 'node:dns/promises'
-import { get } from 'node:https'
+import { request as httpsRequest } from 'node:https'
 import { BlockList, isIPv4 } from 'node:net'
 import type { SiteIssue } from '../../src/shared/publication-sites'
 import { parseSite, resolveSite } from './publication-feed'
@@ -49,7 +49,7 @@ function validator(value?: string) {
 }
 
 /** 只连接已校验的公网 IPv4，TLS 及 Host 保留原域名。不跟随重定向，不带 Cookie。仅自有站显式验证时使用会话认证。 */
-async function request(url: URL, saved: Validators, authorization?: string) {
+async function request(url: URL, saved: Validators, authorization?: string, post?: { json: string; beforeSend: () => void }) {
   if (isIPv4(url.hostname) || url.hostname.endsWith('.') || url.hostname.endsWith('.local')) throw new SiteFailure('invalid')
   const signal = AbortSignal.timeout(15000)
   const ips = await Promise.race([resolve4(url.hostname), new Promise<never>((_, reject) =>
@@ -62,11 +62,16 @@ async function request(url: URL, saved: Validators, authorization?: string) {
   if (tag) headers['If-None-Match'] = tag
   if (date) headers['If-Modified-Since'] = date
   return new Promise<{ text: string; validators: Validators; pages: number } | null>((resolve, reject) => {
-    const req = get({ hostname: ips[0], servername: url.hostname, path: url.pathname + url.search, agent: false, signal, headers }, res => {
+    if (post) {
+      headers['Content-Type'] = 'application/json; charset=utf-8'
+      headers['Content-Length'] = String(Buffer.byteLength(post.json))
+      post.beforeSend()
+    }
+    const req = httpsRequest({ method: post ? 'POST' : 'GET', hostname: ips[0], servername: url.hostname, path: url.pathname + url.search, agent: false, signal, headers }, res => {
       const status = res.statusCode
       res.on('error', reject)
       if (status === 304 && (tag || date)) { res.destroy(); resolve(null); return }
-      if (status !== 200 || (res.headers['content-encoding'] && res.headers['content-encoding'] !== 'identity')) {
+      if ((status !== 200 && !(post && status === 201)) || (res.headers['content-encoding'] && res.headers['content-encoding'] !== 'identity')) {
         res.destroy()
         if (status === 429 || status === 503) reject(new SiteFailure('limited', retryTime(res.headers['retry-after'], Date.now())))
         else reject(new SiteFailure(status === 401 || status === 403 ? 'permission' : 'network'))
@@ -84,17 +89,19 @@ async function request(url: URL, saved: Validators, authorization?: string) {
       } }))
     })
     req.on('error', reject)
+    req.end(post?.json)
   })
 }
 
-/** 拉取只允许固定站点。请求间隔在主进程等待，服务端要求长时间退避时把水位交回任务。 */
-export async function readSource(url: URL, auth?: { origin: string; header: string }) {
+/** 投稿只允许已授权站点的文章接口。请求间隔在主进程等待，服务端要求长时间退避时把水位交回任务。 */
+export async function readSource(url: URL, auth?: { origin: string; header: string }, post?: { json: string; beforeSend: () => void }) {
+  if (post && (!auth || !/^\/wp-json\/wp\/v2\/posts(?:\/[1-9]\d*)?$/.test(url.pathname))) throw new SiteFailure('invalid')
   if (url.protocol !== 'https:' || url.username || url.password || url.port || (auth && auth.origin !== url.origin)) {
     throw new SiteFailure('invalid')
   }
   const wait = (waits.get(url.hostname) ?? 0) - Date.now()
   if (wait > 0 && wait <= 3000) await new Promise(resolve => setTimeout(resolve, wait + 10))
-  const result = await atSite(url.hostname, () => request(url, {}, auth?.header))
+  const result = await atSite(url.hostname, () => request(url, {}, auth?.header, post))
   if (!result) throw new SiteFailure('network')
   return result
 }

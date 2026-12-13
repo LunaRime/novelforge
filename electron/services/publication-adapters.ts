@@ -63,20 +63,22 @@ function label(value: unknown) {
 }
 
 /** 应用密码只在本次连接闭包内使用。站点、账号和作品专属分类共同确定来源身份。 */
-export async function connectWordPress(input: { address: string; username: string; password: string; category: number }) {
+export async function connectWordPress(input: { address: string; username: string; password: string; category: number }, action?: 'draft' | 'pending' | 'publish') {
   const { endpoint, ncode } = resolveSite(input.address)
   if (ncode || endpoint.pathname !== '/' || !input.username.trim() || input.username.includes(':') || !input.password
     || input.username.length > 256 || input.password.length > 512) throw new SiteFailure('invalid')
   const category = positive(input.category)
   const origin = endpoint.origin
   const header = 'Basic ' + Buffer.from(input.username.trim() + ':' + input.password).toString('base64')
-  const call = async (path: string, params: Record<string, string>) => {
+  const call = async (path: string, params: Record<string, string>, post?: { json: string; beforeSend: () => void }) => {
     const url = new URL('/wp-json/wp/v2/' + path, origin)
     url.search = new URLSearchParams(params).toString()
-    const response = await readSource(url, { origin, header })
+    const response = await readSource(url, { origin, header }, post)
     return { data: JSON.parse(response.text), pages: response.pages }
   }
-  const user = (await call('users/me', { _fields: 'id,name' })).data
+  const user = (await call('users/me', action ? { context: 'edit', _fields: 'id,name,capabilities' } : { _fields: 'id,name' })).data
+  if (action && (!['draft', 'pending', 'publish'].includes(action) || user.capabilities?.edit_posts !== true
+    || (action === 'publish' && user.capabilities.publish_posts !== true))) throw new SiteFailure('permission')
   const account = positive(user.id)
   const group = (await call('categories/' + category, { _fields: 'id,name' })).data
   if (group.id !== category) throw new SiteFailure('identity')
@@ -93,6 +95,20 @@ export async function connectWordPress(input: { address: string; username: strin
   }
   return {
     book,
+    /** 对账读取编辑态原文，不能凭标题或公开渲染结果认领文章。 */
+    async article(expected: { title: string; hash: string; slug: string }, remote?: number,
+      send?: { text: string; beforeSend: () => void }) {
+      if (!action || (!send && !remote)) throw new SiteFailure('permission')
+      const path = remote === undefined ? 'posts' : 'posts/' + positive(remote)
+      const { data } = await call(path, { context: 'edit', _fields: 'id,author,categories,status,title,content,slug' },
+        send && { beforeSend: send.beforeSend, json: JSON.stringify({ title: expected.title, content: send.text,
+          slug: expected.slug, categories: [category], status: action, author: account }) })
+      if ((remote && data.id !== remote) || data.author !== account || !Array.isArray(data.categories)
+        || !data.categories.includes(category) || data.slug !== expected.slug || data.title?.raw !== expected.title
+        || typeof data.content?.raw !== 'string' || digest(data.content.raw) !== expected.hash
+        || (data.status !== 'draft' && data.status !== 'pending' && data.status !== 'publish')) throw new SiteFailure('identity')
+      return { remote: positive(data.id), state: data.status as 'draft' | 'pending' | 'publish' }
+    },
     async page(page: number) {
       const { data, pages } = await call('posts', { ...filter, page: String(positive(page)), per_page: '100', _fields: fields })
       if (!Array.isArray(data) || !Number.isSafeInteger(pages) || pages < 0 || pages > 1000 || data.length > 100) throw new SiteFailure('invalid')
