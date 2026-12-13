@@ -26,7 +26,21 @@ it('本地文件头保留附加字段长度，解压器能按头部定位两个�
       offset = dataStart + bytes.readUInt32LE(offset + 18)
       expect(inflateRawSync(bytes.subarray(dataStart, offset)).toString('utf8')).toBe(content)
     }
-    expect(bytes.readUInt32LE(offset)).toBe(0x02014b50)
+    // Windows 解压工具从中央目录反查本地头，顺序扫描无法发现目录偏移被覆盖。
+    let cursor = bytes.readUInt32LE(bytes.length - 6)
+    expect(cursor).toBe(offset)
+    for (const [name, content] of expected) {
+      expect(bytes.readUInt32LE(cursor)).toBe(0x02014b50)
+      const local = bytes.readUInt32LE(cursor + 42)
+      expect(bytes.readUInt32LE(local)).toBe(0x04034b50)
+      const size = bytes.readUInt16LE(cursor + 28)
+      expect(bytes.subarray(cursor + 46, cursor + 46 + size).toString()).toBe(name)
+      const start = local + 30 + size
+      expect(inflateRawSync(bytes.subarray(start, start + bytes.readUInt32LE(cursor + 20))).toString()).toBe(content)
+      cursor += 46 + size
+    }
+    expect(cursor).toBe(bytes.length - 22)
+    await expect(zip.writeToFile(target, true)).rejects.toMatchObject({ code: 'EEXIST' })
   } finally {
     await fs.rm(target, { force: true })
     await fs.rmdir(directory)

@@ -70,7 +70,7 @@ export class ZipWriter {
       centralHeader.writeUInt16LE(0, pos); pos += 2            // disk number start
       centralHeader.writeUInt16LE(0, pos); pos += 2            // internal file attributes
       centralHeader.writeUInt32LE(0, pos); pos += 4            // external file attributes
-      centralHeader.writeUInt32LE(localOffset, pos)            // relative offset of local header
+      centralHeader.writeUInt32LE(localOffset, pos); pos += 4  // 跳过本地文件头偏移量，防止文件名覆盖偏移字段
       nameBuffer.copy(centralHeader, pos)
 
       centralHeaders.push(centralHeader)
