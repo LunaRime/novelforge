@@ -22,7 +22,9 @@ const actions: WPAction[] = ['draft', 'pending', 'publish']
 
 function targetOf(client: Client) {
   const book = client.book
-  return [book.address, book.author, book.title, book.work, book.key].join(' · ')
+  // 昵称与分类标题可修改，回执身份只使用站点和稳定编号。
+  if (book.binding.kind !== 'wordpress') throw new Error('identity')
+  return [book.address, '#' + book.binding.account, '#' + book.work].join(' · ')
 }
 
 // 纯文本按段落转义，防止正文里的 HTML 和短代码在站点执行。
@@ -53,11 +55,12 @@ async function execute(sender: number, scope: SubmissionScope, cmd: SubmissionCo
   if ('token' in scope) {
     if (!scope.token || typeof scope.token !== 'string') throw new Error('scope')
   } else currentSiteProject(scope)
-  const reader = 'token' in scope ? captureFileMemorySource(sender, scope.token, true) : captureSqliteMemorySource(true)
-  if (!reader) throw new Error('changed')
+  const sourceReader = 'token' in scope ? captureFileMemorySource(sender, scope.token, true) : captureSqliteMemorySource(true)
+  if (!sourceReader) throw new Error('changed')
+  const reader = sourceReader
   const { connectionToken: connection, projectId } = reader.scope()
   function ledger<T>(run: (store: Ledger) => T) {
-    return accessSitesAt(reader!.projectPath, () => reader!.scope().projectId, true, db => run(db.outbox))!
+    return accessSitesAt(reader.projectPath, () => reader.scope().projectId, true, db => run(db.outbox))!
   }
   const done = (): SubmissionResult => ({ ok: true, history: ledger(store => store.history()) })
   if (cmd.op === 'history') return done()
@@ -111,8 +114,8 @@ async function execute(sender: number, scope: SubmissionScope, cmd: SubmissionCo
       const index = items.findIndex(i => i.receipt.id === cmd.id)
       if (index < 0) throw new Error('invalid')
       const receipts = items.map(i => i.receipt)
-      async function validate(item: Item) {
-        if (!await reader!.readCurrent(item.change)) throw new Error('changed')
+      const validate = async (item: Item) => {
+        if (previews.get(sender) !== batch || !await reader.readCurrent(item.change)) throw new Error('changed')
       }
       if (!client) {
         const choice = await dialog.showSaveDialog({ defaultPath: 'NovelForge.zip', filters: [{ name: 'ZIP', extensions: ['zip'] }] })
@@ -148,12 +151,16 @@ async function execute(sender: number, scope: SubmissionScope, cmd: SubmissionCo
       const existing = related.find(other => other?.remote)
       if (existing?.remote) {
         const actual = await client.article(expected, existing.remote)
-        if (actions.indexOf(actual.state) >= actions.indexOf(r.action as WPAction)) throw new Error('check')
+        if (actual.state === r.action) {
+          ledger(s => s.append({ ...r, ...actual }))
+          return done()
+        }
+        if (actions.indexOf(actual.state) > actions.indexOf(r.action as WPAction)) throw new Error('check')
       }
       await validate(item)
       const result = await client.article(expected, existing?.remote, { text: item.text, async beforeSend() {
         await validate(item)
-        if (previews.get(sender) !== batch || !ledger(s => s.claim(r, cmd.retry === true))) throw new Error('changed')
+        if (previews.get(sender) !== batch || Date.now() >= batch.expires || !ledger(s => s.claim(r, cmd.retry === true))) throw new Error('changed')
       } })
       ledger(s => s.append({ ...r, ...result }))
       if (result.state !== r.action) throw new Error('check')
@@ -162,7 +169,7 @@ async function execute(sender: number, scope: SubmissionScope, cmd: SubmissionCo
     const old = ledger(s => s.latest(cmd.id))
     if (!old) throw new Error('missing')
     if (cmd.op === 'verify' && old.action !== 'exported') {
-      if (!Number.isSafeInteger(cmd.remote) || cmd.remote <= 0 || (old.remote && old.remote !== cmd.remote)) throw new Error('remote')
+      if (old.state === 'queued' || old.state === 'returned' || !Number.isSafeInteger(cmd.remote) || cmd.remote <= 0 || (old.remote && old.remote !== cmd.remote)) throw new Error('remote')
       const client = await connectWordPress(cmd.destination, 'draft')
       if (old.target !== targetOf(client)) throw new Error('target')
       const result = await client.article({ ...old, slug: slugOf(old) }, cmd.remote)

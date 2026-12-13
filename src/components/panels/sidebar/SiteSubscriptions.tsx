@@ -1,3 +1,4 @@
+import PublicationSubmit from '../../dialogs/PublicationSubmit'
 import PublicationPull from './PublicationPull'
 import { useEffect, useState } from 'react'
 import { useTranslation } from '../../../hooks/useTranslation'
@@ -20,6 +21,7 @@ export default function SiteSubscriptions({ projectPath }: { projectPath: string
   return <>
     <Button variant="ghost" onClick={() => setOpen(true)}>{t('sites.sites')}</Button>
     <Button className="h-auto max-w-full whitespace-normal" variant="ghost" onClick={() => setPull(true)}>{t('pull.title')}</Button>
+    <PublicationSubmit key={'submit-' + project.writeToken} scope={{ projectPath, writeToken: project.writeToken }} />
     {pull && <PublicationPull key={project.writeToken} scope={{ projectPath, writeToken: project.writeToken }}
       name={project.name} close={() => setPull(false)} />}
     {open && <SiteDialog key={project.writeToken} scope={{ projectPath, writeToken: project.writeToken }}

@@ -1,3 +1,4 @@
+import { submissionLedger } from './publication-outbox'
 import { digest, sourceShelf } from './publication-shelf'
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
@@ -6,7 +7,6 @@ import type { SiteSnapshot, Subscription } from '../../src/shared/publication-si
 
 export type SiteState = Subscription & { etag?: string; modified?: string; failures: number; revision: number }
 export const interval = 30 * 60_000
-import { submissionLedger } from './publication-outbox'
 export { digest }
 
 /** 作品库继续负责手动导入和审计。独立库只同步 manual 映射及散列，不再复制整部正文。 */
