@@ -7,6 +7,9 @@ import { readSite, SiteFailure } from '../services/publication-network'
 import { parseSite, resolveSite } from '../services/publication-feed'
 
 const state = vi.hoisted(() => ({ root: '', token: '' }))
+// 此处使用临时来源库。作品正文和修稿事务在 draft-write-service.test 中单独验证。
+vi.mock('../repositories/draft-repository', () => ({ DraftRepository: {} }))
+vi.mock('../repositories/revision-repository', () => ({ RevisionRepository: {} }))
 vi.mock('electron', () => ({ app: { getPath: () => state.root } }))
 vi.mock('../security/ipc-guard', () => ({ guardedHandle: vi.fn() }))
 vi.mock('../services/project-write-scope', () => ({ captureProjectWriteScope: () => ({ projectPath: state.root, token: state.token }) }))
@@ -79,4 +82,31 @@ it('手动与自动刷新重叠时只请求一次，保留先发检查的更新'
   finish(feed(5))
   expect((await pending).notices).toEqual(['书'])
   expect(readSite).toHaveBeenCalledTimes(2)
+})
+
+it('番茄单章和阅文稿包以同号分站建档，重开须重新核对稿件才能续传', async () => {
+  const { pullCommand } = await import('./publication-pull-controller')
+  const scope = { projectPath: state.root, writeToken: state.token }
+  const manual = { type: 'manual', site: 'fanqie', status: 'published', work: '7777777777777777777',
+    title: '渡口', author: '甲', chapters: Array.from({ length: 51 }, (_, i) => ({
+      number: i + 1, title: '章', content: '章节' + i,
+    })) } as const
+  const { catalog, session } = await pullCommand(scope, manual)
+  const start = await pullCommand(scope, { type: 'start', session: session!, approved: true, ids: catalog!.chapters.map(c => c.id) })
+  const id = start.job!.id
+  expect((await pullCommand(scope, { type: 'step', id, session })).job?.cursor).toBe(50)
+  state.token = scope.writeToken = 'again'
+  expect((await pullCommand(scope, { type: 'step', id, session })).issue).toBe('permission')
+  const other = await pullCommand(scope, { ...manual, site: 'yuewen' })
+  expect((await pullCommand(scope, { type: 'step', id, session: other.session })).issue).toBe('identity')
+  const yue = await pullCommand(scope, { type: 'start', session: other.session!, approved: true, ids: ['1'] })
+  await pullCommand(scope, { type: 'step', id: yue.job!.id, session: other.session })
+  const again = await pullCommand(scope, manual)
+  const { shelf } = await pullCommand(scope, { type: 'step', id, session: again.session })
+  expect(shelf?.versions).toHaveLength(52)
+  const versions = shelf!.versions.filter(row => row.entry.chapter === 1)
+  expect(versions).toHaveLength(2)
+  expect((await pullCommand(scope, { type: 'import', ids: versions.map(row => row.id) })).issue).toBe('permission')
+  expect((await pullCommand(scope, { type: 'read', id: versions[0].id })).body).toBe('章节0')
+  await pullCommand(scope, { type: 'logout', session: again.session! })
 })
