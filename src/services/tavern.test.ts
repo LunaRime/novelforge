@@ -2,6 +2,7 @@ import { expect, it } from 'vitest'
 import type { ModelProfile } from '../shared/ipc-channels'
 import type { TavernTable } from '../shared/tavern'
 import { tavernRequest } from './tavern'
+import { nextSeat } from '../shared/tavern'
 
 const model: ModelProfile = { id: 'm', provider: 'openai', protocol: 'openai', name: 'test', modelName: 'test',
   baseUrl: '', maxTokens: 512, contextWindow: 8192, purposes: ['generation'] }
@@ -11,6 +12,17 @@ const turn = { id: 'turn', seq: 1, kind: 'speech', text: '前一轮', reply: '�
 const table: TavernTable = { id: 'table', place: '码头', author: '信使', goal: '导演秘密', chapter: 28,
   name: '老周', storyBranchId: 'main', characterUid: 'captain', conversationId: 'history-only', revision: 3,
   budget: 10, closed: false, calls: 2, turns: [turn, { ...turn, id: 'second', seq: 2, text: '开船吗？', reply: null, status: 'pending' }] }
+
+it('轮转沿原座次跳过离场者，耳语不改变公开发言顺序', () => {
+  const send = { type: 'send', id: table.id, revision: 0, kind: 'speech', text: '下一位', modelId: 'm' } as const
+  const group = { ...table, guests: ['guard', 'porter'], turns: [
+    { ...turn, responder: 'guard' },
+    { ...turn, responder: 'captain', privateTo: 'captain' },
+    { ...turn, departing: 'guard', reply: null },
+  ] }
+  expect(nextSeat(group, send)).toBe('porter')
+  expect(nextSeat({ ...group, turns: [...group.turns, { ...turn, responder: 'porter' }] }, send)).toBe('captain')
+})
 
 it('只发送场景、许可证据和当前桌公开对白，不带导演计划、任务标识、会话和工具', () => {
   const request = tavernRequest(table, context, model)

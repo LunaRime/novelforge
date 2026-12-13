@@ -75,7 +75,7 @@ export interface TavernLobby {
 /** 在席顺序只依赖本分支已经发生的离场事件。 */
 export function presentSeats(table: TavernTable): string[] {
   const gone = new Set(table.turns.map(turn => turn.departing))
-  return [table.characterUid, ...table.guests ?? []].filter(uid => !gone.has(uid))
+  return [table.characterUid, ...(table.guests ?? [])].filter(uid => !gone.has(uid))
 }
 
 /** 轮转跳过离场者。点名和耳语都不能绕过在席检查。 */
@@ -88,5 +88,8 @@ export function nextSeat(table: TavernTable, cmd: Extract<TavernCommand, { type:
   if (cmd.target) return cmd.target
   if (cmd.everyone) return seats[0]
   const previous = [...table.turns].reverse().find(turn => turn.reply && !turn.privateTo)
-  return seats[(seats.indexOf(previous?.responder ?? '') + 1) % seats.length]
+  // 上一位可能刚刚离场，仍从其原席位向后找，避免中间席离场后跳过末席。
+  const order = [table.characterUid, ...(table.guests ?? [])]
+  const start = order.indexOf(previous?.responder ?? '') + 1
+  return order.slice(start).find(uid => seats.includes(uid)) ?? seats[0]
 }
