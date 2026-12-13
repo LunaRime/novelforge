@@ -605,7 +605,7 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 
 中央标签页和选段捕获可与 N 并行；先落地本地图像任务和封面文字层，再验证一个云端适配器。封面交付与 N 共用已采用的资产版本。原有 R 承担基础发布验证，G、N、I 各自进入发布候选前，额外演练一次「酒馆选段 → 草稿采纳 → 定稿 → 画册封面 → 测试站草稿」并核对每个回执。[画册验收](11-illustration-and-cover-studio.md)
 
-- [ ] I1 作品画册、本地单图任务和素材导出。
+- [x] I1 作品画册、本地单图任务和素材导出。
 - [ ] I2 封面底图、可编辑文字层、尺寸与采用版本。
 - [ ] I3 云端适配器、费用上限和站点封面交付。
 
@@ -621,6 +621,11 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 
 - [x] I1.6 Windows 生产实窗验证一次提交、暂停、重开、断线查回、采用、中文组合输入、F11、窄窗、选区和撤销。单图、章节 ZIP 及库内对象散列一致，画册库完整性检查通过。三语 README 已更新。[画册验收](11-illustration-and-cover-studio.md#i1-画册与本地单图验收)
 - **×** I1 以本地协议实例返回固定 PNG，未运行真实模型推理。文件项目验证激活后读取与会话隔离，未单独演练系统输入法。
+
+- [x] I1.7 最终提交 `4e202090ad540adf9b4699b42d26024b14b86649` 的 Windows 全量 4,494 项通过，2 项跳过。存储契约 120 项、类型检查、core、零警告 Lint、边界、生产构建和构建契约通过。两个清单无改动。保留既有构建体积提示。
+- [x] [PR #84](https://github.com/LunaRime/novelforge/pull/84) 的 [三平台 CI](https://github.com/LunaRime/novelforge/actions/runs/49132251037) 与 [三项 CodeQL 分析](https://github.com/LunaRime/novelforge/actions/runs/49132249177) 通过，PR 开放扫描告警 0。六次模块提交合并为 `6d5170f`，主目录快进同步，27 个变更文件及完整文件树与受检分支一致。
+
+- [x] 主分支 `6d5170f49b89f8fd634f60f950c687a5058558c0` 的 [push CI](https://github.com/LunaRime/novelforge/actions/runs/49132774438) 和 [CodeQL](https://github.com/LunaRime/novelforge/actions/runs/49132774078) 均通过。83 条既有开放扫描告警均在本次变更文件之外。
 
 ### L：国际化维护、缺失检查与性能（7–12 人日）
 
