@@ -6,6 +6,17 @@
  * 分片规则与验收见 .agents/skills/i18n-architecture/SKILL.md §4。
  */
 export const characterTexts = {
+  'tavern.publishInstead': { 'zh-CN': '收件人已离场，改为公开内容', 'en-US': 'Recipient left. Switch to public', 'ru-RU': 'Адресат ушёл. Сделать реплику общей' },
+  'tavern.invite': { 'zh-CN': '邀请其他角色', 'en-US': 'Invite more characters', 'ru-RU': 'Пригласить персонажей' },
+  'tavern.branch': { 'zh-CN': '分支', 'en-US': 'Branch', 'ru-RU': 'Ветка' },
+  'tavern.original': { 'zh-CN': '原走向', 'en-US': 'Original', 'ru-RU': 'Исходный вариант' },
+  'tavern.compare': { 'zh-CN': '对比走向', 'en-US': 'Compare paths', 'ru-RU': 'Сравнить варианты' },
+  'tavern.whisper': { 'zh-CN': '私语', 'en-US': 'Whisper', 'ru-RU': 'Шёпот' },
+  'tavern.leave': { 'zh-CN': '离场', 'en-US': 'Leave scene', 'ru-RU': 'Покинуть сцену' },
+  'tavern.fork': { 'zh-CN': '从这里分支', 'en-US': 'Branch here', 'ru-RU': 'Создать ветку' },
+  'tavern.regenerate': { 'zh-CN': '另开分支重试此句', 'en-US': 'Retry in new branch', 'ru-RU': 'Повторить в новой ветке' },
+  'tavern.auto': { 'zh-CN': '轮转', 'en-US': 'Rotate', 'ru-RU': 'По очереди' },
+  'tavern.all': { 'zh-CN': '众人回应', 'en-US': 'Everyone replies', 'ru-RU': 'Ответы всех' },
   'tavern.title': { 'zh-CN': '酒馆', 'en-US': 'Tavern', 'ru-RU': 'Таверна' },
   'tavern.bring': { 'zh-CN': '带入酒馆', 'en-US': 'Rehearse in Tavern', 'ru-RU': 'В таверну' },
   'tavern.recent': { 'zh-CN': '最近的桌', 'en-US': 'Recent tables', 'ru-RU': 'Недавние столы' },

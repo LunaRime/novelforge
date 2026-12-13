@@ -7,8 +7,9 @@ export interface EditorTab {
   docId?: number
   name: string
   type: 'chapter' | 'outline' | 'character' | 'config' | 'diff' | 'chapter-card' | 'world-building' | 'arch-file' | 'version-history' | 'review-report' | 'memory' | 'publication' | 'manuscript-board' | 'world-timeline' | 'tavern'
-  /** 酒馆入口只保留角色与出处，不复制原对话。 */
-  tavern?: { uid?: string; legacyName?: string; conversationId?: string; returnTabId?: string; tableId?: string; draft?: string }
+  /** 未发台词和受众一起跟随标签，切回时不能把私语降为公开。 */
+  tavern?: { uid?: string; legacyName?: string; conversationId?: string; returnTabId?: string; tableId?: string
+    draft?: string; target?: string; whisper?: boolean }
   filePath?: string
   content?: string
   /** diff 视图的原始内容 */

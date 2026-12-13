@@ -4,6 +4,7 @@ import { ipc } from '../../services/ipc-client'
 import { requestStreamText } from '../../services/llm/request-stream-text'
 import { renderLog } from '../../services/render-logger'
 import { tavernRequest } from '../../services/tavern'
+import { nextSeat, presentSeats } from '../../shared/tavern'
 import type { TavernCommand, TavernKind, TavernLobby, TavernScope, TavernTable } from '../../shared/tavern'
 import { useEditorStore, type EditorTab } from '../../stores/editor-store'
 import { useLLMStore } from '../../stores/llm-store'
@@ -37,6 +38,10 @@ function Scene({ tab, projectName, scope }: { tab: EditorTab; projectName: strin
   const [lobby, setLobby] = useState<TavernLobby>()
   const [table, setTable] = useState<TavernTable>()
   const [uid, setUid] = useState('')
+  const [guests, setGuests] = useState<string[]>([])
+  const [target, setTarget] = useState(tab.tavern?.target ?? '')
+  const [whisper, setWhisper] = useState(tab.tavern?.whisper ?? false)
+  const [parent, setParent] = useState<TavernTable>()
   const [kind, setKind] = useState<TavernKind>('speech')
   const [text, setText] = useState(tab.tavern?.draft ?? '')
   const [busy, setBusy] = useState(true)
@@ -60,8 +65,10 @@ function Scene({ tab, projectName, scope }: { tab: EditorTab; projectName: strin
     operation.current = controller
     const source = { projectPath, writeToken }
     void Promise.all([ipc.invoke('tavern:list', source), tableId ? ipc.invoke('tavern:read', source, tableId) : undefined])
-      .then(([data, saved]) => {
+      .then(async ([data, saved]) => {
+        const original = saved?.parentBranchId ? await ipc.invoke('tavern:read', source, saved.parentBranchId) : undefined
         if (controller.signal.aborted) return
+        setParent(original)
         const matches = data.characters.filter(c => entryUid ? c.uid === entryUid : c.name === legacyName)
         setUid(matches.length === 1 ? matches[0].uid : '')
         setLobby(data)
@@ -85,7 +92,16 @@ function Scene({ tab, projectName, scope }: { tab: EditorTab; projectName: strin
       ? { ...item, tavern: { ...item.tavern, draft: value } } : item) }))
   }
 
+  function audience(id: string, privateMessage: boolean) {
+    setTarget(id)
+    setWhisper(privateMessage)
+    useEditorStore.setState(state => ({ tabs: state.tabs.map(item => item.id === tab.id
+      ? { ...item, tavern: { ...item.tavern, target: id, whisper: privateMessage } } : item) }))
+  }
+
   function navigate(id?: string) {
+    if (id !== tableId) audience('', false)
+    setGuests([])
     operation.current = null
     setBusy(true)
     setFailed(false)
@@ -112,27 +128,36 @@ function Scene({ tab, projectName, scope }: { tab: EditorTab; projectName: strin
         if (!destination || signal.aborted) return
         if (!(await ipc.invoke('fs:write-file', destination, JSON.stringify(table, null, 2))).success) throw new Error('export')
       } else {
-        const { table: saved, context } = await ipc.invoke('tavern:commit', scope, cmd)
+        let { table: saved, context } = await ipc.invoke('tavern:commit', scope, cmd)
         signal.throwIfAborted()
-        if (cmd.type === 'create') {
+        if (cmd.type === 'create' || cmd.type === 'fork') {
           navigate(saved.id)
           savedFeedback(t('tavern.saved'))
           return
         }
         setTable(saved)
         if (cmd.type === 'send') updateText('')
-        if (context && model) {
+        if (cmd.type === 'leave') audience('', false)
+        // 每一席拿到正式回执后才启动下一席，停止后保留未答的占位。
+        while (context && model) {
           waiting = true
           setGenerating(true)
           const reply = await requestStreamText(tavernRequest(saved, context, model), signal)
           signal.throwIfAborted()
-          setGenerating(false)
           const taskId = saved.turns.at(-1)?.taskId
           if (!taskId || !reply.trim()) throw new Error('empty')
           const result = await ipc.invoke('tavern:commit', scope,
             { type: 'answer', id: saved.id, revision: saved.revision, taskId, reply })
           signal.throwIfAborted()
           setTable(result.table)
+          const next = result.table.turns.at(-1)
+          if (next?.status !== 'pending' || next.taskId || result.table.calls >= result.table.budget) break
+          const following = await ipc.invoke('tavern:commit', scope, { type: 'retry', id: saved.id,
+            revision: result.table.revision, modelId: model.id })
+          setTable(following.table)
+          signal.throwIfAborted()
+          saved = following.table
+          context = following.context
         }
       }
       if (!signal.aborted) savedFeedback(t('tavern.saved'))
@@ -151,11 +176,19 @@ function Scene({ tab, projectName, scope }: { tab: EditorTab; projectName: strin
     }
   }
 
-  const name = lobby?.characters.find(c => c.uid === table?.characterUid)?.name
+  const seats = table ? presentSeats(table) : []
+  const seatName = (id: string) => lobby?.characters.find(c => c.uid === id)?.name
+  const label = (id: string) => seatName(id) ?? (id === table?.characterUid ? table.name : id)
   const pending = table?.turns.at(-1)?.status === 'pending'
   const exhausted = !!table && table.calls >= table.budget
   const cursor = { id: table?.id ?? '', revision: table?.revision ?? 0 }
-  const send = (modelId: string | null) => void perform({ type: 'send', ...cursor, text, kind, modelId })
+  const action = { type: 'send', ...cursor, text, kind, modelId: null,
+    ...(target ? { target, whisper } : {}) } as const
+  const staleTarget = !!target && !seats.includes(target)
+  const next = table && !staleTarget && (pending ? table.turns.at(-1)?.responder ?? table.characterUid : nextSeat(table, action))
+  const name = next && seatName(next)
+  const send = (modelId: string | null) => void perform({ ...action, modelId })
+  const point = parent?.turns.find(turn => turn.id === table?.forkEventId)
   return (
     <section className="h-full overflow-auto bg-[var(--color-editor-bg)] text-sm text-[var(--color-text)]">
       <div className="mx-auto flex h-full max-w-3xl flex-col gap-4 p-5 [overflow-wrap:anywhere]">
@@ -178,6 +211,7 @@ function Scene({ tab, projectName, scope }: { tab: EditorTab; projectName: strin
               {lobby.tables.map(item => <Button key={item.id} variant="ghost" disabled={busy}
                 className="h-auto w-full justify-start whitespace-normal text-left" onClick={() => navigate(item.id)}>
                 {item.place} · {lobby.characters.find(c => c.uid === item.characterUid)?.name ?? item.name}
+                {item.parentBranchId && ' · ' + t('tavern.branch') + ' ' + item.id.slice(0, 6)}
                 {item.closed && ' · ' + t('tavern.closed')}
               </Button>)}
             </div>
@@ -186,14 +220,25 @@ function Scene({ tab, projectName, scope }: { tab: EditorTab; projectName: strin
             <form className="grid gap-4 pb-5" onSubmit={event => {
               event.preventDefault()
               const form = new FormData(event.currentTarget)
-              void perform({ type: 'create', setup: { characterUid: uid, conversationId, chapter: Number(form.get('chapter')),
+              void perform({ type: 'create', setup: { characterUid: uid, guests, conversationId, chapter: Number(form.get('chapter')),
                 place: String(form.get('place')), goal: String(form.get('goal')), author: String(form.get('author')), budget: Number(form.get('budget')) } })
             }}>
               {legacyName && <p>{legacyName} · {t('tavern.legacy')}</p>}
-              <Select value={uid} onValueChange={setUid} disabled={busy}>
+              <Select value={uid} onValueChange={value => { setUid(value); setGuests([]) }} disabled={busy}>
                 <SelectTrigger aria-label={t('tavern.choose')}><SelectValue placeholder={t('tavern.choose')} /></SelectTrigger>
                 <SelectContent>{lobby.characters.map(c => <SelectItem key={c.uid} value={c.uid}>{c.name}</SelectItem>)}</SelectContent>
               </Select>
+              {uid && lobby.characters.length > 1 && <details>
+                <summary className="cursor-pointer">{t('tavern.invite')} · {guests.length}/2</summary>
+                <div className="mt-2 flex max-h-36 flex-wrap gap-2 overflow-auto">
+                  {lobby.characters.filter(c => c.uid !== uid).map(c => <Button type="button" key={c.uid}
+                    variant="outline" active={guests.includes(c.uid)} aria-pressed={guests.includes(c.uid)}
+                    disabled={busy || (!guests.includes(c.uid) && guests.length >= 2)}
+                    onClick={() => setGuests(guests.includes(c.uid) ? guests.filter(id => id !== c.uid) : [...guests, c.uid])}>
+                    {guests.includes(c.uid) && '✓ '}{c.name}
+                  </Button>)}
+                </div>
+              </details>}
               <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))]">
                 <label>{t('tavern.place')}<Input required name="place" maxLength={160} disabled={busy} /></label>
                 <label>{t('tavern.author')}<Input required name="author" maxLength={128} disabled={busy} /></label>
@@ -208,15 +253,33 @@ function Scene({ tab, projectName, scope }: { tab: EditorTab; projectName: strin
         {table && <>
           <div className="grid gap-1">
             <p className="text-xs text-[var(--color-text-secondary)]">{t('tavern.opening').replace('{n}', String(table.chapter))}
-              {' · '}{table.author} ↔ {name ?? table.name}{' · '}
+              {' · '}{table.author} ↔ {seats.map(label).join(' / ')}{' · '}
               {t('tavern.calls').replace('{used}', String(table.calls)).replace('{limit}', String(table.budget))}</p>
             <p className="whitespace-pre-wrap">{table.goal}</p>
+            {parent && point && <details>
+              <summary className="cursor-pointer">{t('tavern.compare')} · {point.seq}</summary>
+              <div className="grid max-h-48 grid-cols-2 gap-3 overflow-auto text-xs">
+                {[parent, table].map(branch => <div key={branch.id}>
+                  <strong>{branch === parent ? t('tavern.original') : t('tavern.branch')}</strong>
+                  {branch.turns.slice(point.seq - 1).map(row => <p key={row.id}>{row.privateTo && t('tavern.whisper') + ' · '}
+                    {row.departing ? label(row.departing) + ' · ' + t('tavern.leave') : row.text} {row.reply && row.speaker + ' · ' + row.reply}</p>)}
+                </div>)}
+              </div>
+            </details>}
           </div>
           <ol ref={timeline} className="min-h-36 flex-1 space-y-4 overflow-auto border-y border-[var(--color-border)] py-4" aria-live="polite">
             {table.turns.map(turn => <li key={turn.id} className="grid gap-1 whitespace-pre-wrap">
-              <p className="text-xs text-[var(--color-text-secondary)]">{turn.seq} · {table.author} · {t(`tavern.${turn.kind}`)} · {t('tavern.public')}</p>
+              <p className="text-xs text-[var(--color-text-secondary)]">{turn.seq} · {turn.departing
+                ? label(turn.departing) + ' · ' + t('tavern.leave')
+                : turn.text ? table.author + ' · ' + t(`tavern.${turn.kind}`) : label(turn.responder ?? table.characterUid)}
+                {' · '}{turn.privateTo ? t('tavern.whisper') + ' → ' + label(turn.privateTo) : t('tavern.public')}</p>
               <p>{turn.text}</p>
-              {turn.reply && <><p className="mt-2 text-xs text-[var(--color-accent)]">{turn.speaker} · {t('tavern.public')}</p><p>{turn.reply}</p></>}
+              {turn.reply && <><p className="mt-2 text-xs text-[var(--color-accent)]">{turn.speaker} · {turn.privateTo ? t('tavern.whisper') : t('tavern.public')}</p><p>{turn.reply}</p></>}
+              {turn.status !== 'pending' && <div className="flex flex-wrap gap-1">
+                <Button variant="ghost" disabled={busy || !!text} onClick={() => void perform({ type: 'fork', ...cursor, eventId: turn.id })}>{t('tavern.fork')}</Button>
+                {turn.reply && <Button variant="ghost" disabled={busy || exhausted || !!text}
+                  onClick={() => void perform({ type: 'fork', ...cursor, eventId: turn.id, regenerate: true })}>{t('tavern.regenerate')}</Button>}
+              </div>}
             </li>)}
           </ol>
           {!table.closed && <div className="grid gap-2">
@@ -232,13 +295,26 @@ function Scene({ tab, projectName, scope }: { tab: EditorTab; projectName: strin
               <Button disabled={busy || exhausted || !name || !model} onClick={() => model && void perform({ type: 'retry', ...cursor, modelId: model.id })}>{t('action.retry')}</Button>
               <Button variant="outline" disabled={busy} onClick={() => void perform({ type: 'skip', ...cursor })}>{t('tavern.skip')}</Button>
             </div> : <>
+              {seats.length > 1 && <div className="flex flex-wrap items-center gap-1">
+                <Button variant="outline" disabled={busy || whisper} active={!target} onClick={() => audience('', false)}>{t('tavern.auto')}</Button>
+                {seats.map(id => <Button key={id} variant="outline" active={id === target} aria-pressed={id === target}
+                  disabled={busy} onClick={() => audience(id, whisper)}>{label(id)}</Button>)}
+                {target && <>
+                  <label><input type="checkbox" checked={whisper} disabled={busy} onChange={e => audience(target, e.target.checked)} /> {t('tavern.whisper')}</label>
+                  <Button variant="ghost" disabled={busy || !!text} onClick={() => void perform({ type: 'leave', ...cursor, uid: target })}>{t('tavern.leave')}</Button>
+                </>}
+              </div>}
+              {staleTarget && <Button variant="outline" disabled={busy} onClick={() => audience('', false)}>{t('tavern.publishInstead')}</Button>}
               <div className="flex flex-wrap gap-1">{kinds.map(k =>
                 <Button key={k} variant="ghost" aria-pressed={kind === k} active={kind === k} disabled={busy} onClick={() => setKind(k)}>{t(`tavern.${k}`)}</Button>)}</div>
               <Textarea aria-label={t('tavern.input')} placeholder={t('tavern.input')} disabled={busy} value={text} rows={3}
                 maxLength={2000} onChange={event => updateText(event.target.value)} />
               <div className="flex flex-wrap gap-2">
-                <Button disabled={busy || exhausted || !model || !name || !text.trim()} onClick={() => model && send(model.id)}>{t('tavern.send')}</Button>
-                <Button variant="outline" disabled={busy || !text.trim()} onClick={() => send(null)}>{t('tavern.manual')}</Button>
+                <Button disabled={busy || exhausted || !model || !name || !text.trim()} onClick={() => model && send(model.id)}>{t('tavern.send')}{seats.length > 1 && ' · ' + (name ?? '')}</Button>
+                {seats.length > 1 && !target && <Button variant="outline"
+                  disabled={busy || !model || !text.trim() || table.calls + seats.length > table.budget || seats.some(id => !seatName(id))}
+                  onClick={() => model && void perform({ ...action, modelId: model.id, everyone: true })}>{t('tavern.all')} × {seats.length}</Button>}
+                <Button variant="outline" disabled={busy || staleTarget || !text.trim()} onClick={() => send(null)}>{t('tavern.manual')}</Button>
               </div>
             </>}
           </div>}
