@@ -42,6 +42,7 @@ Open a chapter from the sidebar, select text in the editor, and use the formatti
 | --- | --- |
 | Plan a novel | Manage worldbuilding, plot, and character profiles. Break an outline into chapter blueprints, organize them into volumes, and track progress on a chapter board. |
 | Publication | Follow public Atom feeds or Narou works in SQLite projects. Check metadata every 30 minutes and compare manually pasted chapters with the final text. |
+| Cover editor | Choose artwork or import a PNG. Set the title, subtitle and pen name locally. Save PNG or JPEG versions with custom dimensions and size limits, then choose the book cover. |
 | Artwork | Open from the project tree or a passage. Edit a prompt, generate a single image with local ComfyUI, retrieve and compare candidates, adopt images and export by chapter. |
 | Finalized chapters | Preview and confirm WordPress drafts, review requests or publication. Check post IDs after interruptions. Export ZIP files for manual Fanqie or Yuewen handoff and record feedback. |
 | Chapter sources | Register Fanqie or Yuewen works manually and paste or import your own files. Save permitted Atom text and your own WordPress category posts in batches. Read offline and compare versions of your own drafts. |
