@@ -208,3 +208,51 @@ test('正式稿只保存匹配当前正文的下划线标记，保留定稿状�
   db.exec("UPDATE drafts SET status='archived'")
   expect(commitDatabaseFinalizedUnderline(command).success).toBe(false)
 })
+
+const rehearsal = {
+  id: 'branch', closed: true, turns: [
+    { id: 'a', status: 'answered', text: '问', reply: '答' },
+    { id: 'b', status: 'skipped', text: '再问' },
+    { id: 'c', status: 'pending', text: '待答' },
+  ],
+} as unknown as import('../../src/shared/tavern').TavernTable
+const selection = { tableId: 'branch', keys: ['b/text', 'a/reply'], excerpt: '答\n再问',
+  target: { draftId: 1, expectedHash: hash('old'), expectedUpdatedAt: 100 } }
+
+test('收桌后按时间线保留出处，提案只写一次，改稿后重试也能找回', async () => {
+  const { transferTavern, tavernHistory } = await import('./tavern-transfer')
+  expect(tavernHistory('branch')).toEqual([])
+  const saved = transferTavern(rehearsal, selection)!
+  expect(saved.keys).toEqual(['a/reply', 'b/text'])
+  expect(RevisionRepository.getFull(saved.proposalId!)?.content).toBe('old\n\n答\n再问')
+  expect(DraftRepository.getFull(1)?.content).toBe('old')
+  db.exec('UPDATE drafts SET updated_at=101')
+  expect(transferTavern(rehearsal, selection)).toEqual(saved)
+  expect(tavernHistory('branch')).toEqual([saved])
+  expect(tavernHistory('other')).toEqual([])
+  expect(RevisionRepository.listByDraft(1)).toHaveLength(1)
+})
+
+test('酒馆拒绝过期基线、定稿、错桌、重复或伪造选段，灵感不写正文', async () => {
+  const { transferTavern } = await import('./tavern-transfer')
+  for (const change of [{ tableId: 'other' }, { excerpt: '替换' }, { keys: ['a/text', 'a/text'] }, { keys: ['c/text'], excerpt: '待答' }]) {
+    expect(() => transferTavern(rehearsal, { ...selection, ...change })).toThrow()
+  }
+  db.exec('UPDATE drafts SET updated_at=101')
+  expect(transferTavern(rehearsal, selection)).toBeNull()
+  db.exec("UPDATE drafts SET updated_at=100,status='finalized'")
+  expect(transferTavern(rehearsal, selection)).toBeNull()
+  const idea = transferTavern(rehearsal, { ...selection, target: null })
+  expect(idea?.proposalId).toBeNull()
+  expect(RevisionRepository.listByDraft(1)).toEqual([])
+  expect(DraftRepository.getFull(1)?.content).toBe('old')
+})
+
+test('出处写入失败同时回滚提案和修稿回执', async () => {
+  const { transferTavern } = await import('./tavern-transfer')
+  transferTavern(rehearsal, { ...selection, target: null })
+  db.exec("CREATE TRIGGER fail_receipt BEFORE INSERT ON tavern_receipts BEGIN SELECT RAISE(ABORT, 'disk error'); END")
+  expect(() => transferTavern(rehearsal, selection)).toThrow('disk error')
+  expect(RevisionRepository.listByDraft(1)).toEqual([])
+  expect(db.prepare('SELECT count(*) n FROM contents').get()?.n).toBe(1)
+})

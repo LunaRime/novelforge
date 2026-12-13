@@ -4,7 +4,7 @@ import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { isCharacterUid, projectChapterCharacterRules } from '../../src/shared/character-planning'
 import { extractVoiceProfileFromNotes } from '../../src/shared/character-voice'
-import type { TavernCommand, TavernContext, TavernResult, TavernScope } from '../../src/shared/tavern'
+import type { TavernCommand, TavernContext, TavernResult, TavernScope, TavernTransfer } from '../../src/shared/tavern'
 import { capturePilotProject, pilotProjectIdentity } from '../agent-context/pilot-project'
 import { CharacterRepository } from '../repositories/character-repository'
 import { ProjectCoreRepository } from '../repositories/project-core-repository'
@@ -12,6 +12,7 @@ import { guardedHandle } from '../security/ipc-guard'
 import { assertProjectWriteHasNoLinks } from '../security/project-write-path'
 import { captureSqliteMemorySource } from '../services/memory-source-sqlite'
 import { captureProjectWriteScope } from '../services/project-write-scope'
+import { tavernHistory, transferTavern } from '../services/tavern-transfer'
 import { openTavern } from '../services/tavern-ledger'
 import { readStoryMemoryContext } from '../story-memory/context'
 import { openProjectStoryMemory } from '../story-memory/project'
@@ -107,5 +108,9 @@ export function registerTavernController() {
     if (!table) throw new Error('Missing tavern ledger')
     return table
   })
+  guardedHandle('tavern:history', (_event, scope: TavernScope, id: string) =>
+    withLedger(scope, 'read', ledger => tavernHistory(ledger.read(id).id)) ?? [])
+  guardedHandle('tavern:transfer', (_event, scope: TavernScope, input: TavernTransfer) =>
+    withLedger(scope, 'read', ledger => transferTavern(ledger.read(input.tableId), input)))
   guardedHandle('tavern:commit', (_event, scope: TavernScope, cmd: TavernCommand) => commitTavern(scope, cmd))
 }

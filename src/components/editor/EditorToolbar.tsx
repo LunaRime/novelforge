@@ -153,8 +153,13 @@ function DraftVersionActions({
 }) {
   const { t } = useTranslation()
   const actions: VersionAction[] = []
-  if (pendingRevisions.length > 0) actions.push({
-    label: t('editor.pendingMergeBtn').replace('{n}', String(pendingRevisions.length)),
+  // 多个提案可能基于不同版本，保留作者按编号选取的入口，避免旧提案挡住新修稿。
+  const pendingLabel = t('editor.pendingMergeBtn').replace('{n}', String(pendingRevisions.length))
+  const choices = pendingRevisions.length > 1 ? pendingRevisions.map(rev => ({
+    label: pendingLabel + ' #' + rev.id, onSelect: () => onOpenRevision(rev),
+  })) : []
+  if (pendingRevisions.length === 1) actions.push({
+    label: pendingLabel,
     title: t('tip.pendingMerge'), icon: <FileStack size={12} />,
     onSelect: () => onOpenRevision(pendingRevisions[0]),
   })
@@ -174,12 +179,17 @@ function DraftVersionActions({
   return (
     <VersionActions
       actions={actions}
-      overflowExtra={languages.map(lang => ({
+      overflowExtra={[...choices, ...languages.map(lang => ({
         label: `${t('translate.title')} ${t(`translate.lang.${lang}`)}`,
         icon: <Languages size={12} />,
         onSelect: () => onTranslate(lang),
-      }))}
-      wideExtra={
+      }))]}
+      wideExtra={<>
+        {choices.length > 0 && <Select value="" onValueChange={value => choices[Number(value)]?.onSelect()}>
+          <SelectTrigger className="h-6 w-auto text-micro"><span>{pendingLabel}</span></SelectTrigger>
+          <SelectContent>{choices.map((choice, index) =>
+            <SelectItem key={choice.label} value={String(index)}>{choice.label}</SelectItem>)}</SelectContent>
+        </Select>}
         <Select value="" onValueChange={(v) => onTranslate(v as typeof languages[number])}>
           <SelectTrigger className="h-6 w-auto min-w-[4.5rem] rounded text-micro" title={t('translate.title')}>
             <Languages size={11} />
@@ -189,7 +199,7 @@ function DraftVersionActions({
             {languages.map(lang => <SelectItem key={lang} value={lang}>{t(`translate.lang.${lang}`)}</SelectItem>)}
           </SelectContent>
         </Select>
-      }
+      </>}
     />
   )
 }

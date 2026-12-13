@@ -50,7 +50,7 @@ function rowToMeta(row: Record<string, unknown>): RevisionMeta {
 }
 
 export class RevisionRepository {
-    /** 自审提案和所依据版本的引用同事务持久化，重试仍返回同一个待合并项。 */
+    /** 自审和酒馆提案与创建基线同事务持久化，回执在合并后仍保留。 */
     static getCreationReceipt(operationId: string): { id: number; expectedHash: string; expectedUpdatedAt: number } | null {
         const db = getProjectDb()
         if (!db || !/^[a-f0-9]{64}$/.test(operationId)) throw new Error('revision-operation-invalid')
