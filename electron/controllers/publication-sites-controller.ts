@@ -18,15 +18,15 @@ type Preview = NonNullable<Awaited<ReturnType<typeof readSite>>>
 const refreshing = new Set<string>()
 const previews = new Map<string, { token: string; expires: number; data: Preview }>()
 
-function current(scope: SiteScope) {
+export function currentSiteProject(scope: SiteScope) {
   const { projectPath, token } = captureProjectWriteScope()
   if (scope?.projectPath !== projectPath || scope.writeToken !== token) throw new Error('stale-site-project')
   return projectPath
 }
 
 /** 无订阅时后台轮询不创建目录或身份。网络等待期间不持有 SQLite 连接。 */
-function access<T>(scope: SiteScope, create: boolean, run: (db: Ledger, owner: string) => T) {
-  const root = current(scope)
+export function accessSites<T>(scope: SiteScope, create: boolean, run: (db: Ledger, owner: string) => T) {
+  const root = currentSiteProject(scope)
   const dir = join(getProjectDataDir(root), 'publication')
   const file = join(dir, 'sites.db')
   for (const suffix of ['', '-wal', '-shm', '-journal']) {
@@ -44,7 +44,7 @@ function access<T>(scope: SiteScope, create: boolean, run: (db: Ledger, owner: s
 }
 
 /** 自动请求授权留在本机，项目拷贝不能自行指定轮询地址。只保存作品、路径和地址的联合散列。 */
-function grant(scope: SiteScope, owner: string, address: string, action: 'allow' | 'check' | 'forget') {
+export function siteGrant(scope: SiteScope, owner: string, address: string, action: 'allow' | 'check' | 'forget') {
   const db = new DatabaseSync(join(app.getPath('userData'), 'site-permissions.db'))
   try {
     db.exec('CREATE TABLE IF NOT EXISTS permissions(hash TEXT PRIMARY KEY) STRICT')
@@ -60,19 +60,19 @@ async function refresh(scope: SiteScope, row: SiteState, owner: string): Promise
   if (row.paused || (row.issue === 'limited' && row.next > now)) return []
   let result
   try {
-    if (!grant(scope, owner, row.address, 'check')) throw new SiteFailure('permission')
+    if (!siteGrant(scope, owner, row.address, 'check')) throw new SiteFailure('permission')
     result = await readSite(row.address, row)
     if (result && (result.snapshot.work !== row.work || result.snapshot.kind !== row.kind)) throw new SiteFailure('identity')
   } catch (error) {
     const failure = error instanceof SiteFailure ? error : new SiteFailure('network')
     const failures = Math.min(8, row.failures + 1)
     const next = Math.max(failure.until, Date.now() + Math.min(interval, 30_000 * 2 ** failures))
-    access(scope, false, db => db.update(row, { issue: failure.issue, failures, next,
+    accessSites(scope, false, db => db.update(row, { issue: failure.issue, failures, next,
       paused: failure.issue === 'permission' || failure.issue === 'identity' }))
     return []
   }
   const last = Date.now()
-  return access(scope, false, db => {
+  return accessSites(scope, false, db => {
     if (result) return db.record(result.snapshot, last, result.validators, row)
     db.update(row, { last, next: last + interval, issue: undefined, failures: 0, changed: [] })
     return []
@@ -80,11 +80,11 @@ async function refresh(scope: SiteScope, row: SiteState, owner: string): Promise
 }
 
 export async function siteCommand(scope: SiteScope, cmd: SiteCommand): Promise<SiteResult> {
-  current(scope)
+  currentSiteProject(scope)
   if (cmd.type === 'preview') {
     try {
       const data = await readSite(cmd.address)
-      current(scope)
+      currentSiteProject(scope)
       if (!data) return { issue: 'invalid' }
       const id = randomUUID()
       for (const [key, value] of previews) if (value.token === scope.writeToken || value.expires <= Date.now()) previews.delete(key)
@@ -94,13 +94,13 @@ export async function siteCommand(scope: SiteScope, cmd: SiteCommand): Promise<S
   }
   const notices: string[] = []
   if (cmd.type === 'poll' || cmd.type === 'refresh') {
-    const work = access(scope, false, (db, owner) => ({ owner, rows: db.list() }))
+    const work = accessSites(scope, false, (db, owner) => ({ owner, rows: db.list() }))
     if (work) {
       const due = work.rows.filter(row => !row.paused && (cmd.type === 'refresh' ? row.id === cmd.id : row.next <= Date.now()))
       for (const row of due) {
-        current(scope)
+        currentSiteProject(scope)
         // 前一站等待期间作者可能已暂停或解绑后一站。
-        if (!access(scope, false, db => db.list().some(item => item.id === row.id && item.revision === row.revision))) continue
+        if (!accessSites(scope, false, db => db.list().some(item => item.id === row.id && item.revision === row.revision))) continue
         // 自动和手动检查可能同时到达。后发请求不能用限频回执覆盖先发请求的有效结果。
         const key = scope.writeToken + '/' + row.id
         if (refreshing.has(key)) continue
@@ -113,25 +113,25 @@ export async function siteCommand(scope: SiteScope, cmd: SiteCommand): Promise<S
     }
     if (cmd.type === 'poll') return { notices }
   }
-  return access(scope, cmd.type === 'open' || cmd.type === 'subscribe', (db, owner) => {
+  return accessSites(scope, cmd.type === 'open' || cmd.type === 'subscribe', (db, owner) => {
     if (cmd.type === 'subscribe') {
       const preview = previews.get(cmd.id)
       if (!preview || preview.token !== scope.writeToken || preview.expires <= Date.now()) return { issue: 'invalid' as const }
       const { snapshot, validators } = preview.data
       if (db.list().some(row => row.address === snapshot.address)) return { issue: 'identity' as const }
       db.record(snapshot, Date.now(), validators)
-      grant(scope, owner, snapshot.address, 'allow')
+      siteGrant(scope, owner, snapshot.address, 'allow')
       previews.delete(cmd.id)
     } else if (cmd.type === 'remove' || cmd.type === 'pause' || cmd.type === 'resume') {
       const row = db.list().find(item => item.id === cmd.id)
       if (!row) throw new Error('unknown-site')
       if (cmd.type === 'remove') {
-        grant(scope, owner, row.address, 'forget')
+        siteGrant(scope, owner, row.address, 'forget')
         db.update(row, null)
       } else {
         const paused = cmd.type === 'pause'
         if (cmd.type === 'resume' && cmd.address !== row.address) throw new Error('stale-site')
-        if (!paused) grant(scope, owner, row.address, 'allow')
+        if (!paused) siteGrant(scope, owner, row.address, 'allow')
         db.update(row, { paused, next: row.issue === 'limited' ? row.next : Date.now() })
       }
     }

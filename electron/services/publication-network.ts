@@ -48,19 +48,20 @@ function validator(value?: string) {
   return value && /^[\x20-\x7e]{1,512}$/.test(value) ? value : undefined
 }
 
-/** 只连接已校验的公网 IPv4，TLS 及 Host 保留原域名。不跟随重定向，不携带 Cookie 或认证头。 */
-async function request(url: URL, saved: Validators) {
+/** 只连接已校验的公网 IPv4，TLS 及 Host 保留原域名。不跟随重定向，不带 Cookie。仅自有站显式验证时使用会话认证。 */
+async function request(url: URL, saved: Validators, authorization?: string) {
   if (isIPv4(url.hostname) || url.hostname.endsWith('.') || url.hostname.endsWith('.local')) throw new SiteFailure('invalid')
   const signal = AbortSignal.timeout(15000)
   const ips = await Promise.race([resolve4(url.hostname), new Promise<never>((_, reject) =>
     signal.addEventListener('abort', () => reject(new SiteFailure('network')), { once: true }))])
   if (!ips.length || !ips.every(publicAddress)) throw new SiteFailure('invalid')
   const headers: Record<string, string> = { Host: url.hostname, Accept: 'application/atom+xml, application/json, application/xml', 'Accept-Encoding': 'identity' }
+  if (authorization) headers.Authorization = authorization
   const tag = validator(saved.etag)
   const date = validator(saved.modified)
   if (tag) headers['If-None-Match'] = tag
   if (date) headers['If-Modified-Since'] = date
-  return new Promise<{ text: string; validators: Validators } | null>((resolve, reject) => {
+  return new Promise<{ text: string; validators: Validators; pages: number } | null>((resolve, reject) => {
     const req = get({ hostname: ips[0], servername: url.hostname, path: url.pathname + url.search, agent: false, signal, headers }, res => {
       const status = res.statusCode
       res.on('error', reject)
@@ -78,12 +79,24 @@ async function request(url: URL, saved: Validators) {
         if (bytes > 2 * 1024 * 1024) { res.destroy(); reject(new SiteFailure('invalid')); return }
         chunks.push(chunk)
       })
-      res.on('end', () => resolve({ text: Buffer.concat(chunks).toString('utf8'), validators: {
+      res.on('end', () => resolve({ text: Buffer.concat(chunks).toString('utf8'), pages: Number(res.headers['x-wp-totalpages'] ?? 0), validators: {
         etag: validator(res.headers.etag), modified: validator(res.headers['last-modified']),
       } }))
     })
     req.on('error', reject)
   })
+}
+
+/** 拉取只允许固定站点。请求间隔在主进程等待，服务端要求长时间退避时把水位交回任务。 */
+export async function readSource(url: URL, auth?: { origin: string; header: string }) {
+  if (url.protocol !== 'https:' || url.username || url.password || url.port || (auth && auth.origin !== url.origin)) {
+    throw new SiteFailure('invalid')
+  }
+  const wait = (waits.get(url.hostname) ?? 0) - Date.now()
+  if (wait > 0 && wait <= 3000) await new Promise(resolve => setTimeout(resolve, wait + 10))
+  const result = await atSite(url.hostname, () => request(url, {}, auth?.header))
+  if (!result) throw new SiteFailure('network')
+  return result
 }
 
 export async function readSite(address: string, saved: Validators = {}) {

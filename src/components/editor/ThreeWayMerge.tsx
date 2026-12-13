@@ -12,7 +12,7 @@ import React, { useState, useCallback, useRef, useMemo, useLayoutEffect } from '
 import { Button } from '../ui/Button'
 import './three-way-merge.css'
 import { useTranslation } from '../../hooks/useTranslation'
-import { buildMergeSegments, type MergeHunk, type MergeSegment } from '../../services/diff/paragraph-align'
+import { buildMergeSegments, splitFrontmatter, type MergeHunk, type MergeSegment } from '../../services/diff/paragraph-align'
 
 interface ThreeWayMergeProps {
   originalContent: string
@@ -93,8 +93,21 @@ export default function ThreeWayMerge({
   }, [segments])
 
   const buildMergedText = useCallback(() => {
-    return segments.map((_, i) => segTexts[i] ?? '').join('\n')
-  }, [segments, segTexts])
+    // 低相似度替换会拆成插入、空白对齐行和删除。占位行不是正文，不能在首尾补空段。
+    const paragraphs: string[] = []
+    let edited = false
+    segments.forEach((segment, i) => {
+      const hunk = segment.hunk
+      const lines = hunk ? (applied[hunk.index] ? hunk.modifiedLines : hunk.originalLines) : segment.lines ?? []
+      const text = segTexts[i] ?? ''
+      if (text !== lines.join('\n')) edited = true
+      if (text) paragraphs.push(text)
+    })
+    // 未手改时保留所选版本的原始分段、缩进和末尾换行。
+    if (!edited && hunks.every(h => !applied[h.index])) return splitFrontmatter(originalContent).body
+    if (!edited && hunks.every(h => applied[h.index])) return splitFrontmatter(modifiedContent).body
+    return paragraphs.join('\n\n')
+  }, [segments, segTexts, applied, hunks, originalContent, modifiedContent])
 
   const toggleHunk = useCallback((idx: number) => {
     setApplied(prev => {

@@ -63,7 +63,7 @@ function finishUpdateWrite(): void {
 function requiresUpdateWritePermit(channel: InvokeChannel): boolean {
   const authority = IPC_CHANNEL_POLICY[channel].authority
   return authority === 'write-project' || authority === 'write-global' || authority === 'destructive' ||
-    channel === 'llm:generate' || channel === 'llm:generate-stream' || channel === 'mcp:call-tool'
+    channel === 'sites:pull' || channel === 'llm:generate' || channel === 'llm:generate-stream' || channel === 'mcp:call-tool'
 }
 
 /** 超时错误 */

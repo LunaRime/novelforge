@@ -90,6 +90,7 @@
     "jsdom": "^30.0.1",
     "lucide-react": "^1.8.0",
     "node-abi": "4.40.0",
+    "parse5": "7.3.0",
     "playwright": "^1.59.1",
     "postcss": "^8.5.9",
     "react": "^19.2.5",

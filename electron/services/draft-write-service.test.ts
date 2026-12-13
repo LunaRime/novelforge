@@ -256,3 +256,31 @@ test('出处写入失败同时回滚提案和修稿回执', async () => {
   expect(RevisionRepository.listByDraft(1)).toEqual([])
   expect(db.prepare('SELECT count(*) n FROM contents').get()?.n).toBe(1)
 })
+
+test('来源架比较只认可已合并基线，双改保留三份，创建和重试不写草稿', async () => {
+  const { compareSource } = await import('./publication-compare')
+  const contents = ['远端原文', '远端改稿']
+  const shelf = {
+    version: (id: string) => ({ book: { key: 'book', binding: { kind: 'wordpress' } },
+      entry: { id: 'chapter' }, hash: hash(contents[Number(id)]) }) as import('../../src/shared/publication-pull').SourceVersion,
+    read: (key: string) => contents.find(text => hash(text) === key)!,
+  }
+  const original = { type: 'propose', id: '0', draftId: 1, expectedHash: hash('old'), expectedUpdatedAt: 100 } as const
+  const { proposalId } = compareSource(shelf, original)
+  if (!proposalId) throw new Error('缺少来源提案')
+  expect(compareSource(shelf, original).proposalId).toBe(proposalId)
+  const query = { type: 'compare', id: '1', draftId: 1 } as const
+  expect(compareSource(shelf, query).comparison?.baseline).toBeUndefined()
+  expect(DraftRepository.getFull(1)?.content).toBe('old')
+  db.prepare("UPDATE revisions SET status='merged',merged_to_draft_id=1,updated_at=102 WHERE id=?").run(proposalId)
+  db.prepare("UPDATE drafts SET updated_at=103,content_hash=? WHERE id=1").run(hash('本地改稿'))
+  db.prepare('UPDATE contents SET body=? WHERE id=1').run('本地改稿')
+  expect(compareSource(shelf, query)).toMatchObject({ body: '远端改稿', comparison: {
+    local: '本地改稿', baseline: '远端原文', conflict: true,
+  } })
+  expect(compareSource(shelf, { ...original, id: '1' }).issue).toBe('stale')
+  expect(DraftRepository.getFull(1)?.content).toBe('本地改稿')
+  const reference = { ...shelf, version: (id: string) => ({ ...shelf.version(id), book: { ...shelf.version(id).book,
+    binding: { kind: 'atom', subscription: 'ref' } as const } }) }
+  expect(compareSource(reference, query).issue).toBe('permission')
+})
