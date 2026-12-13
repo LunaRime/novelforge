@@ -1011,6 +1011,7 @@ export interface DatabaseChannels {
 
   // 4. drafts
   'db:draft-create': { args: [params: { chapterNumber: number; version: number; allocateVersion?: boolean; operationId?: string; projectPath?: string; writeToken?: string; source: 'write' | 'rewrite' | 'translation'; content: string; wordCount: number }]; return: { success: boolean; id?: number; version?: number; error?: string } }
+  'sites:monitor': { args: [scope: import('./publication-sites').SiteScope, command: import('./publication-sites').SiteCommand]; return: import('./publication-sites').SiteResult }
   'db:publication-list': { args: []; return: PublicationEntry[] }
   'db:publication-save': { args: [input: { chapterNumber: number; title: string; content: string; terms?: string[] }]; return: { success: boolean; error?: string } }
   'db:publication-delete': { args: [chapterNumber: number]; return: { success: boolean } }

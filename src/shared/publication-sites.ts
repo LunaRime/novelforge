@@ -28,7 +28,8 @@ export interface Subscription extends SiteSnapshot {
 export type SiteCommand =
   | { type: 'open' | 'poll' }
   | { type: 'preview'; address: string }
-  | { type: 'subscribe' | 'refresh' | 'pause' | 'resume' | 'remove'; id: string }
+  | { type: 'resume'; id: string; address: string }
+  | { type: 'subscribe' | 'refresh' | 'pause' | 'remove'; id: string }
 export interface SiteResult {
   sites?: Subscription[]
   manual?: number
