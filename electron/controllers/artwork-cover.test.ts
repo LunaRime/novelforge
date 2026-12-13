@@ -12,7 +12,7 @@ png.writeUInt32BE(800, 16)
 png.writeUInt32BE(1200, 20)
 const image = { isEmpty: () => false, getSize: () => ({ width: 800, height: 1200 }),
   toJPEG: vi.fn(() => Buffer.from('jpeg')), toPNG: vi.fn(() => Buffer.from('png')) }
-const covers = { save: vi.fn(() => 'version'), list: () => ({ versions: [] }),
+const covers = { save: vi.fn(() => 'version'), list: () => ({ versions: [], current: undefined }),
   base: vi.fn(), frozen: vi.fn(), adopt: vi.fn(), importBase: vi.fn() }
 beforeEach(() => {
   vi.clearAllMocks()
