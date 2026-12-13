@@ -1,3 +1,5 @@
+import { newCover } from '../shared/cover-design'
+import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -29,5 +31,37 @@ it('断线后保留同一任务和远端编号，拒绝错项目、非法路径�
     expect(store.store(header)).toBe(hash)
     writeFileSync(join(root, 'artwork', 'objects', hash), 'bad')
     expect(() => store.read(hash)).toThrow('storage')
+  } finally { store.close(); rmSync(root, { recursive: true, force: true }) }
+})
+
+it('画册 v1 迁移保留任务，保存新尺寸不更换采用版本，重开可回选且损坏对象不能采用', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nf-cover-'))
+  const blank = artworkStore(root, root, 'a')
+  blank.close()
+  const db = new DatabaseSync(join(root, 'artwork', 'catalog.db'))
+  db.exec("DROP TABLE cover_bases; DROP TABLE cover_versions; DROP TABLE cover_adoptions; PRAGMA user_version=1; INSERT INTO jobs VALUES ('old','{}')")
+  db.close()
+  let store = artworkStore(root, root, 'a')
+  try {
+    expect(store.list()).toHaveLength(1)
+    const base = store.covers.importBase(Buffer.from('base'))
+    const design = { ...newCover(), base }
+    const first = store.covers.save(design, Buffer.from('first'))
+    expect(store.covers.list().current).toBeUndefined()
+    store.covers.adopt(first)
+    const second = store.covers.save({ ...design, width: 600, height: 900 }, Buffer.from('second'))
+    expect(store.covers.list().current).toBe(first)
+    expect(() => store.covers.save({ ...design, maxKiB: 1 }, Buffer.alloc(1025))).toThrow('size')
+    store.covers.adopt(second)
+    store.close()
+    store = artworkStore(root, root, 'a')
+    expect(store.covers.list().current).toBe(second)
+    expect(store.covers.list().versions).toHaveLength(2)
+    expect(store.covers.frozen(first).bytes.toString()).toBe('first')
+    store.covers.adopt(first)
+    const { hash } = store.covers.frozen(second).version
+    writeFileSync(join(root, 'artwork', 'objects', hash), 'bad')
+    expect(() => store.covers.adopt(second)).toThrow('storage')
+    expect(store.covers.list().current).toBe(first)
   } finally { store.close(); rmSync(root, { recursive: true, force: true }) }
 })
