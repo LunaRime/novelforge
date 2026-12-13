@@ -540,7 +540,7 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 
 先交付手动资料兼容和只读订阅，再接批量拉取及冲突比较。投稿依赖 W 的正式稿回执，首批覆盖自有站点与人工稿包交接。商业站点后续专属接口单独估算。[站点验收](10-novel-site-connectors.md)
 
-- [ ] N1 手动资料兼容、Atom 与小説家になろう作品级只读订阅。
+- [x] N1 手动资料兼容、Atom 与小説家になろう作品级只读订阅。固定响应验收通过，公网联调限制见下方 × 记录。
 - [ ] N2 授权批量拉取、续传、来源版本和冲突比较。
 - [ ] N3 自有站投稿、掉线对账与人工稿包交接。
 
@@ -556,6 +556,10 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 
 - [x] N1 Windows 实窗已在宽度过渡结束后按 376 像素外框核对。中文浅色、英文深色、俄文星空和纸张主题的内容宽度为 369–374 像素，横向溢出及按钮截断为 0。两库 quick_check 均通过，手动章号与散列一致，两个只读来源重启后可恢复，草稿 0 行。详见[只读订阅验收](10-novel-site-connectors.md#n1-只读订阅验收)。
 - [x] N1 Windows 应用与 core 类型检查、零警告 Lint、架构边界、Vite 生产构建、构建契约和 115 项存储契约通过。全量 Vitest 4,475 项通过、2 项跳过。弹窗间距调整后复验生产构建、构建契约、组件 Lint、类型检查和四主题实窗。清单只新增已有锁定版本的 saxes 直接开发依赖，无构建回写。
+
+- [x] [PR #81](https://github.com/LunaRime/novelforge/pull/81) 的 `96050bff707919b369c413ff39406e64e7304e82` 已通过 [pull_request 三平台 CI](https://github.com/LunaRime/novelforge/actions/runs/49097407395) 与 [CodeQL 三项分析](https://github.com/LunaRime/novelforge/actions/runs/49097405516)，PR 开放告警 0。四个模块提交合并为 `0521f7d`，主目录已快进同步，25 个变更文件及完整文件树与受检分支一致。
+
+- [x] 主分支 `0521f7db44a7439f8ddbcd550c3a5610148f2282` 的 [push CI](https://github.com/LunaRime/novelforge/actions/runs/49097842980) 和 [CodeQL](https://github.com/LunaRime/novelforge/actions/runs/49097843147) 均通过。核对时主分支 83 条开放代码扫描告警均在本次变更文件之外。
 
 ### I：作品画册（7–12 人日）
 
