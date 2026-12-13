@@ -42,6 +42,7 @@ Open a chapter from the sidebar, select text in the editor, and use the formatti
 | --- | --- |
 | Plan a novel | Manage worldbuilding, plot, and character profiles. Break an outline into chapter blueprints, organize them into volumes, and track progress on a chapter board. |
 | Publication | Follow public Atom feeds or Narou works in SQLite projects. Check metadata every 30 minutes and compare manually pasted chapters with the final text. |
+| Chapter sources | Register Fanqie or Yuewen works manually and paste or import your own files. Save permitted Atom text and your own WordPress category posts in batches. Read offline and compare versions of your own drafts. |
 | Rehearse in Tavern | Invite up to three characters in a SQLite project. Whisper, pick a speaker, rotate turns or ask everyone to reply in order. Branch from a completed turn to compare outcomes. Save excerpts as inspiration or preview and propose an addition to a draft. Revisit the source lines after ending the scene. |
 | Draft and revise | Write on a Markdown manuscript page and use focus mode to concentrate on the current paragraph. Stream an AI draft, rewrite selected passages, request editorial reviews, and compare versions using snapshots and experimental branches. |
 | Maintain continuity | Track events, foreshadowing, and character state with chapter, volume, and book summaries. Inspect, edit, and rebuild the project's AI memory. |

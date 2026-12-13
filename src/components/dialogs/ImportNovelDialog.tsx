@@ -18,10 +18,11 @@ import { Label } from '../ui/Label'
 interface ImportNovelDialogProps {
   open: boolean
   onClose: () => void
+  sourceChapters?: ImportedChapter[]
 }
 
 /** 导入小说向导对话框 */
-export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogProps) {
+export default function ImportNovelDialog({ open, onClose, sourceChapters }: ImportNovelDialogProps) {
   const createProject = useProjectStore((s) => s.createProject)
 
   // 表单状态
@@ -30,10 +31,10 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
   const [selectedFiles, setSelectedFiles] = useState<string[]>([])
 
   // 拆章结果
-  const [chapters, setChapters] = useState<ImportedChapter[]>([])
-  const [totalWords, setTotalWords] = useState(0)
+  const [chapters, setChapters] = useState<ImportedChapter[]>(sourceChapters ?? [])
+  const [totalWords, setTotalWords] = useState(() => sourceChapters?.reduce((n, row) => n + row.wordCount, 0) ?? 0)
   const [splitting, setSplitting] = useState(false)
-  const [splitDone, setSplitDone] = useState(false)
+  const [splitDone, setSplitDone] = useState(!!sourceChapters)
   const [splitError, setSplitError] = useState('')
 
   // 导入流程
@@ -132,8 +133,8 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
         </DialogHeader>
 
         <div className="px-5 py-4 space-y-4 max-h-[60vh] overflow-y-auto">
-          {/* ===== 文件选择 ===== */}
-          <div>
+          {/* 来源架已由主进程核对作品和章号，沿用成本预览与新项目确认。 */}
+          {!sourceChapters && <div>
             <Label>{t('project.selectNovelFiles')}</Label>
             <div className="flex gap-2">
               <div
@@ -154,7 +155,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
                 {t('action.select')}
               </Button>
             </div>
-          </div>
+          </div>}
 
           {/* ===== 拆章预览 ===== */}
           {splitting && (

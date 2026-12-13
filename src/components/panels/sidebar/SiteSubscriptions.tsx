@@ -1,3 +1,4 @@
+import PublicationPull from './PublicationPull'
 import { useEffect, useState } from 'react'
 import { useTranslation } from '../../../hooks/useTranslation'
 import { ipc } from '../../../services/ipc-client'
@@ -13,10 +14,14 @@ import { toast } from '../../ui/Toast'
 export default function SiteSubscriptions({ projectPath }: { projectPath: string }) {
   const project = useProjectStore(s => s.currentProject)
   const [open, setOpen] = useState(false)
+  const [pull, setPull] = useState(false)
   const { t } = useTranslation()
   if (project?.path !== projectPath || !project.writeToken) return null
   return <>
     <Button variant="ghost" onClick={() => setOpen(true)}>{t('sites.sites')}</Button>
+    <Button className="h-auto max-w-full whitespace-normal" variant="ghost" onClick={() => setPull(true)}>{t('pull.title')}</Button>
+    {pull && <PublicationPull key={project.writeToken} scope={{ projectPath, writeToken: project.writeToken }}
+      name={project.name} close={() => setPull(false)} />}
     {open && <SiteDialog key={project.writeToken} scope={{ projectPath, writeToken: project.writeToken }}
       name={project.name} close={() => setOpen(false)} />}
   </>
