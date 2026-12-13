@@ -93,3 +93,30 @@ export function nextSeat(table: TavernTable, cmd: Extract<TavernCommand, { type:
   const start = order.indexOf(previous?.responder ?? '') + 1
   return order.slice(start).find(uid => seats.includes(uid)) ?? seats[0]
 }
+
+/** 同一事件的发言和回应可分别选取。始终按时间线排序，保留原句和换行。 */
+export function tavernLines(table: TavernTable) {
+  return table.turns.flatMap(turn => turn.departing || turn.status === 'pending' ? [] :
+    (['text', 'reply'] as const).flatMap(part => {
+      const text = turn[part]
+      return text ? [{ key: turn.id + '/' + part, text, seq: turn.seq,
+        speaker: part === 'reply' ? turn.speaker : table.author, privateTo: turn.privateTo }] : []
+    }))
+}
+
+export interface TavernTransfer {
+  tableId: string
+  keys: string[]
+  excerpt: string
+  target: { draftId: number; expectedHash: string; expectedUpdatedAt: number } | null
+}
+
+export interface TavernReceipt extends TavernTransfer {
+  operationId: string
+  contentHash: string
+  proposalId: number | null
+}
+
+export function tavernAddition(base: string, excerpt: string) {
+  return (base ? '\n\n' : '') + excerpt
+}

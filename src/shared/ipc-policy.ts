@@ -168,6 +168,8 @@ export const IPC_CHANNEL_POLICY: Record<InvokeChannel, ChannelPolicy> = {
   'db:writing-range': { authority: 'write-project' },
   'tavern:list': { authority: 'read-project' },
   'tavern:read': { authority: 'read-project' },
+  'tavern:history': { authority: 'read-project' },
+  'tavern:transfer': { authority: 'write-project' },
   'tavern:commit': { authority: 'write-project' },
   'db:writing-review': { authority: 'write-project' },
   'db:draft-finalize': { authority: 'write-project' },
