@@ -15,6 +15,7 @@ import { characterTexts } from './character'
 import { workflowTexts } from './workflow'
 import { settingsTexts } from './settings'
 import { editorTexts } from './editor'
+import { artworkTexts } from './artwork'
 import { publicationTexts } from './publication'
 import { projectTexts } from './project'
 import { uiTexts } from './ui'
@@ -35,6 +36,7 @@ export const UI_TEXTS_DATA = {
   ...workflowTexts,
   ...settingsTexts,
   ...editorTexts,
+  ...artworkTexts,
   ...publicationTexts,
   ...projectTexts,
   ...uiTexts,

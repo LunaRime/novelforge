@@ -297,7 +297,9 @@ export default function ProjectTree() {
         draftsByChapter={draftsByChapter}
       />
 
-      {/* 3.6 连载监控 — 只读订阅与手动导入的章节对比、审计 */}
+      {/* 画册和连载工具共用当前项目连接，切换项目时旧令牌失效。 */}
+      {currentProject.writeToken && <Button type="button" variant="ghost" className="w-full justify-start"
+        onClick={() => globalEventBus.emit('OPEN_ARTWORK', { token: currentProject.writeToken! })}>{t('art.title')}</Button>}
       <PublicationGroup projectPath={p} />
 
       {/* 4. 草稿箱 — 独立分区，按章节分组展示草稿 */}

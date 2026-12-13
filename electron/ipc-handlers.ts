@@ -27,6 +27,7 @@ import { registerTemplatesController } from './controllers/templates-controller'
 import { registerHealthCheckIPC } from './controllers/health-check'
 import { registerMemoryController } from './controllers/memory-controller'
 import { registerStoryMemoryController } from './controllers/story-memory-controller'
+import { registerArtworkController } from './controllers/artwork-controller'
 import { registerSubmissionController } from './controllers/publication-submit-controller'
 import { registerPullController } from './controllers/publication-pull-controller'
 import { registerSiteController } from './controllers/publication-sites-controller'
@@ -76,6 +77,7 @@ export function registerIPCHandlers() {
   registerSiteController()
   registerPullController()
   registerSubmissionController()
+  registerArtworkController()
   registerEvidenceController()
   registerStylesController()
   // L4：MCP 桥（11 个 mcp: 通道）——并入唯一入口，不再由 main.ts 单独注册

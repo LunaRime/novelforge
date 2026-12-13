@@ -8,6 +8,7 @@ import { useProjectStore } from '../../stores/project-store'
 import { ErrorBoundary } from '../ErrorBoundary'
 import WritingCompanion from '../panels/WritingCompanion'
 import BottomPanel from '../panels/BottomPanel'
+import { ArtworkWorkspace } from '../panels/ArtworkStudio'
 import EditorArea from '../panels/EditorArea'
 import ReadingWorkspace from '../editor/ReadingWorkspace'
 import Sidebar from '../panels/Sidebar'
@@ -124,7 +125,7 @@ export default function WorkspaceLayout() {
                 <Panel id="editor" defaultSize="75%" minSize="25%" aria-label={t('panel.editor')}>
                   <main id="main-editor-area" tabIndex={-1} data-region="editor" className="h-full">
                     <ErrorBoundary fallbackLabel={t('error.editorFailed')}>
-                      <div className="h-full" hidden={readingMode}><EditorArea onNewProject={openNewProject} /></div>
+                      <div className="h-full" hidden={readingMode}><ArtworkWorkspace><EditorArea onNewProject={openNewProject} /></ArtworkWorkspace></div>
                       <ReadingWorkspace active={readingMode} />
                     </ErrorBoundary>
                   </main>

@@ -1,3 +1,5 @@
+import ArtworkStudio from '../panels/ArtworkStudio'
+import { captureExcerpt, type Excerpt } from '../../shared/artwork'
 import PublicationSubmit from './PublicationSubmit'
 import { handleSaveShortcut } from '../../lib/save-shortcut'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
@@ -58,6 +60,8 @@ export function FileProjectEditorDialog({ showTrigger = true }: { showTrigger?: 
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const [workspace, setWorkspace] = useState<Workspace>()
+  const [art, setArt] = useState<{ token: string; excerpt?: Excerpt }>()
+  const paper = useRef<HTMLTextAreaElement>(null)
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [savingBody, setSavingBody] = useState(false)
@@ -496,6 +500,7 @@ export function FileProjectEditorDialog({ showTrigger = true }: { showTrigger?: 
   }
 
   function changeOpen(next: boolean) {
+    if (!next && art) { setArt(undefined); return }
     if (!next) {
       if (pending.current) return
       if (dirty) { toast.warning(t('project.fileEditorSaveFirst')); return }
@@ -537,7 +542,9 @@ export function FileProjectEditorDialog({ showTrigger = true }: { showTrigger?: 
           <DialogTitle className="text-base">{t('project.fileEditor')}</DialogTitle>
           <DialogDescription>{t('project.fileEditorDescription')}</DialogDescription>
         </DialogHeader>
-        <div className="flex min-h-0 flex-col gap-3 overflow-auto bg-[var(--color-panel)] p-4" aria-busy={busy}>
+        {art && workspace?.token === art.token && <ArtworkStudio key={art.token} scope={{ token: art.token }}
+          excerpt={art.excerpt} back={() => { setArt(undefined); requestAnimationFrame(() => paper.current?.focus()) }} />}
+        <div className={art && workspace?.token === art.token ? 'hidden' : 'flex min-h-0 flex-col gap-3 overflow-auto bg-[var(--color-panel)] p-4'} aria-busy={busy}>
           <Button variant="outline" className="w-fit" disabled={busy || dirty} onClick={() => void load()}>{t('project.fileEditorChoose')}</Button>
           {workspace && recovery && (
             <div className="flex flex-col gap-2">
@@ -554,6 +561,8 @@ export function FileProjectEditorDialog({ showTrigger = true }: { showTrigger?: 
             <>
               <p className="truncate text-sm" title={workspace.path}>{workspace.path}</p>
               {workspace.activation && <p className="text-sm">{t('project.fileEditorActivated')}</p>}
+              {workspace.activation && <Button type="button" variant="outline" disabled={busy}
+                onClick={() => setArt({ token: workspace.token })}>{t('art.title')}</Button>}
               {workspace.activation && <PublicationSubmit key={workspace.token} scope={{ token: workspace.token }} disabled={busy || dirty} />}
               {workspace.activation && <StoryMemoryLedgerPanel scopeKey={workspace.token} fileToken={workspace.token} disabled={busy || dirty} />}
               {workspace.activation && <EvidenceIndexPanel fileToken={workspace.token} disabled={busy || dirty} />}
@@ -677,13 +686,20 @@ export function FileProjectEditorDialog({ showTrigger = true }: { showTrigger?: 
               {active && (
                 <form className="flex flex-col gap-2" onKeyDown={event => handleSaveShortcut(event, () => save(), !busy && dirty && !active.readOnly)}
                   onSubmit={event => { event.preventDefault(); void save() }}>
-                  <MarkdownField startInEdit aria-label={t('project.fileEditorBody')} rows={14} value={text} readOnly={active.readOnly || (busy && !savingBody)}
+                  <MarkdownField ref={paper} startInEdit aria-label={t('project.fileEditorBody')} rows={14} value={text} readOnly={active.readOnly || (busy && !savingBody)}
                     onChange={event => {
                       if (inferenceRun.current || inferencePreview || blueprintPreview) clearInference()
                       setText(event.target.value)
                     }}
                     className="[field-sizing:content] min-h-64 max-h-[65vh] resize-none overflow-y-auto rounded-lg border border-[var(--color-border)] bg-[var(--color-editor-bg)] p-4 font-[family-name:var(--font-writing)] text-base leading-relaxed shadow-[var(--shadow-sm)]" />
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
+                    {workspace.activation && active.number !== undefined && <Button type="button" variant="outline" disabled={busy}
+                      onMouseDown={e => e.preventDefault()} onClick={async () => {
+                        const field = paper.current
+                        if (!field || field.selectionStart === field.selectionEnd) { toast.info(t('art.selectFirst')); return }
+                        const excerpt = await captureExcerpt(text, field.selectionStart, field.selectionEnd, active.locator, active.number!, dirty)
+                        setArt({ token: workspace.token, excerpt })
+                      }}>{t('art.select')}</Button>}
                     <Button type="submit" disabled={busy || !dirty || active.readOnly}>{t(savingBody ? 'status.saving' : 'action.save')}</Button>
                     {dirty && <Button type="button" variant="outline" disabled={busy} onClick={() => setText(active.content)}>
                       {t('project.fileEditorDiscard')}
