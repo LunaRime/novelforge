@@ -297,7 +297,7 @@ export default function ProjectTree() {
         draftsByChapter={draftsByChapter}
       />
 
-      {/* 3.6 连载监控 — 手动导入平台章节，对比本地定稿相似度 + 审计 */}
+      {/* 3.6 连载监控 — 只读订阅与手动导入的章节对比、审计 */}
       <PublicationGroup projectPath={p} />
 
       {/* 4. 草稿箱 — 独立分区，按章节分组展示草稿 */}

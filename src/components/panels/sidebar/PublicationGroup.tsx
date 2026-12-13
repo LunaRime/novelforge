@@ -1,8 +1,9 @@
+import SiteSubscriptions from './SiteSubscriptions'
 import { CreateIcon } from '../../ui/ActionIcons'
 /**
  * PublicationGroup — 连载监控（项目结构侧栏组）
  *
- * 本地优先：作者手动粘贴平台章节正文（不自动抓取），与本地定稿对比相似度
+ * 只读订阅跟踪站点元数据。手动粘贴的平台章节正文仍与本地定稿对比相似度
  * （字符频率 Dice）+ 审计告警（术语/水文）。相似度徽标分色提示平台删改风险。
  */
 import { useState, useEffect } from 'react'
@@ -103,6 +104,7 @@ export default function PublicationGroup({ projectPath }: Props) {
         }
       />
 
+      {open && <SiteSubscriptions projectPath={projectPath} />}
       {!open ? null : entries.length === 0 ? (
         <div className="text-micro py-1 pl-3 opacity-40" style={{ color: 'var(--color-text-muted)' }}>
           {t('pub.empty')}
