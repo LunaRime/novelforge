@@ -189,7 +189,7 @@ describe('systemSuffix/systemRole 语言化（英文用户生成质量）', () =
     expect(localized.systemSuffix).toContain('{{step_guidance}}')
   })
 
-  it('全部 19 个模板的 systemRole 都有 en-US 变体', async () => {
+  it('全部内置模板的 systemRole 都有 en-US 变体', async () => {
     const mod = await loadModule()
     const missing = mod.BUILTIN_PROMPTS.filter(p => !p.systemRoleLocales?.['en-US']).map(p => p.key)
     expect(missing).toEqual([])
@@ -216,14 +216,14 @@ describe('ru-RU 模板（俄语）', () => {
     expect(localized.systemRole).toContain('эксперт по планированию')
   })
 
-  it('11 个 EDITABLE 模板都有 ru-RU content 变体', async () => {
+  it('可编辑模板都有 ru-RU content 变体', async () => {
     const mod = await loadModule()
     const editable = mod.BUILTIN_PROMPTS.filter(p => mod.EDITABLE_PROMPT_KEYS.includes(p.key))
     const missing = editable.filter(p => !p.contentLocales?.['ru-RU']).map(p => p.key)
     expect(missing).toEqual([])
   })
 
-  it('全部 19 个模板 systemRole 都有 ru-RU 变体', async () => {
+  it('全部内置模板 systemRole 都有 ru-RU 变体', async () => {
     const mod = await loadModule()
     const missing = mod.BUILTIN_PROMPTS.filter(p => !p.systemRoleLocales?.['ru-RU']).map(p => p.key)
     expect(missing).toEqual([])
@@ -258,7 +258,7 @@ describe('localizeTemplate 回退与完整性（续）', () => {
     expect(localized.systemRole).toContain('chapter blueprints')
   })
 
-  it('全部 19 个内置模板都有 en-US content 变体', async () => {
+  it('全部内置模板都有 en-US content 变体', async () => {
     const mod = await loadModule()
     const missing = mod.BUILTIN_PROMPTS.filter(p => !p.contentLocales?.['en-US']).map(p => p.key)
     expect(missing).toEqual([])
@@ -270,7 +270,7 @@ describe('localizeTemplate 回退与完整性（续）', () => {
     expect(mod.localizeTemplate(plain, 'en-US')).toBe(plain)
   })
 
-  it('全部 11 个 EDITABLE 模板都有 en-US 变体', async () => {
+  it('全部 可编辑模板都有 en-US 变体', async () => {
     const mod = await loadModule()
     const editable = mod.BUILTIN_PROMPTS.filter(p => mod.EDITABLE_PROMPT_KEYS.includes(p.key))
     const missing = editable.filter(p => !p.contentLocales?.['en-US']).map(p => p.key)
