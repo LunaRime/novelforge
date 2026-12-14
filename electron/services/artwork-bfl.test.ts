@@ -14,6 +14,25 @@ const poll = 'https://api.us1.bfl.ai/v1/get_result?id=remote'
 const sample = 'https://delivery-us1.bfl.ai/image.png?sig=temporary'
 const job: ArtJob = { id: 'job', state: 'queued', template: 'bfl-v1', model: cloudModel, seed: 7, width: 512, height: 768,
   prompt: '画面', created: 1, cloud: reserveCloud([], { limit: 4 }) }
+it('下载中途断网时丢弃残片，重新查询任务只发送 GET', async () => {
+  lookup.mockResolvedValue(['8.8.8.8'])
+  const remote = { ...job, remote: 'remote', cloud: { ...job.cloud!, poll } }
+  reply({ id: 'remote', status: 'Ready', result: { sample } })
+  send.mockImplementationOnce((_options, callback) => Object.assign(new EventEmitter(), {
+    end() {
+      const stream = Object.assign(new EventEmitter(), { statusCode: 200 })
+      callback(stream)
+      stream.emit('data', Buffer.from('partial'))
+      stream.emit('error', new Error('connection reset'))
+    },
+  }))
+  await expect(fetchCloud(remote, 'fixture', vi.fn())).rejects.toThrow('cloud')
+  reply({ id: 'remote', status: 'Ready', result: { sample } })
+  reply('complete')
+  expect(await fetchCloud(remote, 'fixture', vi.fn())).toEqual(Buffer.from('"complete"'))
+  expect(send.mock.calls.map(([opts]) => opts.method)).toEqual(['GET', 'GET', 'GET', 'GET'])
+})
+
 function reply(data: unknown, status = 200) {
   send.mockImplementationOnce((_options, callback) => Object.assign(new EventEmitter(), {
     end: vi.fn(() => callback(Object.assign(Readable.from([Buffer.from(JSON.stringify(data))]), { statusCode: status }))),
