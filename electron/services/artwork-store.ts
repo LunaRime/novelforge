@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSy
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { validatedDesign, type CoverDesign, type CoverVersion } from '../../src/shared/cover-design'
+import { reserveCloud, type CloudRequest } from '../../src/shared/artwork-cloud'
 import type { ArtJob } from '../../src/shared/artwork'
 import { assertProjectWriteHasNoLinks } from '../security/project-write-path'
 import { imageLimit } from './artwork-comfy'
@@ -49,11 +50,16 @@ export function artworkStore(root: string, dataDir: string, owner: string) {
     db.exec('COMMIT')
   } catch (error) { db.close(); throw error }
 
-  function save(job: ArtJob) {
+  function save(job: ArtJob, reservation?: CloudRequest) {
     if (!operationId.test(job.id)) throw new Error('invalid')
-    const data = JSON.stringify(job)
     db.exec('BEGIN IMMEDIATE')
     try {
+      if (reservation) {
+        // 在同一写事务完成查重、累计额度复核和操作登记，防止双窗口并发超限。
+        if (db.prepare('SELECT 1 FROM jobs WHERE id=?').get(job.id)) throw new Error('duplicate')
+        job.cloud = reserveCloud(list(), reservation)
+      }
+      const data = JSON.stringify(job)
       db.prepare('INSERT INTO jobs VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(job.id, data)
       db.prepare('INSERT INTO events(job,data) VALUES (?,?)').run(job.id, data)
       db.exec('COMMIT')
@@ -133,9 +139,9 @@ export function artworkStore(root: string, dataDir: string, owner: string) {
       db.prepare('INSERT INTO cover_adoptions(id,created) VALUES (?,?)').run(id, Date.now())
     },
   }
+  const list = () => db.prepare('SELECT data FROM jobs ORDER BY rowid DESC').all().map(row => JSON.parse(String(row.data)) as ArtJob)
   return {
-    save, read, store, covers, close: () => db.close(),
-    list: () => db.prepare('SELECT data FROM jobs ORDER BY rowid DESC').all().map(row => JSON.parse(String(row.data)) as ArtJob),
+    save, read, store, covers, close: () => db.close(), list,
     get(id: string): ArtJob | undefined {
       if (!operationId.test(id)) throw new Error('invalid')
       const row = db.prepare('SELECT data FROM jobs WHERE id=?').get(id)

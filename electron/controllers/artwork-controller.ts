@@ -2,6 +2,9 @@ import { dialog, nativeImage } from 'electron'
 import { randomInt } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { locateExcerpt, type Anchor, type ArtCommand, type ArtJob, type ArtResult, type ArtScope, type Excerpt } from '../../src/shared/artwork'
+import { cloudCredential, cloudModel } from '../../src/shared/artwork-cloud'
+import { resolveCredential } from '../credentials/resolve'
+import { fetchCloud, submitCloud } from '../services/artwork-bfl'
 import { DraftRepository } from '../repositories/draft-repository'
 import { guardedHandle } from '../security/ipc-guard'
 import { fetchImage, models, submit } from '../services/artwork-comfy'
@@ -51,6 +54,7 @@ async function command(sender: number, scope: ArtScope, cmd: ArtCommand): Promis
   const db = artworkStore(root, getProjectDataDir(root), projectId)
   const key = 'id' in cmd ? projectId + '/' + cmd.id : ''
   let locked = false
+  let cloudRequest = false
   const list = () => db.list().map(job => job.state === 'queued' && !pending.has(projectId + '/' + job.id)
     ? { ...job, state: 'check' as const } : job)
   try {
@@ -70,26 +74,36 @@ async function command(sender: number, scope: ArtScope, cmd: ArtCommand): Promis
       if (job) return { jobs: list() }
       if (typeof cmd.prompt !== 'string' || !cmd.prompt.trim() || cmd.prompt.length > 4000) throw new Error('invalid')
       const anchor = cmd.excerpt && await anchorFor(sender, scope, cmd.excerpt)
-      if (!(await models()).includes(cmd.model)) throw new Error('model')
+      cloudRequest = cmd.cloud !== undefined
+      if (cloudRequest && (!cmd.cloud || cmd.model !== cloudModel)) throw new Error('invalid')
+      const credential = cloudRequest ? resolveCredential(cloudCredential) : undefined
+      if (cloudRequest && !credential) throw new Error('credential')
+      const reference = cmd.cloud?.reference ? db.read(cmd.cloud.reference) : undefined
+      if (!cloudRequest && !(await models()).includes(cmd.model)) throw new Error('model')
       source.scope()
       const item: ArtJob = { id: cmd.id, created: Date.now(), prompt: cmd.prompt, model: cmd.model,
-        seed: randomInt(0x7fffffff), template: 'sd-v1', width: 512, height: 768, anchor, state: 'queued' }
+        seed: randomInt(0x7fffffff), template: cloudRequest ? 'bfl-v1' : 'sd-v1', width: 512, height: 768, anchor, state: 'queued' }
       // 发请求前持久化操作号。未收到编号的任务只能手动核实，不自动重发。
-      db.save(item)
+      db.save(item, cmd.cloud)
       try {
-        const remote = await submit(item)
-        db.save({ ...item, remote, state: 'submitted' })
+        const receipt = credential ? await submitCloud(item, credential, reference) : { remote: await submit(item) }
+        Object.assign(item, receipt)
       } catch {
         db.save({ ...item, state: 'check' })
+        return { jobs: list() }
       }
+      db.save({ ...item, state: 'submitted' })
     } else if (!job) throw new Error('invalid')
     else if (cmd.op === 'resume' && job.state === 'paused' && job.remote) db.save({ ...job, state: 'submitted' })
     else if (cmd.op === 'poll') {
       if (!['submitted', 'fetching'].includes(job.state)) return { jobs: list() }
       try {
-        const bytes = await fetchImage(job, () => {
+        cloudRequest = job.template === 'bfl-v1'
+        const fetching = () => {
           if (db.get(job.id)?.state !== 'paused') db.save({ ...job, state: 'fetching' })
-        })
+        }
+        const bytes = cloudRequest ? await fetchCloud(job, resolveCredential(cloudCredential) ?? '', fetching)
+          : await fetchImage(job, fetching)
         if (bytes && db.get(job.id)?.state !== 'paused') {
           validatePng(bytes)
           const decoded = nativeImage.createFromBuffer(bytes)
@@ -145,6 +159,9 @@ async function command(sender: number, scope: ArtScope, cmd: ArtCommand): Promis
     return { jobs: list() }
   } catch (error) {
     const reason = error instanceof Error ? error.message : ''
+    if (reason === 'duplicate') return { jobs: list() }
+    if (reason === 'budget' || reason === 'credential' || reason === 'expired') return { jobs: list(), error: reason }
+    if (cloudRequest && (reason === 'cloud' || error instanceof SyntaxError)) return { jobs: list(), error: 'cloud' }
     return { jobs: list(), error: reason === 'size' || reason === 'model' || reason === 'cancel' || reason === 'invalid' ? reason
       : reason === 'storage' || (error instanceof Error && 'code' in error) ? 'storage' : 'local' }
   } finally {

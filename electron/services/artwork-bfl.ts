@@ -44,7 +44,7 @@ async function transfer(url: URL, key?: string, body?: string) {
   return new Promise<Buffer>((resolve, reject) => {
     const req = request({ hostname: addresses[0], servername: url.hostname, agent: false, signal, headers,
       method: body ? 'POST' : 'GET', path: url.pathname + url.search }, res => {
-      res.on('error', reject)
+      res.on('error', () => reject(new Error('cloud')))
       if (res.statusCode !== 200 && res.statusCode !== 202) {
         reject(new Error(!key && [401, 403, 404, 410].includes(res.statusCode ?? 0) ? 'expired' : 'cloud'))
         res.destroy()
@@ -59,7 +59,7 @@ async function transfer(url: URL, key?: string, body?: string) {
       })
       res.on('end', () => resolve(Buffer.concat(chunks)))
     })
-    req.on('error', reject)
+    req.on('error', () => reject(new Error('cloud')))
     req.end(body)
   })
 }
