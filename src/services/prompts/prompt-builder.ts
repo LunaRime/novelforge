@@ -1,3 +1,4 @@
+import type { SupportedLocale } from '../../shared/locale'
 import type { PromptTemplate } from '../prompt-templates'
 import { BUILTIN_PROMPTS, localizeTemplate, appendOutputLanguage } from '../prompt-templates'
 
@@ -19,7 +20,7 @@ export class BasePromptBuilder {
   }
 
   /** 打包输出最终经过所有合法性替换的字符串 */
-  public build(): string {
+  public build(outputLocale?: SupportedLocale): string {
     let result = this.template.content
     for (const [key, value] of Object.entries(this.variables)) {
       // 包裹正文边界，并用替换回调保留正文里的 $&、$' 等字面内容。
@@ -39,7 +40,7 @@ export class BasePromptBuilder {
     if (suffix) {
       let renderedSuffix = suffix
       for (const [key, value] of Object.entries(this.variables)) {
-        renderedSuffix = renderedSuffix.replaceAll(`{{${key}}}`, value)
+        renderedSuffix = renderedSuffix.replaceAll(`{{${key}}}`, () => value)
       }
       result = result + '\n\n' + renderedSuffix
     }
@@ -51,13 +52,13 @@ export class BasePromptBuilder {
       .replace(/\n{3,}/g, '\n\n')
 
     // 防御性校验：检查是否有未处理的模板占位符
-    const missing = result.match(/\{\{.*?\}\}/g)
+    const missing = result.match(/\{\{[a-zA-Z_]\w*\}\}/g)
     if (missing) {
-      console.warn(`[PromptBuilder] 警告：模板 "${this.template.name}" 中有未赋值的变量残留:`, missing)
+      console.warn('[PromptBuilder] 未赋值的变量数量', missing.length)
     }
 
-    // 输出语言约束（始终在最后，优先级最高；与 renderPrompt 行为对齐）
-    return appendOutputLanguage(result)
+    // 显式作品语言优先，未指定时沿用界面语言。
+    return appendOutputLanguage(result, outputLocale)
   }
 }
 

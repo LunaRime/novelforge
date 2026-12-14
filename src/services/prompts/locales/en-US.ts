@@ -303,6 +303,9 @@ Rigorously extrapolate the book-wide plot outline. Write "structural turning poi
 
   'next_chapter_draft': `You are serializing the latest chapter.
 
+【Novel settings】
+{{novel_config}}
+
 【Plot Memory Bank and Preceding Break Context】
 - [Overall plot progress]: {{global_summary}}
 - [Character state monitor]: {{character_states}}
@@ -331,6 +334,12 @@ Rigorously extrapolate the book-wide plot outline. Write "structural turning poi
 
   'refine_chapter': `Polish and detail-fill the chapter draft.
 
+【Character states】
+{{character_states}}
+
+【Narrative voice】
+{{voice_profile}}
+
 【Plot Context】
 - Book-wide progress summary: {{global_summary}}
 - Recent chapter review: {{short_summary}}
@@ -357,6 +366,9 @@ Rigorously extrapolate the book-wide plot outline. Write "structural turning poi
 {{writing_style}}`,
 
   'consistency_check': `Review the following chapter.
+
+【Foreshadowing】
+{{foreshadowing}}
 
 【Chapter to Review】
 {{chapter_content}}
