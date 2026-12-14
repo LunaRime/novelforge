@@ -607,7 +607,7 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 
 - [x] I1 作品画册、本地单图任务和素材导出。
 - [x] I2 封面底图、可编辑文字层、尺寸与采用版本。
-- [ ] I3 云端适配器、费用上限和站点封面交付。
+- [x] I3 云端适配器、费用上限和站点封面交付。真实服务验收缺口见下方 ×。
 
 - [x] I1.1 选段工作快照保留稿件引用、章号、UTF-16 偏移、文本版本与前后文。定位回归覆盖表情符号、前插、重复引句、删除及上下文变化。
 
@@ -661,6 +661,9 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 
 - [x] I3.7 三语 README 与[云端及交付验收](11-illustration-and-cover-studio.md#i3-云端与封面交付验收)已更新。Windows 全量 4,505 项通过、2 项跳过。应用与 core 类型检查、Lint、边界、122 项契约、生产构建与构建契约通过。两个清单无变化，保留原构建提示。
 - **×** 本轮使用隔离协议模拟服务，未验证真实付费生成、真实平台账号、实际费用与画面质量。番茄和作家助手由作者手动交接。
+
+- [x] [PR #86](https://github.com/LunaRime/novelforge/pull/86) 的 `d39c8d9b9606140895f75b1a6bb909afd1f11eef` 通过[三平台 CI](https://github.com/LunaRime/novelforge/actions/runs/49192878690) 和 [CodeQL 三项分析](https://github.com/LunaRime/novelforge/actions/runs/49192876445)。PR 开放扫描告警 0。七次模块提交合并为 `10e09fe`，主项目目录已快进同步，24 个变更文件及完整文件树与受检分支一致。
+- [x] 主分支 `10e09fe619ca56f3f702f6bb3587b4ab79fac086` 的 [push CI](https://github.com/LunaRime/novelforge/actions/runs/49193674127) 和 [CodeQL](https://github.com/LunaRime/novelforge/actions/runs/49193673840) 均通过。83 条既有开放扫描告警均在本次变更文件之外。
 
 ### L：国际化维护、缺失检查与性能（7–12 人日）
 
