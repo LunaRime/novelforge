@@ -647,6 +647,8 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 
 - [x] 主分支 `1420fa19c625fa0b0c700d9cdcc94bc66b178888` 的 [push CI](https://github.com/LunaRime/novelforge/actions/runs/49136543062) 和 [CodeQL](https://github.com/LunaRime/novelforge/actions/runs/49136542859) 均通过。83 条既有开放扫描告警均在本次变更文件之外。
 
+- [x] I3.1 FLUX1.1 [pro] 使用独立凭据引用，固定 512 × 768 PNG，可选一张画册参考图。项目累计积分预检包含结果未知的请求。地址、过期下载回查、密钥隔离和预算定向 3 项通过。
+
 ### L：国际化维护、缺失检查与性能（7–12 人日）
 
 L1 建立词条检索和可复现漏译样本，L2 将检查接入变更与全库 CI，L3 核验三语界面和运行性能。各产品阶段继续负责自身文案，L 交付共享规则和证据。L1/L2 可与产品功能开发并行，L3 复用联合验收的桌面场景。[国际化分期与验收](12-i18n-maintenance-and-coverage.md)
