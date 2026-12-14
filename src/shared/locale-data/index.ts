@@ -2,7 +2,7 @@
  * 字典入口 —— 把各分片合并回**同一个扁平对象**，形状与切分前完全一致。
  *
  * ⚠️ 这里必须保持扁平（`UI_TEXTS['editor.save']`），不能改成嵌套
- * （`UI_TEXTS['zh-CN'].editor.save`）—— 3502 个调用点与 TextKey 都依赖扁平形状。
+ * （`UI_TEXTS['zh-CN'].editor.save`）—— 同步调用点与 TextKey 都依赖扁平形状。
  *
  * 分片文件由 scripts/split-i18n-dict.cjs 生成；改条目请直接改对应分片。
  */

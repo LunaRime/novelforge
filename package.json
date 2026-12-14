@@ -37,6 +37,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:contracts": "vitest run src/contracts",
+    "i18n:find": "node scripts/i18n-find.mjs",
     "check:boundaries": "node scripts/check-boundaries.mjs",
     "migrate:files": "node scripts/migrate-to-files.mjs",
     "gen:tokens": "node scripts/extract-tokens.cjs",
