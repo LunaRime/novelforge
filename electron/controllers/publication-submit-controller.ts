@@ -1,3 +1,5 @@
+import { artworkStore } from '../services/artwork-store'
+import { getProjectDataDir } from '../utils/config-utils'
 import { authorPortal } from '../services/publication-domestic'
 import { dialog, shell } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
@@ -15,7 +17,7 @@ import { accessSitesAt, currentSiteProject } from './publication-sites-controlle
 type Ledger = ReturnType<typeof submissionLedger>
 type Client = Awaited<ReturnType<typeof connectWordPress>>
 type Item = { receipt: Receipt; text: string; change: Awaited<ReturnType<typeof finalized>>[number]['change'] }
-type Batch = { projectId: string; token: string; connection: string; client?: Client; items: Item[]; cover?: Buffer; expires: number }
+type Batch = { projectId: string; token: string; connection: string; client?: Client; items: Item[]; cover?: Buffer; mediaId?: number; expires: number }
 const previews = new Map<number, Batch>()
 const busy = new Set<string>()
 const actions: WPAction[] = ['draft', 'pending', 'publish']
@@ -78,16 +80,33 @@ async function execute(sender: number, scope: SubmissionScope, cmd: SubmissionCo
       let client: Client | undefined
       let target: string
       let cover: Buffer | undefined
+      let coverFormat: Receipt['coverFormat']
+      const coverVersion = dest.coverVersion
+      if (coverVersion !== undefined) {
+        // 只允许作者已采用的当前版本。预览后冻结原字节，切换封面不会改变本批。
+        reader.scope()
+        const db = artworkStore(reader.projectPath, getProjectDataDir(reader.projectPath), projectId)
+        try {
+          if (db.covers.list().current !== coverVersion) throw new Error('changed')
+          const frozen = db.covers.frozen(coverVersion)
+          cover = frozen.bytes
+          coverFormat = frozen.version.design.format
+        } finally { db.close() }
+      }
       let action: Receipt['action'] = 'exported'
       if (dest.site === 'wordpress') {
         if (!actions.includes(dest.action)) throw new Error('action')
         action = dest.action
         client = await connectWordPress(dest, action)
+        if (cover && !client.canUpload) throw new Error('invalid')
         target = targetOf(client)
       } else {
         if (!['fanqie', 'yuewen'].includes(dest.site) || [dest.account, dest.book].some(s => !s.trim() || s.length > 120 || s.includes('·'))) throw new Error('target')
         target = [dest.site, dest.account.trim(), dest.book.trim()].join(' · ')
-        if (dest.cover) cover = await selectCover()
+        if (dest.cover && !cover) {
+          cover = await selectCover()
+          coverFormat = 'png'
+        }
       }
       const version = cover && createHash('sha256').update(cover).digest('hex')
       const token = randomUUID()
@@ -96,8 +115,8 @@ async function execute(sender: number, scope: SubmissionScope, cmd: SubmissionCo
         const hash = digest(text)
         const revision = change.revisionId
         const heading = client ? articleText(title) : title
-        const id = digest(JSON.stringify([projectId, target, chapter, revision, heading, hash, client ? action : token]))
-        const receipt: Receipt = { id, target, chapter, title: heading, hash, revision, action, state: 'queued', cover: version, at: Date.now() }
+        const id = digest(JSON.stringify([projectId, target, chapter, revision, heading, hash, client ? action : token, ...(client && coverVersion ? [coverVersion, version] : [])]))
+        const receipt: Receipt = { id, target, chapter, title: heading, hash, revision, action, state: 'queued', cover: version, coverFormat, coverVersion, at: Date.now() }
         return { receipt, text, change }
       })
       reader.scope()
@@ -126,7 +145,7 @@ async function execute(sender: number, scope: SubmissionScope, cmd: SubmissionCo
           await validate(item)
           zip.addFile(String(i + 1).padStart(3, '0') + '-chapter-' + item.receipt.chapter + '.txt', item.text)
         }
-        if (batch.cover) zip.addFile('cover.png', batch.cover)
+        if (batch.cover) zip.addFile(receipts[0].coverFormat === 'jpeg' ? 'cover.jpg' : 'cover.png', batch.cover)
         zip.addFile('manifest.json', JSON.stringify(receipts.map(r => ({ ...r, state: 'exported' })), null, 2))
         reader.scope()
         await zip.writeToFile(choice.filePath, true)
@@ -141,35 +160,55 @@ async function execute(sender: number, scope: SubmissionScope, cmd: SubmissionCo
       // 只有此前章节都拿到目标回执，才允许推进顺序。
       if (ledger(s => receipts.slice(0, index).some(prev => s.latest(prev.id)?.state !== prev.action))) throw new Error('check')
       const prior = ledger(s => s.latest(r.id))
-      if (prior?.state === r.action) return done()
+      const history = ledger(s => s.related(r))
+      if (prior?.state === r.action) {
+        // 同一稿件可能已换过封面，不能用旧回执声称当前封面已送达。
+        if (r.cover && (history.some(other => other.state === 'check' || other.state === 'returned')
+          || history.find(other => other.remote)?.mediaId !== prior.mediaId)) throw new Error('check')
+        if (r.cover) batch.mediaId = prior.mediaId
+        return done()
+      }
       if (prior?.state !== 'queued' && !(prior?.state === 'check' && cmd.retry === true)) throw new Error('check')
       const expected = { ...r, slug: slugOf(r) }
       // 同一版从草稿送审或公开时沿用文章号，避免再建一篇。远端已编辑则暂停。
-      const related = ledger(s => actions.map(action => s.latest(digest(JSON.stringify([projectId, r.target, r.chapter,
-        r.revision, r.title, r.hash, action])))).filter(other => other && other.id !== r.id))
+      const related = history.filter(other => other.id !== r.id)
       if (related.some(other => other?.state === 'check' || other?.state === 'returned')) throw new Error('check')
-      const existing = related.find(other => other?.remote)
+      const existing = related.find(other => other.remote)
+      const matching = related.find(other => other.cover === r.cover && other.mediaId)
+      const mediaId = prior.mediaId ?? batch.mediaId ?? matching?.mediaId
       if (existing?.remote) {
-        const actual = await client.article(expected, existing.remote)
-        if (actual.state === r.action) {
-          ledger(s => s.append({ ...r, ...actual }))
+        const actual = await client.article({ ...expected, mediaId: existing.mediaId }, existing.remote)
+        if (actual.state === r.action && (!r.cover || (mediaId && mediaId === existing.mediaId))) {
+          if (r.cover) batch.mediaId = existing.mediaId
+          ledger(s => s.append({ ...r, ...actual, mediaId: existing.mediaId }))
           return done()
         }
         if (actions.indexOf(actual.state) > actions.indexOf(r.action as WPAction)) throw new Error('check')
       }
       await validate(item)
-      const result = await client.article(expected, existing?.remote, { text: item.text, async beforeSend() {
+      let claimed = false
+      const claim = async () => {
         await validate(item)
-        if (previews.get(sender) !== batch || Date.now() >= batch.expires || !ledger(s => s.claim(r, cmd.retry === true))) throw new Error('changed')
-      } })
-      ledger(s => s.append({ ...r, ...result }))
+        if (previews.get(sender) !== batch || Date.now() >= batch.expires) throw new Error('changed')
+        if (!claimed && !ledger(s => s.claim({ ...r, mediaId }, cmd.retry === true))) throw new Error('changed')
+        claimed = true
+      }
+      // 远端媒体与文章分别有回执。断线后复用已确认的媒体号，不重新上传。
+      if (batch.cover && r.coverFormat) {
+        batch.mediaId = mediaId ?? await client.uploadCover(batch.cover, r.coverFormat, claim)
+        if (claimed) ledger(s => s.append({ ...r, state: 'check', mediaId: batch.mediaId }))
+      }
+      const delivered = { ...r, mediaId: batch.mediaId }
+      const result = await client.article({ ...expected, mediaId: batch.mediaId }, existing?.remote,
+        { text: item.text, beforeSend: claim })
+      ledger(s => s.append({ ...delivered, ...result }))
       if (result.state !== r.action) throw new Error('check')
       return done()
     }
     const old = ledger(s => s.latest(cmd.id))
     if (!old) throw new Error('missing')
     if (cmd.op === 'verify' && old.action !== 'exported') {
-      if (old.state === 'queued' || old.state === 'returned' || !Number.isSafeInteger(cmd.remote) || cmd.remote <= 0 || (old.remote && old.remote !== cmd.remote)) throw new Error('remote')
+      if ((old.cover && !old.mediaId) || old.state === 'queued' || old.state === 'returned' || !Number.isSafeInteger(cmd.remote) || cmd.remote <= 0 || (old.remote && old.remote !== cmd.remote)) throw new Error('remote')
       const client = await connectWordPress(cmd.destination, 'draft')
       if (old.target !== targetOf(client)) throw new Error('target')
       const result = await client.article({ ...old, slug: slugOf(old) }, cmd.remote)

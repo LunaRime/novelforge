@@ -70,7 +70,7 @@ export async function connectWordPress(input: { address: string; username: strin
   const category = positive(input.category)
   const origin = endpoint.origin
   const header = 'Basic ' + Buffer.from(input.username.trim() + ':' + input.password).toString('base64')
-  const call = async (path: string, params: Record<string, string>, post?: { json: string; beforeSend: () => void | Promise<void> }) => {
+  const call = async (path: string, params: Record<string, string>, post?: import('./publication-network').SitePost) => {
     const url = new URL('/wp-json/wp/v2/' + path, origin)
     url.search = new URLSearchParams(params).toString()
     const response = await readSource(url, { origin, header }, post)
@@ -95,15 +95,23 @@ export async function connectWordPress(input: { address: string; username: strin
   }
   return {
     book,
+    canUpload: !!action && user.capabilities?.upload_files === true,
+    async uploadCover(media: Buffer, format: 'png' | 'jpeg', beforeSend: () => Promise<void>) {
+      if (!action || user.capabilities?.upload_files !== true) throw new SiteFailure('permission')
+      const { data } = await call('media', { _fields: 'id,author,mime_type' }, { media, format, beforeSend })
+      if (data.author !== account || data.mime_type !== 'image/' + format) throw new SiteFailure('identity')
+      return positive(data.id)
+    },
     /** 对账读取编辑态原文，不能凭标题或公开渲染结果认领文章。 */
-    async article(expected: { title: string; hash: string; slug: string }, remote?: number,
+    async article(expected: { title: string; hash: string; slug: string; mediaId?: number }, remote?: number,
       send?: { text: string; beforeSend: () => void | Promise<void> }) {
       if (!action || (!send && !remote)) throw new SiteFailure('permission')
       const path = remote === undefined ? 'posts' : 'posts/' + positive(remote)
-      const { data } = await call(path, { context: 'edit', _fields: 'id,author,categories,status,title,content,slug' },
+      const { data } = await call(path, { context: 'edit', _fields: 'id,author,categories,status,title,content,slug,featured_media' },
         send && { beforeSend: send.beforeSend, json: JSON.stringify({ title: expected.title, content: send.text,
-          slug: expected.slug, categories: [category], status: action, author: account }) })
-      if ((remote && data.id !== remote) || data.author !== account || !Array.isArray(data.categories)
+          slug: expected.slug, categories: [category], status: action, author: account, featured_media: expected.mediaId }) })
+      if ((expected.mediaId !== undefined && data.featured_media !== positive(expected.mediaId))
+        || (remote && data.id !== remote) || data.author !== account || !Array.isArray(data.categories)
         || !data.categories.includes(category) || data.slug !== expected.slug || data.title?.raw !== expected.title
         || typeof data.content?.raw !== 'string' || digest(data.content.raw) !== expected.hash
         || (data.status !== 'draft' && data.status !== 'pending' && data.status !== 'publish')) throw new SiteFailure('identity')

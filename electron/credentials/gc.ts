@@ -40,7 +40,8 @@ import { readCredentialFile, unsetStoredValue } from './store'
  * 不该顺带写任何文件；拿到的快照晚一拍也无所谓（见文件头「时机」）。
  */
 function collectReferencedRefs(): Set<string> {
-  const referenced = new Set<string>()
+  // 图像供应商独立于文本模型列表，不能在删除文本账户时被当作孤儿回收。
+  const referenced = new Set<string>(['BFL_API_KEY'])
   for (const account of readProvidersFile().accounts) {
     if (account.apiKeyRef) referenced.add(account.apiKeyRef)
   }
