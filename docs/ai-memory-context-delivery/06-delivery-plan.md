@@ -669,9 +669,9 @@ Windows 本地全量 4,343 项通过，2 项跳过，存储契约 102 项通过�
 
 L1 建立词条检索和可复现漏译样本，L2 将检查接入变更与全库 CI，L3 核验三语界面和运行性能。各产品阶段继续负责自身文案，L 交付共享规则和证据。L1/L2 可与产品功能开发并行，L3 复用联合验收的桌面场景。[国际化分期与验收](12-i18n-maintenance-and-coverage.md)
 
-- [ ] L1 维护索引、复现与基线。
-- [ ] L2 缺失检查与采用。
-- [ ] L3 界面验证与性能。
+- [x] L1 维护索引、复现与基线。
+- [x] L2 缺失检查与采用。
+- [x] L3 界面验证与性能。
 - [x] L1.1 从分片源码构建维护索引，与实际合并入口逐键核对。新增 `pnpm i18n:find`，支持键、前缀、三语检索、源码行列、同文候选和 JSON。三项定向回归通过。
 
 - [x] L1.2 七种故障夹具与旧守卫重放。缺俄语列能被旧真值检查识别，空白、漏参数、别名、动态缺项、硬编码、提示模板回退各有独立证据。英俄 DOM 复现中文空态并核对错误与重试文本。7 个文件共 78 项通过。
@@ -707,6 +707,10 @@ L1 建立词条检索和可复现漏译样本，L2 将检查接入变更与全�
 - [x] L3.3 已记录[窗口与性能验收](12-i18n-maintenance-and-coverage.md#8-l3-窗口与性能验收)及[原始样本](l3-locale-samples.json)。单章、千章分别首次和复用各 30 次，三语切换 30 次 p95 为 408 ms。维持同步加载，暂不启用缓存。
 - **×** 实窗在 Windows 运行。未实机验证 macOS 原生菜单和 Linux 桌面，未完成母语审阅。本机测量未清空操作系统文件缓存，不能替代 CI 耗时分布。
 - [x] L1–L3 最终本地全量 4,524 项通过、2 项跳过，122 项契约通过。类型、core、Lint、边界、国际化检查、生产构建、构建契约和生产实窗复测通过。根清单仅新增两个命令，打包清单未变，保留分包提示。
+
+- [x] [PR #87](https://github.com/LunaRime/novelforge/pull/87) 的 `6f2e4e60063929a7e91080dc8ad9dc6957af8c5d` 通过[三平台 CI](https://github.com/LunaRime/novelforge/actions/runs/49197936361) 与 [CodeQL 三项分析](https://github.com/LunaRime/novelforge/actions/runs/49197931197)。PR 开放扫描告警为 0。14 次模块提交统一合并，主目录快进同步。48 个变更文件及完整文件树与受检分支一致。
+- [x] 主分支 `db98411348d3ace752800d5368523f5c3cb44ecb` 的 [push CI](https://github.com/LunaRime/novelforge/actions/runs/49198426259) 与 [CodeQL](https://github.com/LunaRime/novelforge/actions/runs/49198425734) 均通过。PR 和主线的国际化检查步骤均用时约 6 秒。
+- **×** 合并前后主分支均有 83 条开放扫描告警。变更文件中的 5 条为 build.yml 的既有 actions/missing-workflow-permissions，编号 1–5，创建于 2026-11-22。本次未新增告警。
 
 ```mermaid
 flowchart LR
