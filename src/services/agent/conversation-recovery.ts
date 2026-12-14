@@ -19,7 +19,7 @@
  *   「仅思考无正文」的引用形态（quote-only assistant）可被正常路径产出（引擎空正文 + 有思考），
  *   非崩溃残片 → 本层不动，留 UI/后续裁决（C4 report 记录）。
  * - streaming:true 持久化 = 崩溃/错误后未收尾（正常 onDone 清 flag 后才落盘）→ 恢复时清 flag；
- *   纯空白消息（含崩溃留下的流式占位符）→ 整条过滤。
+ *   纯空白占位符过滤，但已登记的操作回执即使没有正文也必须保留。
  * - 本层为纯函数：无 store / IPC 运行时依赖（仅 import type + 纯清洗函数 stripDsmlMarkup），
  *   archive-codec.parseArchive 与 workflow-store.restoreCheckpoint 共用；L2（checkpoint 迁 DB）
  *   迁移时直接复用，勿双写实现。
@@ -87,7 +87,7 @@ export function sanitizeAgentMessage(msg: AgentMessage): AgentMessage | null {
   // 工具结果可能是整条回复的唯一产物，恢复时仍保留已完成工具的引用。
   const hasResultReference = msg.role === 'assistant' && Array.isArray(msg.toolCalls)
     && msg.toolCalls.some(call => call?.status === 'completed' && isAgentResultReference(call.resultReference))
-  if (cleaned.trim() === '' && !msg.error && !msg.artifacts?.length && !msg.legacyArtifacts?.length && !hasResultReference) return null
+  if (cleaned.trim() === '' && !msg.error && !msg.artifacts?.length && !msg.legacyArtifacts?.length && !hasResultReference && !msg.turn) return null
   if (cleaned === msg.content && msg.streaming !== true) return msg
   if (cleaned === msg.content) {
     // 仅陈旧 streaming flag：清 flag，正文不变

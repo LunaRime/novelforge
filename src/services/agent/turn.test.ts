@@ -1,14 +1,15 @@
 import { expect, it, vi } from 'vitest'
 import { runAgentLoop, type AgentEngineCallbacks } from './agent-engine'
+import { sanitizeAgentMessage } from './conversation-recovery'
 import { buildAgentTool } from './tool-registry'
-import { createTurn, type TurnReceipt } from './turn'
+import { createTurn, verified, type TurnReceipt } from './turn'
 
 const call = (cursor: number, name = 'read') => '<tool_call>' + JSON.stringify({ name, arguments: { cursor } }) + '</tool_call>'
 function replay(responses: string[], turn = createTurn(), task = '查资料', abort = new AbortController()) {
   const receipts: TurnReceipt[] = []
   const checkpoints: TurnReceipt[] = []
   const callbacks: AgentEngineCallbacks = {
-    onTurn: r => receipts.push(r), onCheckpoint: r => { checkpoints.push(r) },
+    onLateWrite: vi.fn(), onTurn: r => receipts.push(r), onCheckpoint: r => { checkpoints.push(r) },
     onProgress: vi.fn(), onTextChunk: vi.fn(), onToolCallStart: vi.fn(), onToolCallComplete: vi.fn(),
     onToolCallConfirmRequired: async () => false, onDone: vi.fn(), onError: vi.fn(),
   }
@@ -77,6 +78,10 @@ it('写入超时等待核对，迟到成功和后续调用不再触发写入', a
   const r = replay([call(1, 'write') + call(2, 'write'), call(1, 'write')])
   await r.done
   await new Promise(resolve => setTimeout(resolve, 50))
+  expect(r.callbacks.onLateWrite).toHaveBeenCalledWith(r.receipts[0].operation, expect.objectContaining({ success: true }))
+  const restored = sanitizeAgentMessage({ id: 'a', role: 'assistant', content: '', streaming: true, createdAt: Date.now(),
+    turn: JSON.parse(JSON.stringify(r.checkpoints[0])) })
+  expect(restored).toMatchObject({ streaming: false, turn: { reason: 'checkWrite', operation: r.receipts[0].operation } })
   expect(r.write).toHaveBeenCalledOnce()
   expect(r.generate).toHaveBeenCalledOnce()
   expect(r.receipts.map(c => c.reason)).toEqual(['checkWrite'])
@@ -89,4 +94,15 @@ it('取消后不再发起模型调用', async () => {
   await r.done
   expect(r.generate).toHaveBeenCalledOnce()
   expect(r.receipts[0].reason).toBe('cancelled')
+})
+
+it('修改两处并展示差异必须同时核对操作、目标和前后文本', () => {
+  const request = '修改文件“第三章.md”，修改两处不一致并给我差异'
+  const edits = ['甲', '乙'].map(id => ({ id, status: 'completed' as const, toolName: 'edit_file', changedTarget: '第三章.md',
+    arguments: { old_string: id, new_string: id + '改' } }))
+  const diff = '甲 → 甲改，乙 → 乙改'
+  expect(verified('write', [], edits.slice(0, 1), request, diff)).toBe(false)
+  expect(verified('write', [], edits, request, '改好了')).toBe(false)
+  expect(verified('write', [], edits, request.replace('第三', '第四'), diff)).toBe(false)
+  expect(verified('write', [], edits, request, diff)).toBe(true)
 })

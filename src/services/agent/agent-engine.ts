@@ -72,6 +72,7 @@ export interface ToolCallInfo {
   toolName: string
   arguments: Record<string, unknown>
   status: 'pending' | 'running' | 'completed' | 'failed' | 'waiting_confirm'
+  changedTarget?: string
   uncertainWrite?: boolean
   rejected?: boolean
   result?: string
@@ -110,6 +111,8 @@ export interface AgentEngineCallbacks {
   onToolCallConfirmRequired: (toolCall: ToolCallInfo) => Promise<boolean>
   /** 进度更新 */
   onProgress?: (progress: AgentProgress) => void
+  /** 已超时操作的最终回执，不触发模型续行。 */
+  onLateWrite?: (id: string, result: ToolResult) => void
   /** 消息流收口与交付结论分开，以便旧调用端逐步迁移。 */
   onTurn?: (receipt: TurnReceipt) => void
   onCheckpoint?: (receipt: TurnReceipt) => void | Promise<boolean>
@@ -234,12 +237,14 @@ export async function runAgentLoop(
   let parseFailures = 0
   let replanned = false
   let terminal = false
+  let operation: string | undefined
+  let failedWrite = false
   let lastFailure = false
   const observations = new Map<string, string>()
   const mutations = new Set<string>()
   function receipt(reason: TurnReason): TurnReceipt {
     return {
-      requestId: turn.requestId, goal, reason, steps: turn.steps, repairs, remaining: turn.remaining,
+      requestId: turn.requestId, goal, reason, operation, parallel: turn.width, autoContinue: turn.autoContinue, steps: turn.steps, repairs, remaining: turn.remaining,
       allowedTools: options?.allowedTools?.slice(),
       successful: allToolCalls.filter(c => c.status === 'completed').length,
       failed: allToolCalls.filter(c => c.status === 'failed').length,
@@ -253,7 +258,7 @@ export async function runAgentLoop(
     if (stopped()) reason = 'cancelled'
     callbacks.onTurn?.(receipt(reason))
     if (reason === 'cancelled') text += '\n\n_' + t('agent.stoppedGenerating') + '_'
-    else if (reason !== 'completed') text += '\n\n' + t(`turn.${reason}`)
+    else if (reason !== 'completed' && !(callbacks.onLateWrite && reason === 'checkWrite')) text += '\n\n' + t(`turn.${reason}`)
     callbacks.onDone(text, allToolCalls, artifacts)
   }
   const finishStopped = () => finish('cancelled')
@@ -528,7 +533,7 @@ export async function runAgentLoop(
 
     if (!toolCalls.length && !textContent.trim()) return fail(t('engine.emptyResponse'), 'empty')
     if (!toolCalls.length && containsDsmlMarkup(llmResponse)) return finish('parseError')
-    if (!toolCalls.length && !verified(goal, allArtifacts, allToolCalls)) {
+    if (!toolCalls.length && !verified(goal, allArtifacts, allToolCalls, userMessage, textContent)) {
       if (allArtifacts.some(e => e.type === 'workflow.progressed' && e.runId)) return finish('waitingTask')
       if (allToolCalls.some(c => c.rejected)) return finish('denied')
       if (lastFailure) return finish('toolError')
@@ -667,11 +672,14 @@ export async function runAgentLoop(
         // 单工具批（写/需确认/未知工具 + 单个只读——现状串行路径逐字节等价）
         const job = batch[0]
         if (job.tool && !job.tool.isReadOnly) {
+          // 作者拒绝后可继续读取，但本轮不再申请其他写操作。
+          if (allToolCalls.some(c => c.rejected)) return finish('denied')
           // 先登记再执行。未知结果不自动重发，即使同一步出现重复调用。
           const signature = JSON.stringify([job.tc.name, job.tc.arguments])
           if (mutations.has(signature)) return finish('stalled')
           mutations.add(signature)
-          if (await callbacks.onCheckpoint?.({ ...receipt('checkWrite'), operation: job.info.id }) === false) return finish('paused')
+          operation = job.info.id
+          if (await callbacks.onCheckpoint?.(receipt('checkWrite')) === false) return finish('paused')
           if (stopped()) return finishStopped()
         }
         const outcome = canExecuteConcurrently(job.tool)
@@ -680,6 +688,12 @@ export async function runAgentLoop(
         observationParts.push(outcome)
         if (outcome.artifacts.length > 0) allArtifacts.push(...outcome.artifacts)
         if (job.info.uncertainWrite) return finish('checkWrite')
+        operation = undefined
+        // 已知结果及时覆盖写前登记，避免下一次模型响应期间重启仍显示待核对。
+        if (job.tool && !job.tool.isReadOnly && !stopped()) {
+          const reason = job.info.rejected ? 'denied' : job.info.status === 'failed' ? 'toolError' : 'paused'
+          if (await callbacks.onCheckpoint?.(receipt(reason)) === false) return finish(reason)
+        }
         continue
       }
       // 只读并行批：Promise.all 并发执行（引擎无 electron 依赖，无新并行基础设施）；
@@ -692,8 +706,11 @@ export async function runAgentLoop(
       }
     }
     if (stopped()) return finishStopped()
+    // 拿到启动凭据后释放模型，进度由工作流订阅更新。
+    if (goal === 'workflow' && allArtifacts.some(e => e.type === 'workflow.progressed' && e.runId)) return finish('waitingTask')
 
-    lastFailure = jobs.some(j => j.info.status === 'failed')
+    failedWrite ||= jobs.some(j => j.tool && !j.tool.isReadOnly && j.info.status === 'failed')
+    lastFailure = failedWrite || jobs.some(j => j.info.status === 'failed')
     // 只有整批动作与结果均已见过且没有新增证据才暂停。变化的游标和结果都算进展。
     const action = JSON.stringify(toolCalls.map(tc => [tc.name, tc.arguments]))
     const result = JSON.stringify(observationParts.map(part => part.observation))
@@ -841,6 +858,7 @@ async function executeToolJob(
     // 用全局 30s 会把所有 >30s 的子任务腰斩（结论永远回不到父端，子 agent 还在空烧 token）
     const result = await executeToolWithTimeout(
       args => tool.execute(args, deps.runtime), tc.arguments, tool.timeoutMs ?? TOOL_TIMEOUT_MS,
+      tool.isReadOnly ? undefined : result => callbacks.onLateWrite?.(info.id, result),
     )
 
     // 截断过长的结果
@@ -851,6 +869,10 @@ async function executeToolJob(
     info.duration_ms = Date.now() - executeStartedAt
     if (result.error) info.error = result.error
     if (result.artifacts) artifacts.push(...result.artifacts)
+    if (result.success && result.artifacts) {
+      const change = result.artifacts.find(e => e.type === 'document.changed' || e.type === 'chapter.draft_written')
+      if (change && !tool.isReadOnly) info.changedTarget = change.type === 'document.changed' ? change.id : change.chapterId
+    }
 
     callbacks.onToolCallComplete(info)
 
@@ -1082,13 +1104,22 @@ async function executeToolWithTimeout(
   executeFn: (args: Record<string, unknown>) => Promise<ToolResult>,
   args: Record<string, unknown>,
   timeoutMs: number,
+  onLate?: (result: ToolResult) => void,
 ): Promise<ToolResult> {
+  let expired = false
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([
-      executeFn(args),
+      executeFn(args).then(result => {
+        // 超时只结束等待，迟到结果交回原操作登记，不重跑工具。
+        if (expired) onLate?.(result)
+        return result
+      }),
       new Promise<ToolResult>((_, reject) => {
-        timer = setTimeout(() => reject(new ToolTimeout(t('agent.toolTimeout').replace('{n}', String(timeoutMs / 1000)))), timeoutMs)
+        timer = setTimeout(() => {
+          expired = true
+          reject(new ToolTimeout(t('agent.toolTimeout').replace('{n}', String(timeoutMs / 1000))))
+        }, timeoutMs)
       }),
     ])
   } finally {

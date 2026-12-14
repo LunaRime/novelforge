@@ -16,6 +16,8 @@ export interface AgentMessage {
   /** 用户发送的原始图片与消息一起进入归档、分卷及恢复。 */
   images?: LLMImageInput[]
   createdAt: number
+  /** 任务结论与流式状态分开保存，恢复时只展示，不自动执行。 */
+  turn?: import('../services/agent/turn').TurnReceipt
   /** 是否正在流式生成中 */
   streaming?: boolean
   /** Tool 调用信息（Agent 回复时） */
