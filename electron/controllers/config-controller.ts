@@ -53,7 +53,7 @@ function listLogFilesIn(dir: string, env: LogEnvMode): LogFileInfo[] {
   }
 }
 
-export function registerConfigController() {
+export function registerConfigController(refreshMenu: () => void) {
   /** 读取全局配置 */
   guardedHandle('config:get', async () => {
     return readJsonFile<GlobalConfig>(GLOBAL_CONFIG_PATH, DEFAULT_GLOBAL_CONFIG)
@@ -109,6 +109,8 @@ export function registerConfigController() {
   /** 同步 UI 语言到主进程（主进程对话框/菜单用 t() 读取当前 locale） */
   guardedHandle('config:set-locale', async (_event, locale: SupportedLocale) => {
     setCurrentLocale(locale)
+    // macOS 菜单项在构造时取译文。同语言重试也应能恢复上次失败的同步。
+    if (process.platform === 'darwin') refreshMenu()
     // ⚠️ 这里**不再**设窗口标题。原先是 `win.setTitle(t('window.title'))` 做「兜底」，
     // 但渲染层的标题现在是「项目名 — NovelForge」，主进程只写应用名 → 每次切语言
     // 都把项目名冲掉（且谁后写谁赢）。标题的唯一写入口在渲染层：

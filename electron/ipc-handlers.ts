@@ -42,12 +42,12 @@ import { registerMCPHandlers } from './mcp/mcp-ipc-bridge'
  * 注册所有 IPC 通道 — 在主进程启动时调用
  * (采用多控制器路由模式，解耦各个模块的庞大逻辑)
  */
-export function registerIPCHandlers() {
+export function registerIPCHandlers(refreshMenu: () => void) {
   // 确保全局配置目录结构存在
   ensureVelaHome()
 
   // 挂载控制器路由
-  registerConfigController()
+  registerConfigController(refreshMenu)
   registerProjectController()
   registerFileProjectEditorController()
   registerFSController()

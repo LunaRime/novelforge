@@ -187,7 +187,7 @@ const EditorTabBar = memo(function EditorTabBar({ onActivateTab }: { onActivateT
     { key: 'open-heading', type: 'heading', label: t('tip.openEditors') },
     ...tabs.map(tab => ({
       key: `goto-${tab.id}`,
-      label: tab.name,
+      label: tab.type === 'version-history' ? t('version.history') : tab.name,
       icon: <TabIcon type={tab.type} />,
       selected: tab.id === activeTabId,
       onClick: () => onActivateTab(tab.id),
@@ -215,11 +215,13 @@ const EditorTabBar = memo(function EditorTabBar({ onActivateTab }: { onActivateT
           }}>
           {tabs.map(tab => {
             const active = tab.id === activeTabId
+            // 系统页签在切换语言时重取标题，用户文件名保留原文。
+            const tabLabel = tab.type === 'version-history' ? t('version.history') : tab.name
             const closeLabel = tab.dirty ? t('tip.closeWithoutSaving') : t('action.close')
             return (
               <div key={tab.id} ref={active ? activeTabRef : undefined} className="nf-editor-tab" data-active={active} role="presentation">
                 <button type="button" role="tab" aria-selected={active} aria-controls="active-editor-document"
-                  tabIndex={active ? 0 : -1} className="nf-editor-tab-select" title={tab.name}
+                  tabIndex={active ? 0 : -1} className="nf-editor-tab-select" title={tabLabel}
                   onClick={() => onActivateTab(tab.id)}
                   onContextMenu={event => {
                     event.preventDefault()
@@ -228,10 +230,10 @@ const EditorTabBar = memo(function EditorTabBar({ onActivateTab }: { onActivateT
                     setTabMenu({ tabId: tab.id, position: { x: event.clientX, y: event.clientY } })
                   }}>
                   <TabIcon type={tab.type} />
-                  <span className="truncate">{tab.name}</span>
+                  <span className="truncate">{tabLabel}</span>
                 </button>
                 <Button type="button" variant="ghost" size="icon" className="nf-editor-tab-close size-8 shrink-0"
-                  data-dirty={Boolean(tab.dirty)} title={closeLabel} aria-label={`${closeLabel} ${tab.name}`}
+                  data-dirty={Boolean(tab.dirty)} title={closeLabel} aria-label={`${closeLabel} ${tabLabel}`}
                   onClick={() => tryCloseTab(tab.id)}>
                   {tab.dirty && <span className="nf-document-dirty w-1.5" aria-hidden="true" />}
                   <X size={11} aria-hidden="true" />
