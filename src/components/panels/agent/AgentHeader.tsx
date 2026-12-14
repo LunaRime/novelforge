@@ -205,7 +205,7 @@ function MCPSubView({
               </span>
               {server.status === 'connected' && server.toolCount > 0 && (
                 <span className="text-micro opacity-50 flex-shrink-0">
-                  {server.toolCount} tools
+                  {t('agent.serverToolCount').replace('{n}', String(server.toolCount))}
                 </span>
               )}
               {server.status === 'error' && (

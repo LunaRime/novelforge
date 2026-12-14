@@ -14,7 +14,6 @@ import { useLayoutStore } from '../../stores/layout-store'
 import type { DraftMeta, DraftStatus } from '../../services/workflows/chapter-workflow'
 import type { RevisionEntry } from '../../services/draft-index'
 import { DRAFT_STATUS_LABEL_KEY, DRAFT_STATUS_COLOR } from '../../shared/draft-status'
-import type { TextKey } from '../../shared/locale'
 import { VersionActions, type VersionAction } from './VersionActions'
 import './document-toolbar.css'
 
@@ -82,7 +81,7 @@ function EditorToolbar({
 
   const statusLabel = isReadonly
     ? t(status === 'finalized' ? 'status.readOnly' : 'status.archived')
-    : t(DRAFT_STATUS_LABEL_KEY[status] as TextKey) ?? status
+    : t(DRAFT_STATUS_LABEL_KEY[status] ?? 'version.draft')
 
   return (
     <div className="nf-document-toolbar nf-version-action-container" data-extra-actions={pendingRevisions.length > 0 || reviewCount > 0}

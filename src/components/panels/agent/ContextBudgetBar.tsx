@@ -196,7 +196,7 @@ export default function ContextBudgetBar({ usage, tokenEngineDegraded = false, o
                 <dd
                   className="flex-shrink-0 tabular-nums whitespace-nowrap m-0"
                   style={{ color: 'var(--color-text)' }}
-                  title={row.chars === undefined ? undefined : `${fmtK(row.tokens)} tokens · ${row.chars} chars`}
+                  title={row.chars === undefined ? undefined : t('context.tokensAndChars').replace('{tokens}', fmtK(row.tokens)).replace('{chars}', String(row.chars))}
                   data-budget-row-value={row.key}
                 >
                   {fmtK(row.tokens)}

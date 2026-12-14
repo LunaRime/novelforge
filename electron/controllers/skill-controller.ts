@@ -9,6 +9,7 @@
 import { dialog, BrowserWindow } from 'electron'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { t } from '../../src/shared/locale'
 import { NOVELFORGE_HOME } from '../utils/config-utils'
 import { guardedHandle } from '../security/ipc-guard'
 
@@ -95,8 +96,8 @@ export function registerSkillController(): void {
     const win = BrowserWindow.fromWebContents(event.sender)
     if (!win) return null
     const result = await dialog.showOpenDialog(win, {
-      title: '选择技能文件',
-      filters: [{ name: 'Skill 文件', extensions: ['md'] }],
+      title: t('agent.selectSkillFile'),
+      filters: [{ name: t('agent.skillFile'), extensions: ['md'] }],
       properties: ['openFile'],
     })
     if (result.canceled || result.filePaths.length === 0) return null

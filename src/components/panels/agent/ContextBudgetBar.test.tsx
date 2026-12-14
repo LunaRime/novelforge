@@ -102,7 +102,7 @@ describe('ContextBudgetBar 明细弹层', () => {
     expect(tools.querySelector('[data-budget-row-value]')!.textContent).toBe('600')
     // 来源与字符数都还在（title 上）
     expect(tools.getAttribute('title')).toBe('23 个工具说明')
-    expect(tools.querySelector('[data-budget-row-value]')!.getAttribute('title')).toBe('600 tokens · 210 chars')
+    expect(tools.querySelector('[data-budget-row-value]')!.getAttribute('title')).toBe('600 词元 · 210 字符')
   })
 
   it('面板值 vs 实发值分列（口径诚实，不混为一个数）', () => {
