@@ -1,3 +1,5 @@
+import CloudArtwork from './CloudArtwork'
+import { cloudModel, cloudSpend, creditEstimate, type CloudRequest } from '../../shared/artwork-cloud'
 import CoverEditor from './CoverEditor'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useTranslation } from '../../hooks/useTranslation'
@@ -35,6 +37,8 @@ export default function ArtworkStudio({ scope, excerpt, back, onCoverDirty }: Pr
   const [coverDirty, setCoverDirty] = useState(false)
   const [jobs, setJobs] = useState<ArtJob[]>([])
   const [models, setModels] = useState<string[]>([])
+  const [cloud, setCloud] = useState<CloudRequest>()
+  const [reference, setReference] = useState<{ hash: string; png: string }>()
   const [model, setModel] = useState('')
   const [prompt, setPrompt] = useState(excerpt?.quote ?? '')
   const [watch, setWatch] = useState<string>()
@@ -100,7 +104,26 @@ export default function ArtworkStudio({ scope, excerpt, back, onCoverDirty }: Pr
   async function returnToPaper() {
     if (!coverDirty || await confirm(t('cover.discard'))) back()
   }
+  async function chooseCloud(next: CloudRequest) {
+    setCloud(next)
+    if (!next.reference || next.reference === reference?.hash) return
+    const job = jobs.find(j => j.image === next.reference)
+    if (!job) return
+    try {
+      const result = await ipc.invoke('artwork:command', scope, { op: 'image', id: job.id })
+      if (!result.png) throw new Error('storage')
+      setReference({ hash: next.reference, png: result.png })
+    } catch { setIssue('storage') }
+  }
+
   async function create() {
+    if (cloud) {
+      const message = [t('flux.confirm'), t('flux.limit') + ' ' + cloud.limit,
+        t('flux.reference') + ' ' + (cloud.reference ?? t('flux.none')), prompt].join('\n')
+      if (!await confirm(message, { danger: true })) return
+      await run({ op: 'create', id: crypto.randomUUID(), prompt, model: cloudModel, cloud, excerpt })
+      return
+    }
     if (!await confirm(t('art.confirm') + '\n' + model + ' · 512 × 768\n' + prompt)) return
     await run({ op: 'create', id: crypto.randomUUID(), prompt, model, excerpt })
   }
@@ -121,17 +144,25 @@ export default function ArtworkStudio({ scope, excerpt, back, onCoverDirty }: Pr
         </blockquote>}
         <fieldset disabled={busy} className="grid min-w-0 gap-2">
           <label>{t('art.prompt')}<Textarea rows={4} value={prompt} maxLength={4000} onChange={e => setPrompt(e.target.value)} /></label>
-          <p className="text-[var(--color-text-muted)]">{t('art.hint')}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" active={!cloud} onClick={() => setCloud(undefined)}>ComfyUI</Button>
+            <Button type="button" variant="outline" active={!!cloud} onClick={() => setCloud(cloud ?? { limit: creditEstimate })}>FLUX1.1 [pro]</Button>
+          </div>
+          {cloud ? <CloudArtwork jobs={jobs} cloud={cloud} change={next => void chooseCloud(next)} />
+            : <p className="text-[var(--color-text-muted)]">{t('art.hint')}</p>}
+          {cloud?.reference && cloud.reference === reference?.hash &&
+            <img className="max-h-48" src={'data:image/png;base64,' + reference.png} alt={t('flux.reference')} />}
           {(excerpt?.quote.length ?? 0) > 4000 && <p role="alert">{t('art.long')}</p>}
           <div className="flex flex-wrap items-center gap-2">
             <Button type="button" variant="outline" disabled={prompt.includes(t('cover.brief'))}
               onClick={() => setPrompt([prompt, t('cover.brief')].filter(Boolean).join('\n'))}>{t('cover.template')}</Button>
-            <Button type="button" variant="outline" onClick={() => void run({ op: 'models' })}>{t('art.models')}</Button>
-            {models.length > 0 && <select aria-label={t('art.models')} className="min-w-0 max-w-full rounded border bg-[var(--color-editor-bg)] p-2"
+            {!cloud && <Button type="button" variant="outline" onClick={() => void run({ op: 'models' })}>{t('art.models')}</Button>}
+            {!cloud && models.length > 0 && <select aria-label={t('art.models')} className="min-w-0 max-w-full rounded border bg-[var(--color-editor-bg)] p-2"
               value={model} onChange={e => setModel(e.target.value)}>
               {models.map(m => <option key={m}>{m}</option>)}
             </select>}
-            <Button type="button" disabled={!model || !prompt.trim() || prompt.length > 4000 || (excerpt?.quote.length ?? 0) > 4000}
+            <Button type="button" disabled={(cloud ? cloud.limit < cloudSpend(jobs).used + creditEstimate ||
+              (!!cloud.reference && cloud.reference !== reference?.hash) : !model) || !prompt.trim() || prompt.length > 4000 || (excerpt?.quote.length ?? 0) > 4000}
               onClick={() => void create()}>{t('art.create')}</Button>
           </div>
         </fieldset>
@@ -146,6 +177,7 @@ export default function ArtworkStudio({ scope, excerpt, back, onCoverDirty }: Pr
         {jobs.map(job => <fieldset disabled={busy} key={job.id} className="grid min-w-0 gap-2 border-t border-[var(--color-border)] pt-3">
           <strong>{t(`art.${job.state}`)} {job.adopted && t('art.adopted')} · {job.id.slice(0, 8)}</strong>
           <p>{job.prompt}</p>
+          {job.cloud && <p>{t(job.cloud.cost === undefined ? 'flux.estimate' : 'flux.cost')} · {job.cloud.cost ?? job.cloud.estimated} {t('flux.credits')}</p>}
           <details><summary>{job.model} · {job.width} × {job.height} · {new Date(job.created).toLocaleString()}</summary>
             <p>{job.template} · {job.seed} · {job.remote}</p>
             {job.anchor && <p>{t(job.anchor.dirty ? 'art.snapshot' : 'art.source')} · {job.anchor.chapter} · {job.anchor.quote}</p>}
