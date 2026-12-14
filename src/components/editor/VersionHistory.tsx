@@ -285,7 +285,7 @@ export default function VersionHistory() {
             </div>
           ) : chapters.length === 0 ? (
             <div className="text-center text-xs text-[var(--color-text-muted)] py-4">
-              暂无章节数据
+              {t('version.noChapters')}
             </div>
           ) : (
             chapters.map((ch) => (

@@ -4,7 +4,7 @@
  * 支持 zh-CN / en-US / ru-RU 三语动态切换。
  * 语言偏好保存在 localStorage 中，运行时通过 setCurrentLocale() 切换。
  *
- * UI 翻译字典见 locale-data.ts — 通过 UI_TEXTS 对象统一导出。
+ * UI 翻译字典见 locale-data/index.ts — 通过 UI_TEXTS 对象统一导出。
  */
 
 import { UI_TEXTS_DATA } from './locale-data'

@@ -31,11 +31,10 @@ it.each(['en-US', 'ru-RU'] as const)('%s 版本历史区分空章节与读取失
   }
   vi.mocked(getChapters).mockResolvedValueOnce([])
   const empty = await render()
-  // L1 记录当前旁路，同时允许 L2 修复后显示本语种。固定故障由独立夹具保留。
   const expected = t('version.noChapters')
-  expect([expected, '暂无章节数据'].some(text => empty.includes(text))).toBe(true)
+  expect(empty).toContain(expected)
+  expect(empty).not.toContain('暂无章节数据')
   expect(empty).not.toContain(t('common.loadFailed'))
-  console.info(locale, empty.includes(expected) ? '已翻译' : '复现中文空态')
   vi.mocked(getChapters).mockRejectedValueOnce(new Error('fixture'))
   const failed = await render()
   expect(failed).toContain(t('common.loadFailed'))
