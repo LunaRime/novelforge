@@ -21,6 +21,9 @@ export type ContextMenuEntry = ContextMenuItem | {
 }
 
 interface CommonProps {
+  escapeTarget?: RefObject<HTMLElement | null>
+  /** 右键定位时仍保留按钮锚点，用于弹窗归属与关闭后的焦点恢复。 */
+  pointer?: { x: number; y: number }
   items: ContextMenuEntry[]
   onClose: () => void
   autoFocus?: boolean
@@ -35,12 +38,12 @@ type Props = CommonProps & (
 const enabledItems = (menu: HTMLElement) => [...menu.querySelectorAll<HTMLButtonElement>('[role=menuitem]:enabled')]
 
 /** 右键与按钮共用菜单，按实测尺寸夹紧视口，长列表在浮层内滚动。 */
-export function ContextMenu({ items, position, anchor, label, onClose, autoFocus = true }: Props) {
+export function ContextMenu({ items, position, pointer, escapeTarget, anchor, label, onClose, autoFocus = true }: Props) {
   const menuRef = useRef<HTMLDivElement>(null)
   const initialFocus = useRef<HTMLElement | null>(null)
   const dialog = anchor?.current?.closest<HTMLElement>('[role=dialog]')
-  const x = position?.x
-  const y = position?.y
+  const x = pointer?.x ?? position?.x
+  const y = pointer?.y ?? position?.y
   const restoreFocus = () => (anchor?.current ?? initialFocus.current)?.focus({ preventScroll: true })
 
   useLayoutEffect(() => {
@@ -49,7 +52,7 @@ export function ContextMenu({ items, position, anchor, label, onClose, autoFocus
     // 放在对话框的焦点范围内，提升到浏览器顶层后仍按窗口坐标定位。
     if (dialog) menu.showPopover?.()
     const place = () => {
-      const rect = anchor?.current?.getBoundingClientRect()
+      const rect = x === undefined ? anchor?.current?.getBoundingClientRect() : undefined
       const gap = 8
       const { width, height } = menu.getBoundingClientRect()
       const left = rect ? rect.right - width : x ?? gap
@@ -87,14 +90,14 @@ export function ContextMenu({ items, position, anchor, label, onClose, autoFocus
       event.preventDefault()
       if (dialog) event.stopPropagation()
       onClose()
-      const target = anchor?.current ?? initialFocus.current
+      const target = escapeTarget?.current ?? anchor?.current ?? initialFocus.current
       target?.focus({ preventScroll: true })
     }
     document.addEventListener('mousedown', outside, true)
     const keyboard = dialog ? window : document
     keyboard.addEventListener('keydown', escape as EventListener, !!dialog)
     return () => { document.removeEventListener('mousedown', outside, true); keyboard.removeEventListener('keydown', escape as EventListener, !!dialog) }
-  }, [onClose, anchor, dialog])
+  }, [onClose, anchor, dialog, escapeTarget])
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Tab') {

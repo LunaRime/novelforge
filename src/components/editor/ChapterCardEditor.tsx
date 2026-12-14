@@ -563,7 +563,7 @@ function ChapterCardContent({ source }: { source: ChapterBlueprintScope }) {
         <BlueprintList blueprints={blueprints} volumes={volumes} selectedIdx={selectedIdx} loadFailed={loadFailed}
           onSelect={index => { setSelectedIdx(index); setDetailOpen(true) }} />
       }>
-        <BlueprintDetail selected={selected} canWrite={selected !== null && selected === nextWriteBlueprint}
+        <BlueprintDetail key={JSON.stringify([currentProject.path, selectedIdx])} selected={selected} canWrite={selected !== null && selected === nextWriteBlueprint}
           saving={saving} deleting={deleting} updateField={updateField}
           onWrite={() => { if (selected) handleWriteChapter(selected) }}
           onSave={handleSaveOne} onDelete={handleDeleteChapter} />
