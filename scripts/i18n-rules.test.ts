@@ -34,7 +34,7 @@ it('逐项定位词条、别名、有限模板串、属性和插值缺失', () =
 
 it('合法花括号、同名普通函数及动态未知来源分开处理', () => {
   expect(parameters('{{open} 开 / {close} 闭} {{name}} {open}')).toEqual(['close', 'open'])
-  const findings = check("const {t: tr} = useTranslation(); tr('fixture.absentKey'); tr(external); other('ignore')")
+  const findings = check("const {t: tr} = useTranslation(); tr('fixture.absentKey'); tr(external); function t(value: string) { return value }; t('ignore')")
   expect(findings).toContainEqual(expect.objectContaining({ rule: 'missingKey', key: 'fixture.absentKey' }))
   expect(findings).toContainEqual(expect.objectContaining({ rule: 'dynamic', level: 'review' }))
   expect(findings).not.toContainEqual(expect.objectContaining({ key: 'ignore' }))

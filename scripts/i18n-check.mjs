@@ -21,14 +21,40 @@ function changes() {
     return files
   } catch { return }
 }
-const changed = changes()
+let changed = changes()
 const config = ts.readConfigFile('tsconfig.json', ts.sys.readFile)
 if (config.error) throw Error('tsconfig.json')
 const { options, fileNames } = ts.parseJsonConfigFileContent(config.config, ts.sys, process.cwd())
 const production = file => !/\.(?:test|spec|stories)\.tsx?$/.test(file) && !file.includes('/__tests__/') && !file.includes('/stories/')
-const program = ts.createProgram(fileNames.filter(production), options)
+const roots = fileNames.filter(production)
+const dictionaryIndex = 'src/shared/locale-data/index.ts'
+// 先读取模块依赖，再让 TypeScript 只为受影响的根及其依赖加载完整类型。
+function affected(files) {
+  const graph = new Map()
+  const cache = ts.createModuleResolutionCache(process.cwd(), s => s, options)
+  for (const path of roots) {
+    if (path.endsWith('.d.ts')) continue
+    const file = normalize(path)
+    const source = readFileSync(path, 'utf8')
+    for (const { fileName: name } of ts.preProcessFile(source, true, true).importedFiles) {
+      if (!name.startsWith('.') && !name.startsWith('@/')) continue
+      // 无类型代码的样式和图片不会反向依赖 TSX。
+      if (/\.(?:css|png)$/.test(name)) continue
+      const result = ts.resolveModuleName(name, path, options, ts.sys, cache).resolvedModule
+      if (!result) return
+      const target = normalize(result.resolvedFileName)
+      if (!graph.has(target)) graph.set(target, new Set())
+      graph.get(target).add(file)
+    }
+  }
+  for (const file of files) for (const parent of graph.get(file) ?? []) files.add(parent)
+  return files
+}
+if (changed) changed = affected(changed)
+const inputs = changed ? roots.filter(path => path.endsWith('.d.ts') || normalize(path) === dictionaryIndex || changed.has(normalize(path))) : roots
+const program = ts.createProgram(inputs, options)
 const checker = program.getTypeChecker()
-const index = program.getSourceFile('src/shared/locale-data/index.ts')
+const index = program.getSourceFile(dictionaryIndex)
 const symbol = checker.getExportsOfModule(checker.getSymbolAtLocation(index)).find(s => s.name === 'UI_TEXTS_DATA')
 const merged = new Set(checker.getTypeOfSymbolAtLocation(symbol, index).getProperties().map(p => p.name))
 const rows = dictionary()
@@ -36,21 +62,6 @@ const { findings, scan, used } = rules(rows, merged)
 const sources = program.getSourceFiles().filter(s => !s.isDeclarationFile && production(s.fileName)
   && /^(src|electron)\//.test(normalize(s.fileName)) && !normalize(s.fileName).startsWith('src/shared/locale-data/'))
 
-// 以实际导入符号建立反向依赖，包含重新导出。缺失模块由类型检查阻断。
-if (changed) {
-  const dependents = new Map()
-  for (const source of sources) {
-    for (const statement of source.statements) {
-      if (!statement.moduleSpecifier) continue
-      const target = checker.getSymbolAtLocation(statement.moduleSpecifier)?.declarations?.[0]
-      if (!target) continue
-      const path = normalize(target.getSourceFile().fileName)
-      if (!dependents.has(path)) dependents.set(path, new Set())
-      dependents.get(path).add(normalize(source.fileName))
-    }
-  }
-  for (const file of changed) for (const parent of dependents.get(file) ?? []) changed.add(parent)
-}
 let scanned = 0
 for (const source of sources) {
   const file = normalize(source.fileName)
@@ -58,7 +69,7 @@ for (const source of sources) {
   scan(source, checker, file)
   scanned++
 }
-if (!merged.size || !sources.length || (!changed && !used.size)) throw Error('国际化检查未读到源码或词条')
+if (!merged.size || (!changed && (!sources.length || !used.size))) throw Error('国际化检查未读到源码或词条')
 const baseline = new Set(JSON.parse(readFileSync(baselinePath, 'utf8')))
 for (const issue of findings) {
   if (issue.level === 'error' && baseline.has(issue.id)) issue.level = 'legacy'

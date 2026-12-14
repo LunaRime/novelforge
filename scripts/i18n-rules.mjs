@@ -91,23 +91,26 @@ export function rules(rows, mergedKeys) {
       const d = declaration(node)
       if (d && ts.isImportSpecifier(d)) {
         const name = (d.propertyName ?? d.name).text
+        const symbol = checker.getAliasedSymbol(checker.getSymbolAtLocation(node))
+        if (symbol.declarations?.some(fn => fn.parameters?.[0]?.type?.getText() === 'TextKey')) return true
         return ['t', 'formatText'].includes(name) && d.parent.parent.parent.moduleSpecifier.text.endsWith('/locale')
       }
       if (d && ts.isBindingElement(d)) return (d.propertyName ?? d.name).getText() === 't'
         && d.parent.parent.initializer?.expression?.getText() === 'useTranslation'
       if (d && ts.isVariableDeclaration(d) && d.initializer && ts.isIdentifier(d.initializer)) return translator(d.initializer, depth + 1)
       const fn = d && ts.isVariableDeclaration(d) ? d.initializer : d
-      return node.text === 't' || node.text === 'formatText' || fn?.parameters?.[0]?.type?.getText() === 'TextKey'
+      return (!d && (node.text === 't' || node.text === 'formatText')) || fn?.parameters?.[0]?.type?.getText() === 'TextKey'
     }
-    function visible(node, context, definite = true) {
+    function visible(node, context, definite = true, depth = 0) {
+      if (depth > 8) return
       const value = unwrap(node)
       if (ts.isBinaryExpression(value) && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(value.operatorToken.kind)) {
-        visible(value.right, context, definite)
+        visible(value.right, context, definite, depth + 1)
         return
       }
       if (ts.isConditionalExpression(value)) {
-        visible(value.whenTrue, context, definite)
-        visible(value.whenFalse, context, definite)
+        visible(value.whenTrue, context, definite, depth + 1)
+        visible(value.whenFalse, context, definite, depth + 1)
         return
       }
       if (!ts.isJsxText(value) && !ts.isStringLiteralLike(value) && !ts.isTemplateExpression(value)) return
