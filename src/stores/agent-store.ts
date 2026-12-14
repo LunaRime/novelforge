@@ -7,6 +7,7 @@ import { useThinkingStore } from './thinking-store'
 import { thinkingLevelSpec } from '../shared/thinking-level'
 import { agentModeToTier } from '../services/llm/model-router'
 import { assembleFinalPrompt, buildAgentSystemSegmentsAsync, buildRollingSummarySection } from '../services/agent/context-builder'
+import { createTurn, requestedGoal, type TurnControl } from '../services/agent/turn'
 import { runAgentLoop, type ToolCallInfo, type LLMMessage, type AgentEngineDeps } from '../services/agent/agent-engine'
 import type { AgentProgress } from '../services/agent/progress-tracker'
 import { clearReadState } from '../services/agent/tools/read-file.tool'
@@ -180,7 +181,7 @@ interface AgentState {
   /** 设置当前会话使用的模型 */
   setModelId: (modelId: string | null) => void
   /** 发送消息（触发 Agent ReAct 循环） */
-  sendMessage: (content: string, images?: LLMImageInput[]) => Promise<void>
+  sendMessage: (content: string, images?: LLMImageInput[], resume?: { messageId: string; extra: number }) => Promise<void>
   /** 意图预路由处理（内部）：强命中直接触发工作流并注入汇报消息；弱命中注入澄清；
    *  character 分支返回 { status: 'none', enhancedContent }（不 append 消息，由主流程在 userMsg
    *  构建时替换 content——P0-4）；未命中返回 { status: 'none' } */
@@ -404,6 +405,8 @@ let activeStreamRequestId: string | null = null
 
 /** 生成序号 — 取消后立即发新消息时，旧请求的 onDone/onError 晚到不覆盖新状态 */
 let generationSeq = 0
+// task 工具本身串行等待，不占用读取槽。仅允许当前会话的子任务共享父请求额度。
+let runningTurn: { conversation: string; turn: TurnControl } | undefined
 let idleCompaction: { sequence: number; model: ModelProfile; source: AgentConversation;
   projectIsCurrent: () => boolean; range: ReturnType<typeof planClosedCompactionRange> } | undefined
 
@@ -881,7 +884,22 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     if (get().ledgerSessions.has(conv.id)) void get().persistCurrent(conv.id)
   },
 
-  sendMessage: async (content, images) => {
+  sendMessage: async (content, images, resume) => {
+    const source = get().getActiveConversation()
+    const checkpoint = resume && source?.messages.at(-1)
+    const previous = checkpoint?.turn
+    const original = previous && source?.messages.find(m => m.role === 'user' && m.id === previous.requestId)
+    if (resume) {
+      // 只恢复当前会话末尾的普通文本请求，绝不重新执行斜杠命令、附件或已提交的写操作。
+      if (!source || !original || !previous || previous.conversation !== source.id || checkpoint?.id !== resume.messageId
+        || !['paused', 'budget'].includes(previous.reason) || original.images?.length || original.content.trimStart().startsWith('/')
+        || !Number.isSafeInteger(resume.extra) || resume.extra < 0 || (previous.remaining === 0 && !resume.extra)
+        || !Number.isSafeInteger(previous.steps) || previous.steps < 0 || !Array.isArray(previous.allowedTools)) {
+        toast.error(t('turn.expired'))
+        return
+      }
+      content = original.content
+    }
     if (images?.length) {
       const selected = resolveChatModelId(get().getActiveConversation())
       const profile = useLLMStore.getState().models.find(model => model.id === selected)
@@ -1122,7 +1140,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     // 方案 B：本地分类不再执行任何东西（直出退场）——仅保留无动作产出：ambiguous→澄清、character→增强；
     // 其余 kind 一律返回 none 落 ReAct，由模型经 start_workflow 工具（确认后）执行
     // 附图的意图必须由视觉模型判断，避免本地文字澄清提前结束并漏掉附件。
-    const intent = !images?.length && !trimmedContent.startsWith('/') ? detectWritingIntent(trimmedContent) : { kind: 'none' as const }
+    const intent = !resume && !images?.length && !trimmedContent.startsWith('/') ? detectWritingIntent(trimmedContent) : { kind: 'none' as const }
     let enhancedContent: string | undefined
     try {
       if (intent.kind !== 'none') {
@@ -1154,7 +1172,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     // 未命中继续走原有 ReAct 链路——userMsg 构建处 content 取 enhancedContent ?? content.trim()
 
     // 构建用户消息（意图预路由 character 命中时 content 为增强后的完整请求——P0-4）
-    const userMsg: AgentMessage = {
+    const userMsg: AgentMessage = original ?? {
       id: genId(),
       role: 'user',
       content: enhancedContent ?? content.trim(),
@@ -1189,7 +1207,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
           ? {
               ...c,
               title: newTitle,
-              messages: [...c.messages, userMsg, assistantMsg],
+              messages: resume ? [...c.messages, assistantMsg] : [...c.messages, userMsg, assistantMsg],
               updatedAt: Date.now(),
             }
           : c
@@ -1248,10 +1266,29 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       // 强档（elite/长窗口）→ 少压多留 + 工具契约读全；弱档（budget/小窗口）→ 更早压 + 摘要更短。
       // 策略只提供**缺省值**：用户在手写 config.compaction 里给过的值优先（见 resolveCompactionPrefs defaults 参数）。
       const contextPolicy = resolveContextPolicyFor(modelId)
+      const turnConfig = ipc.isElectron ? await ipc.invoke('config:get') : undefined
+      if (mySeq !== generationSeq || !get().generating) return
+      if (!projectSource.isCurrent()) throw new Error(t('error.requestCancelled'))
+      const limits = turnConfig?.agentTurn
+      const projectKey = JSON.stringify([projectSource.project?.id, projectSource.project?.path])
+      if (previous && previous.project !== projectKey) throw new Error(t('turn.expired'))
+      const allowance = previous?.remaining === undefined ? undefined : previous.steps + previous.remaining + (resume?.extra ?? 0)
+      if (allowance !== undefined && (!Number.isSafeInteger(allowance) || allowance <= 0)) throw new Error(t('turn.invalid'))
+      const turn = previous
+        ? createTurn(previous.parallel, allowance, previous.autoContinue, userMsg.id, previous.steps)
+        : createTurn(limits?.parallel, limits?.maxSteps, limits?.autoContinue, userMsg.id)
+      const currentReads = runtime.tools.listAll().filter(tool => tool.isReadOnly && !tool.requiresConfirmation
+        && tool.isConcurrencySafe && tool.name !== 'task').map(tool => tool.name)
+      const allowedTools = previous ? currentReads.filter(name => previous.allowedTools?.includes(name))
+        : writingPrompt ? WRITING_READ_TOOLS : undefined
+      const snapshot = (receipt: import('../services/agent/turn').TurnReceipt) => ({
+        ...receipt, conversation: convId, project: projectKey, allowedTools: allowedTools ?? currentReads,
+      })
 
       // 构建系统提示词（含项目上下文 + Tool 列表 + 记忆分层；manual 硬门控需要本轮用户消息，
       // 只影响本轮 system 段、不进会话历史，故后续轮次不继承）
       const systemSegments = await buildAgentSystemSegmentsAsync(agentMode, content.trim(), {
+        parallel: turn.width,
         toolBudgetTokens: contextPolicy.toolBudgetTokens,
         m1BudgetTokens: contextPolicy.m1BudgetTokens,
         l1BudgetTokens: contextPolicy.l1BudgetTokens,
@@ -1295,7 +1332,12 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       // ===== P1-5: @ 提及预取（Token 感知限制） =====
       const MENTION_MAX_TOKENS = 1200
       let enrichedUserMessage = content.trim()
-      const mentions = parseMentions(enrichedUserMessage)
+      if (checkpoint) {
+        const receipts = checkpoint.toolCalls?.filter(c => c.status === 'completed').slice(-8)
+          .map(c => [c.toolName, c.id, c.resultReference?.uri ?? c.result?.slice(0, 800)])
+        enrichedUserMessage += '\n\n' + t('turn.resumeHint') + '\n' + JSON.stringify(receipts ?? [])
+      }
+      const mentions = parseMentions(content.trim())
       if (mentions.length > 0) {
         // 同一目标被多次 @ 时只预取一次（如"对比 @架构 和 @架构"），避免重复注入 + 浪费预算；
         // 文件目标同用 read_file 工具，需按参数（路径）区分，不能只按 toolName 去重
@@ -1398,8 +1440,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       }
       const requestPlan = initialPlan
       if (requestPlan?.stage === 'blocked') throw new Error(t('error.llmContextBudgetExceeded'))
-      // 只在历史**够得着**任何偏好的下界时才读配置（评审 Minor 8）：短对话下每次发消息都多一次
-      // 同步 config:get（主进程 readFileSync + JSON.parse）纯属浪费；下界取钳制下限 1000
+      // 压缩偏好和工具额度复用发送时读取的配置快照。
       // W1 批 2：缺省值改由**档位策略**给（强档 90% / 弱档 60%）——用户显式写过的值仍然优先
       let prefs: CompactionPrefs = {
         ...DEFAULT_COMPACTION_PREFS,
@@ -1411,7 +1452,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       let scheduleShadow: ((isCurrent: () => boolean) => Promise<void>) | undefined
       if (totalHistoryTokens > COMPACTION_HISTORY_MIN_TOKENS) {
         try {
-          const cfg = await ipc.invoke('config:get')
+          const cfg = turnConfig ?? await ipc.invoke('config:get')
           prefs = resolveCompactionPrefs(cfg, {
             ...DEFAULT_COMPACTION_PREFS,
             budgetPercent: contextPolicy.historyPercent,
@@ -1933,7 +1974,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       // 无超时保护，写盘挂起会让 ReAct 循环该轮永卡；超时 reject → catch → {success:false} → 引擎降级
       const agentDeps: AgentEngineDeps = {
         runtime: { ...runtime, resultConversationId: convId, workflowTurnId: `${convId}:${userMsg.id}` },
-        isCurrent: projectSource.isCurrent,
+        isCurrent: () => projectSource.isCurrent() && generationSeq === mySeq && get().activeConversationId === convId,
         compactHistory: meter && inputLimits ? async ({ actualExtraInput, projectedExtraInput, requiredExtraInput }) => {
           if (get().activeConversationId !== convId || mySeq !== generationSeq || !projectSource.isCurrent()) return null
           flushChunkBuffer()
@@ -2006,6 +2047,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       const unsubscribeProject = useProjectStore.subscribe(() => {
         if (!projectSource.isCurrent()) abortController.abort()
       })
+      runningTurn = { conversation: convId, turn }
       await runAgentLoop(
         systemPrompt,
         historyMessages,
@@ -2116,6 +2158,34 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
             if (mySeq !== generationSeq) return
             set({ agentProgress: p })
           },
+          onLateWrite: (id, result) => {
+            if (!projectSource.isCurrent()) return
+            // 回退或切项目后不得把旧回执挂到另一条消息。成功只核销单项，整轮仍待复核。
+            const current = get().conversations.find(c => c.id === convId)?.messages.find(m => m.id === assistantMsg.id)
+            const pending = current?.turn
+            if (pending?.reason !== 'checkWrite' || pending.operation !== id || pending.requestId !== turn.requestId) return
+            updateAssistantMsg(m => ({
+              ...m,
+              turn: { ...pending, operation: undefined, reason: result.success ? 'paused' : 'toolError',
+                successful: pending.successful + Number(result.success), failed: Math.max(0, pending.failed - Number(result.success)),
+                evidence: result.success ? [...pending.evidence, id] : pending.evidence },
+              toolCalls: m.toolCalls?.map(call => call.id === id ? { ...call, uncertainWrite: false,
+                status: result.success ? 'completed' : 'failed', error: result.error, result: result.content.slice(0, 800) } : call),
+              artifacts: [...(m.artifacts ?? []), ...(result.artifacts ?? [])],
+            }))
+            void get().persistCurrent(convId)
+          },
+          onCheckpoint: async receipt => {
+            if (get().activeConversationId !== convId) return false
+            if (mySeq !== generationSeq || !projectSource.isCurrent()) return false
+            flushChunkBuffer()
+            updateAssistantMsg(m => ({ ...m, turn: snapshot(receipt) }))
+            return get().persistCurrent(convId)
+          },
+          onTurn: receipt => {
+            if (mySeq !== generationSeq || !projectSource.isCurrent()) return
+            updateAssistantMsg(m => ({ ...m, turn: snapshot(receipt) }))
+          },
           onDone: (fullText, toolCalls, artifacts) => {
             // 旧请求晚到（取消后已发新消息）：忽略，避免覆盖新请求的 generating 状态
             if (mySeq !== generationSeq) return
@@ -2188,6 +2258,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
         // options：模型上下文窗口 + 百分比预算（线③ 后续）；W1 批 2：百分比与上限均按档位策略，
         // 用户显式配置优先。⚠️ 取 contextWindow 而非 maxTokens —— 前者是「输入+输出总容量」
         {
+          turn, goal: previous?.goal ?? (writingPrompt ? 'answer' : requestedGoal(content)),
           userImages: userMsg.images,
           modelContextWindow: chatModel?.contextWindow,
           budgetPercent: prefs.budgetPercent,
@@ -2198,10 +2269,11 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
             : undefined,
           // W4（批 3）：仅弱档开启未完成自检（每会话至多一次；强/标准档自己做得到）
           unfinishedCheck: contextPolicy.unfinishedCheck,
-          allowedTools: writingPrompt ? WRITING_READ_TOOLS : undefined,
+          allowedTools,
         },
         agentDeps,
       ).finally(() => {
+        if (runningTurn?.turn === turn) runningTurn = undefined
         unsubscribeProject()
         recordCompressionOutcome()
       })
@@ -2291,6 +2363,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
 
   cancelGeneration: async () => {
     ++generationSeq
+    runningTurn = undefined
     const cancelledLedgerIds = get().conversations.filter(conv => get().ledgerSessions.has(conv.id)
       && conv.messages.some(message => message.streaming)).map(conv => conv.id)
     // 触发 AbortSignal，使 ReAct 循环中止（下一轮检查）
@@ -2324,7 +2397,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       conversations: state.conversations.map(c => ({
         ...c,
         messages: c.messages.map(m =>
-          m.streaming ? { ...m, streaming: false, content: m.content + '\n\n_' + t('agent.stoppedGenerating') + '_' } : m
+          m.streaming ? { ...m, streaming: false, turn: m.turn && { ...m.turn, reason: m.turn.reason === 'checkWrite' ? 'checkWrite' : 'cancelled' }, content: m.content + '\n\n_' + t('agent.stoppedGenerating') + '_' } : m
         ),
       })),
     }))
@@ -2386,15 +2459,16 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       }))
     }
     try {
+      const turn = runningTurn?.conversation === conv.id ? runningTurn.turn : undefined
       const session = await runSubAgent(task, {
-        runtime,
+        runtime, turn,
         isCurrent: projectSource.isCurrent,
         generate: (messages, modelId, onChunk, onRequestId) =>
           generateForSubAgent(messages, modelId, onChunk, (id) => {
             requestIds.add(id)
             onRequestId?.(id)
           }),
-        buildPrompt: task => buildSubAgentPrompt(task, runtime),
+        buildPrompt: task => buildSubAgentPrompt(task, runtime, turn?.width),
         confirm: (tc) => get().requestSubAgentConfirmation(taskId, description, tc, controller.signal, runtime),
         signal: controller.signal,
         onUpdate: (s) => {

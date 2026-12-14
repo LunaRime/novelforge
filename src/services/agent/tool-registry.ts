@@ -154,11 +154,11 @@ class ToolRegistryImpl {
    * - file_path (string, 必填): 相对于项目根目录的文件路径
    * ```
    */
-  generateToolPrompt(tools: AgentTool[] = this.listAll()): string {
+  generateToolPrompt(tools: AgentTool[] = this.listAll(), parallel = MAX_PARALLEL_READ_TOOLS): string {
     if (tools.length === 0) return ''
 
     // `{maxParallel}` = 同一步内只读工具批内并发上限（唯一来源 tool-scheduling.ts）
-    const systemBody = t('engine.toolSystemBody').replace('{maxParallel}', String(MAX_PARALLEL_READ_TOOLS))
+    const systemBody = t('engine.toolSystemBody').replace('{maxParallel}', String(parallel))
     let prompt = `${t('engine.toolSystemTitle')}\n\n${systemBody}\n\n`
     for (const tool of tools) {
       const displayName = tool.userFacingName ?? tool.name

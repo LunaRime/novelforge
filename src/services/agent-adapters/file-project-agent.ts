@@ -1,6 +1,7 @@
 import { t } from '../../shared/locale'
 import type { FileAgentEditProposal } from '../../shared/ipc-channels'
 import { useLLMStore } from '../../stores/llm-store'
+import { createTurn, requestedGoal, type TurnReceipt } from '../agent/turn'
 import { runAgentLoop } from '../agent/agent-engine'
 import { readWritingExperience } from '../agent/writing-experience'
 import { buildAgentTool, createToolRegistry } from '../agent/tool-registry'
@@ -16,11 +17,28 @@ function readInteger(input: unknown, minimum: number): number | undefined {
   return value
 }
 
+export interface FileReadCheckpoint {
+  turn: TurnReceipt
+  question: string
+  locator?: string
+  token: string
+  reads: string[]
+}
+
 export async function askFileProjectAgent(token: string, locator: string | undefined, question: string, signal: AbortSignal,
-  editable = false): Promise<{ answer: string; proposal?: FileAgentEditProposal }> {
+  editable = false, resume?: FileReadCheckpoint): Promise<{ answer: string; proposal?: FileAgentEditProposal; turn?: TurnReceipt; checkpoint?: FileReadCheckpoint }> {
   signal.throwIfAborted()
   const modelId = useLLMStore.getState().getModelForPurpose('agent_chat')
   if (!modelId) throw new Error(t('error.noDefaultModel'))
+  const limits = ipc.isElectron ? (await ipc.invoke('config:get')).agentTurn : undefined
+  if (resume && (resume.token !== token || resume.locator !== locator || resume.question !== question
+    || resume.turn.reason !== 'paused' || resume.turn.remaining === 0)) throw new Error(t('turn.expired'))
+  const prior = resume?.turn
+  const turn = prior ? createTurn(prior.parallel, prior.remaining === undefined ? undefined : prior.steps + prior.remaining,
+    prior.autoContinue, prior.requestId, prior.steps) : createTurn(limits?.parallel, limits?.maxSteps, limits?.autoContinue)
+  // 仅在当前编辑器内保留分页线索，令牌不送入模型也不随聊天归档。
+  const reads = resume?.reads.slice() ?? []
+  let receipt: TurnReceipt | undefined
   const range = {
     offset: { type: 'integer', description: t('project.fileEditorAgentOffset') },
     limit: { type: 'integer', description: t('project.fileEditorAgentLimit') },
@@ -61,9 +79,9 @@ export async function askFileProjectAgent(token: string, locator: string | undef
       },
     }),
   ]
-  if (editable && locator?.startsWith('doc://chapter/')) definitions.push(buildAgentTool({
+  if (!resume && editable && locator?.startsWith('doc://chapter/')) definitions.push(buildAgentTool({
     name: 'propose_edit', description: t('project.fileEditorAgentEditTool'), source: 'builtin',
-    requiresConfirmation: false, isConcurrencySafe: false,
+    requiresConfirmation: false, isReadOnly: false, isConcurrencySafe: false,
     inputSchema: { type: 'object', properties: {
       file_path: { type: 'string', description: t('project.fileEditorAgentLocator') },
       original: { type: 'string', description: t('project.fileEditorAgentOriginal') },
@@ -89,20 +107,26 @@ export async function askFileProjectAgent(token: string, locator: string | undef
   const source = locator ? `\n${t('project.fileEditorAgentCurrentDocument').replace('{locator}', () => locator)}` : ''
   const preference = editable ? await readWritingExperience('revision', null, token) : ''
   signal.throwIfAborted()
-  const prompt = appendOutputLanguage([t('project.fileEditorAgentPrompt') + source, preference, tools.generateToolPrompt()]
+  const prompt = appendOutputLanguage([t('project.fileEditorAgentPrompt') + source, preference, tools.generateToolPrompt(undefined, turn.width)]
     .filter(Boolean).join('\n\n'))
   let answer = ''
   let error: string | undefined
   try {
-    await runAgentLoop(prompt, [], question, modelId,
+    await runAgentLoop(prompt, [], resume ? question + '\n' + t('turn.resumeHint') + '\n' + JSON.stringify(reads) : question, modelId,
       (messages, id) => requestStreamText({ modelId: id, messages, stream: true }, signal), {
-        onTextChunk: () => {}, onToolCallStart: () => {}, onToolCallComplete: () => {},
+        onTextChunk: () => {}, onToolCallStart: () => {}, onToolCallComplete: call => {
+          if (call.status !== 'completed' || call.toolName === 'propose_edit') return
+          reads.push(JSON.stringify([call.toolName, call.arguments, call.result?.slice(0, 1200)]))
+          if (reads.length > 8) reads.shift()
+        },
         onToolCallConfirmRequired: async () => false,
+        onTurn: result => { receipt = result },
         onDone: text => { answer = text }, onError: failure => { error = failure },
-      }, signal, { allowedTools: tools.listAll().map(tool => tool.name) }, { tools })
+      }, signal, { turn, goal: prior?.goal ?? (editable && requestedGoal(question) === 'write' ? 'proposal' : requestedGoal(question)), allowedTools: tools.listAll().map(tool => tool.name) }, { tools })
     signal.throwIfAborted()
     if (error || (!answer.trim() && !proposal)) throw new Error(error ?? t('project.fileEditorAgentFailed'))
-    return proposal ? { answer, proposal } : { answer }
+    const checkpoint = receipt?.reason === 'paused' && !proposal ? { turn: receipt, token, locator, question, reads } : undefined
+    return { answer, turn: receipt, checkpoint, ...(proposal ? { proposal } : {}) }
   } catch (failure) {
     if (proposal) await ipc.invoke('project:file-editor-agent-resolve-edit', token, proposal.id, 'discard').catch(() => {})
     throw failure

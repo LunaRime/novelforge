@@ -45,8 +45,8 @@ describe('F: 工具调用语义 — 一轮多次调用 + 只读并行并发上�
 
   afterEach(() => { setCurrentLocale('zh-CN') })
 
-  it('只读批内并发上限唯一来源 = 10，且被提示词模板消费', () => {
-    expect(MAX_PARALLEL_READ_TOOLS).toBe(10)
+  it('只读批内并发上限唯一来源 = 8，且被提示词模板消费', () => {
+    expect(MAX_PARALLEL_READ_TOOLS).toBe(8)
     const prompt = toolRegistry.generateToolPrompt([sampleTool])
     expect(prompt).toContain(String(MAX_PARALLEL_READ_TOOLS))
     // 占位符必须被替换干净，否则模型会看到 {maxParallel} 字面量
@@ -66,7 +66,7 @@ describe('F: 工具调用语义 — 一轮多次调用 + 只读并行并发上�
     expect(prompt).toContain('同一步（同一条回复）可以放多个')
     expect(prompt).toContain('并行')
     expect(prompt).toContain('串行')
-    expect(prompt).toContain('同一批最多 10 个')
+    expect(prompt).toContain('同一批最多 8 个')
     expect(prompt).not.toContain('每次回复最多放一个')
     expect(prompt).not.toContain('最多放一个')
     // 有依赖的调用不得同批
@@ -76,23 +76,23 @@ describe('F: 工具调用语义 — 一轮多次调用 + 只读并行并发上�
     expect(prompt).toContain('需要用户确认')
   })
 
-  it('en-US：multiple per step + at most 10 per batch', () => {
+  it('en-US：multiple per step + at most 8 per batch', () => {
     setCurrentLocale('en-US')
     const prompt = toolRegistry.generateToolPrompt([sampleTool])
     expect(prompt).toContain('One step (a single reply) may contain multiple')
     expect(prompt).toContain('in parallel')
     expect(prompt).toContain('serially')
-    expect(prompt).toContain('at most 10 per batch')
+    expect(prompt).toContain('at most 8 per batch')
     expect(prompt).not.toContain('at most one')
   })
 
-  it('ru-RU：несколько вызовов на одном шаге + не более 10 в партии', () => {
+  it('ru-RU：несколько вызовов на одном шаге + не более 8 в партии', () => {
     setCurrentLocale('ru-RU')
     const prompt = toolRegistry.generateToolPrompt([sampleTool])
     expect(prompt).toContain('На одном шаге (в одном ответе) можно разместить несколько')
     expect(prompt).toContain('параллельно')
     expect(prompt).toContain('последовательно')
-    expect(prompt).toContain('не более 10 в одной партии')
+    expect(prompt).toContain('не более 8 в одной партии')
     expect(prompt).not.toContain('не более одного')
   })
 

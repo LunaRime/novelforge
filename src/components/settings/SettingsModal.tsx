@@ -11,6 +11,7 @@ import { confirm } from '../ui/Confirm'
 import { hasUnsavedSettings, useSettingsDirty } from './settings-dirty'
 import { useFocusTrap } from '../../hooks/useFocusTrap'
 import PromptSettings from './PromptSettings'
+import AgentTurnSettings from './AgentTurnSettings'
 import SkillsSettings from './SkillsSettings'
 import MCPSettings from './MCPSettings'
 import { useLLMStore } from '../../stores/llm-store'
@@ -53,10 +54,10 @@ import './settings-window.css'
 
 // ==================== 分类定义 ====================
 
-type SettingsSection = 'llm' | 'usage' | 'embedding' | 'proxy' | 'editor' | 'prompts' | 'skills' | 'mcp' | 'dev' | 'about'
+type SettingsSection = 'agent' | 'llm' | 'usage' | 'embedding' | 'proxy' | 'editor' | 'prompts' | 'skills' | 'mcp' | 'dev' | 'about'
 
 const settingsGroups = [
-  { label: 'settings.groupWriting', sections: ['editor', 'prompts', 'skills'] },
+  { label: 'settings.groupWriting', sections: ['editor', 'agent', 'prompts', 'skills'] },
   { label: 'settings.groupConnections', sections: ['llm', 'embedding', 'mcp', 'proxy'] },
   { label: 'settings.groupApplication', sections: ['usage', 'dev', 'about'] },
 ] satisfies ReadonlyArray<{ label: TextKey; sections: SettingsSection[] }>
@@ -75,6 +76,7 @@ function getSections(t: (key: TextKey) => string): SectionItem[] {
     { id: 'embedding', label: t('settings.vectorModel'), icon: <Database size={16} />, description: t('settings.vectorModelDesc') },
     { id: 'proxy', label: t('settings.proxy'), icon: <Globe size={16} />, description: t('settings.proxyDesc') },
     { id: 'editor', label: t('settings.editor'), icon: <Type size={16} />, description: t('settings.editorDesc') },
+    { id: 'agent', label: t('turn.settings'), icon: <Gauge size={16} />, description: t('turn.settingsHint') },
     { id: 'prompts', label: t('settings.promptTemplates'), icon: <MessageSquare size={16} />, description: t('settings.promptTemplatesDesc') },
     { id: 'skills', label: t('settings.skills'), icon: <BookMarked size={16} />, description: t('settings.skillsDesc') },
     { id: 'mcp', label: t('settings.mcp'), icon: <Plug size={16} />, description: t('settings.mcpDesc') },
@@ -274,6 +276,7 @@ export default function SettingsModal({ open, onClose }: SettingsModalProps) {
                 <EditorSection appearance={appearance} appearanceDirty={appearanceDirty} onApplyAppearance={applyAppearance}
                   onChangeAppearance={change => setAppearanceChanges(previous => ({ ...previous, ...change }))} />
               )}
+              {section === 'agent' && <AgentTurnSettings />}
               {section === 'prompts' && <PromptSettings />}
               {section === 'skills' && <SkillsSettings />}
               {section === 'mcp' && <MCPSettings />}

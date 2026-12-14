@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { runAgentLoop, computeMessageBudget, isRecoverableError, type LLMMessage, type AgentEngineDeps, type AgentEngineOptions, type ToolCallInfo } from './agent-engine'
 import { estimateTokens } from './token-budget'
 import { toolRegistry, buildAgentTool } from './tool-registry'
+import { createTurn } from './turn'
 import { t } from '../../shared/locale'
 import { LLMRequestBudgetError } from '../../shared/llm-request-budget'
 
@@ -33,6 +34,7 @@ function createCallbacks() {
     // eslint-disable-next-line @typescript-eslint/no-unused-vars -- 参数仅用于对齐类型签名
     onToolCallConfirmRequired: vi.fn(async (_toolCall: ToolCallInfo) => false),
     onProgress: vi.fn(),
+    onTurn: vi.fn(),
     onDone: vi.fn(),
     onError: vi.fn(),
   } as const
@@ -460,7 +462,7 @@ describe('动态预算与恢复阶梯（D7-1）', () => {
     const requests: LLMMessage[][] = []
     const generate = vi.fn(async (messages: LLMMessage[]) => {
       requests.push(messages.map(message => ({ ...message })))
-      return requests.length <= 2 ? '<tool_call>{"name":"forecast_write","arguments":{}}</tool_call>' : '完成'
+      return requests.length <= 2 ? `<tool_call>{"name":"forecast_write","arguments":{"revision":${requests.length}}}</tool_call>` : '完成'
     })
     const compactHistory = vi.fn(async () => {
       timeline.push('compact')
@@ -814,10 +816,10 @@ describe('恢复阶梯边界（第 8 轮，final review 回归）', () => {
     const generateFn = vi.fn(async (): Promise<string> => {
       calls++
       if (calls === 8) throw new Error('maximum context length exceeded')
-      return `<tool_call>{"name":"${NOOP_TOOL_NAME}","arguments":{}}</tool_call>`
+      return `<tool_call>{"name":"${NOOP_TOOL_NAME}","arguments":{"cursor":${calls}}}</tool_call>`
     })
     const callbacks = createCallbacks()
-    await runAgentLoop('system', [], '用户消息', 'test-model', generateFn, callbacks, undefined, { modelContextWindow: 32_000 })
+    await runAgentLoop('system', [], '用户消息', 'test-model', generateFn, callbacks, undefined, { modelContextWindow: 32_000, turn: createTurn(8, 8) })
     expect(generateFn).toHaveBeenCalledTimes(8) // 前 7 步工具循环 + 第 8 步失败调用（不得第 9 次）
     expect(callbacks.onError).toHaveBeenCalledTimes(1)
     expect(callbacks.onDone).not.toHaveBeenCalled() // 错误不得被 maxStepsReached 路径吞掉
@@ -970,15 +972,15 @@ describe('工具分批并发（M1，对齐 CC toolOrchestration.ts）', () => {
     expect(callbacks.onError).not.toHaveBeenCalled()
   })
 
-  it('只读批并发上限 10：12 个只读分两批，第二批须等首批全部完成', async () => {
+  it('只读批默认上限 8：12 个只读分两批，第二批须等首批全部完成', async () => {
     for (let i = 1; i <= 12; i++) registerReadTool(`m1_cap_${i}`, 20)
     const names = Array.from({ length: 12 }, (_, i) => `m1_cap_${i + 1}`)
     const { messagesLog } = await runLoopWithResponses([callsLine(names), '最终回复'])
-    expect(peakConcurrency()).toBe(10) // 并发峰恰为上限，从不超 10
-    // 结构性断言（不依赖计时精度）：第 11/12 个工具的 start 必晚于首批 10 个全部 end
+    expect(peakConcurrency()).toBe(8) // 并发峰恰为默认上限
+    // 结构性断言（不依赖计时精度）：第 11/12 个工具的 start 必晚于首批 8 个全部 end
     for (const late of ['m1_cap_11', 'm1_cap_12']) {
       const lateStart = eventIndex(late, 'start')
-      for (let i = 1; i <= 10; i++) {
+      for (let i = 1; i <= 8; i++) {
         expect(eventIndex(`m1_cap_${i}`, 'end')).toBeLessThan(lateStart)
       }
     }

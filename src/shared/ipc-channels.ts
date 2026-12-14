@@ -62,6 +62,8 @@ export interface LocalEmbeddingConfig {
 }
 
 export interface GlobalConfig {
+  /** 每次发送冻结一次，子任务沿用父请求的预算。 */
+  agentTurn?: { parallel: number; maxSteps?: number; autoContinue: boolean }
   theme: string
   defaultModelId: string | null
   defaultEmbeddingModelId?: string | null

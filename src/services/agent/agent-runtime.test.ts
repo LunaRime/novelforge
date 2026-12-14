@@ -78,10 +78,21 @@ describe('parallel agent runtimes', () => {
     expect(toolRegistry.get('instance_tool')).toBeUndefined()
   })
 
-  it('isolates tool timeout and thrown errors from another instance', async () => {
+  it('写入超时中止同实例后续操作，不影响并行实例', async () => {
     const a = fixture('A')
     const b = fixture('B')
-    a.execute.mockImplementationOnce(() => new Promise(() => {})).mockRejectedValueOnce(new Error('A failed'))
+    a.execute.mockImplementationOnce(() => new Promise(() => {}))
+    await Promise.all([a.run(), b.run()])
+    expect(a.execute).toHaveBeenCalledOnce()
+    expect(a.complete.mock.calls[0][0].uncertainWrite).toBe(true)
+    expect(a.generate).toHaveBeenCalledOnce()
+    expect(b.complete.mock.calls.map(([call]) => call.result)).toEqual(['B-1', 'B-2'])
+  })
+
+  it('isolates thrown errors from another instance', async () => {
+    const a = fixture('A')
+    const b = fixture('B')
+    a.execute.mockRejectedValueOnce(new Error('A failed')).mockRejectedValueOnce(new Error('A failed'))
     await Promise.all([a.run(), b.run()])
     expect(a.complete.mock.calls.map(([call]) => call.status)).toEqual(['failed', 'failed'])
     expect(a.complete.mock.calls[1][0].error).toContain('A failed')

@@ -19,6 +19,7 @@ import TurnErrorRow from './TurnErrorRow'
 import PlanSteps from './PlanSteps'
 // 注：brief 声明使用 ForkRight，实测 lucide-react 1.8.0 无此导出；改用 lucide 规范 fork 图标 GitFork（语义等同「从此分支」）
 import { GitFork, Undo2, Copy, ThumbsUp, ThumbsDown } from 'lucide-react'
+import { TurnSummary } from './TurnSummary'
 import { useTranslation } from '../../../hooks/useTranslation'
 import { splitMentionRefs } from '../../../services/agent/mention-refs'
 import { extractPlanSteps } from '../../../services/agent/plan-steps'
@@ -342,6 +343,7 @@ export default memo(function AgentMessage({ message, onFork, onRewind, rewindDis
           )
         })()}
 
+        {!streaming && message.turn && <TurnSummary messageId={message.id} turn={message.turn} />}
         {/* 产物卡片列表 */}
         {(!!artifacts?.length || !!legacyArtifacts?.length) && (
           <div className="mt-2">

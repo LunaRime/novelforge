@@ -17,7 +17,7 @@ function buildSubAgentIdentity(description: string): string {
   return `${t('subagent.identity')}\n\n${t('subagent.taskHeader').replace('{description}', description)}`
 }
 
-export async function buildSubAgentPrompt(task: SubAgentTask, runtime = getAgentRuntimePorts()): Promise<string> {
+export async function buildSubAgentPrompt(task: SubAgentTask, runtime = getAgentRuntimePorts(), parallel?: number): Promise<string> {
   const source = captureAgentProject(runtime)
   const layers = await collectMemoryLayers('', undefined, scopedAgentInvoke(runtime))
   if (!source.isCurrent()) throw new Error(t('error.requestCancelled'))
@@ -28,7 +28,7 @@ export async function buildSubAgentPrompt(task: SubAgentTask, runtime = getAgent
   const identity = buildSubAgentIdentity(task.description)
   const taskBlock = task.prompt.trim()
   const l0 = buildL0ProjectContext(runtime) ?? ''
-  const toolPrompt = catalog.generateToolPrompt(tools)
+  const toolPrompt = catalog.generateToolPrompt(tools, parallel)
 
   // 降级顺序：常驻 → 目录 → 工具描述（身份与任务说明尽量保底）
   const candidates: string[][] = [

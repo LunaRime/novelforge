@@ -6,6 +6,8 @@
 import { describe, it, expect, vi } from 'vitest'
 import { runSubAgent, formatSubAgentResult, formatSubAgentTranscript, type SubAgentDeps } from './runner'
 import { SUBAGENT_MAX_MS, SUBAGENT_RESULT_MAX_TOKENS, type SubAgentTask } from './types'
+import { createTurn } from '../turn'
+import { buildAgentTool } from '../tool-registry'
 import { estimateTokens } from '../token-budget'
 import { t } from '../../../shared/locale'
 
@@ -39,6 +41,17 @@ const baseDeps = (over: Partial<SubAgentDeps> = {}): SubAgentDeps => ({
 })
 
 describe('runSubAgent', () => {
+  it('并行数为一时子任务可以读取，模型额度与父任务共享', async () => {
+    const turn = createTurn(1, 3)
+    expect(turn.claim()).toBe(true)
+    const read = buildAgentTool({ name: 'read_drafts', description: '读取', source: 'builtin', requiresConfirmation: false,
+      inputSchema: { type: 'object', properties: {} }, execute: async () => ({ success: true, content: '正文' }) })
+    const generate = vi.fn<GenFn>().mockResolvedValueOnce('<tool_call>{"name":"read_drafts","arguments":{}}</tool_call>').mockResolvedValueOnce('结果')
+    const session = await runSubAgent(task(), baseDeps({ turn, generate, tools: { listAll: () => [read], get: () => read } }))
+    expect(session.turn).toMatchObject({ requestId: turn.requestId, steps: 3, successful: 1, reason: 'completed' })
+    expect(turn.claim()).toBe(false)
+  })
+
   it('正常完成：结论进 result、转录含 user 提示与 assistant 回复、状态 completed', async () => {
     const generate = vi.fn(async () => '玉佩在第 3 章首次出现。')
     const s = await runSubAgent(task(), baseDeps({ generate }))
