@@ -65,9 +65,33 @@ it('投稿必须有对应权限，按原文、账号、分类、文章号和操�
   const expected = { title: '江湖', slug: 'nf-1', hash: (await import('./publication-shelf')).digest('风') }
   read.mockResolvedValueOnce(response(post))
   expect(await client.article(expected, undefined, { text: '风', beforeSend: vi.fn() })).toEqual({ remote: 10, state: 'pending' })
-  expect(JSON.parse(read.mock.calls[3][2]!.json)).toMatchObject({ author: 8, status: 'pending', categories: [9] })
+  expect(JSON.parse(read.mock.calls[3][2]?.json ?? '{}')).toMatchObject({ author: 8, status: 'pending', categories: [9] })
   for (const change of [{ id: 11 }, { author: 9 }, { categories: [1] }, { slug: 'other' }, { content: { raw: '雨' } }]) {
     read.mockResolvedValueOnce(response({ ...post, ...change }))
     await expect(client.article(expected, 10)).rejects.toThrow('identity')
+  }
+})
+
+it('封面上传绑定作者、格式与文章特色图像，拒绝错图和无媒体权限账号', async () => {
+  const input = { address: 'https://example.org', username: 'writer', password: 'fixture', category: 9 }
+  for (const upload_files of [false, true]) {
+    read.mockResolvedValueOnce(response({ id: 8, name: '作者', capabilities: { edit_posts: true, upload_files } }))
+      .mockResolvedValueOnce(response({ id: 9, name: '作品' }))
+    const client = await connectWordPress(input, 'draft')
+    const cover = Buffer.from('fixture')
+    if (!upload_files) {
+      await expect(client.uploadCover(cover, 'jpeg', vi.fn())).rejects.toThrow('permission')
+      continue
+    }
+    read.mockResolvedValueOnce(response({ id: 11, author: 8, mime_type: 'image/jpeg' }))
+    expect(await client.uploadCover(cover, 'jpeg', vi.fn())).toBe(11)
+    expect(read.mock.calls.at(-1)?.[0].pathname).toBe('/wp-json/wp/v2/media')
+    const expected = { title: '渡口', hash: (await import('./publication-shelf')).digest('风'), slug: 'nf-1', mediaId: 11 }
+    const article = { id: 31, author: 8, categories: [9], status: 'draft', title: { raw: '渡口' }, content: { raw: '风' }, slug: 'nf-1' }
+    read.mockResolvedValueOnce(response({ ...article, featured_media: 12 }))
+    await expect(client.article(expected, 31)).rejects.toThrow('identity')
+    read.mockResolvedValueOnce(response({ ...article, featured_media: 11 }))
+    expect((await client.article(expected, undefined, { text: '风', beforeSend: vi.fn() })).remote).toBe(31)
+    expect(JSON.parse(read.mock.calls.at(-1)?.[2]?.json ?? '{}').featured_media).toBe(11)
   }
 })
