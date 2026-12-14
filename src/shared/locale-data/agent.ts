@@ -6,6 +6,19 @@
  * 分片规则与验收见 .agents/skills/i18n-architecture/SKILL.md §4。
  */
 export const agentTexts = {
+  'turn.completed': { 'zh-CN': "已完成", 'en-US': "Completed", 'ru-RU': "Завершено" },
+  'turn.cancelled': { 'zh-CN': "已停止", 'en-US': "Stopped", 'ru-RU': "Остановлено" },
+  'turn.budget': { 'zh-CN': "预算已用尽，请核对结果并追加额度。", 'en-US': "Budget exhausted. Review the results before adding more.", 'ru-RU': "Бюджет исчерпан. Проверьте результаты перед увеличением лимита." },
+  'turn.paused': { 'zh-CN': "已在分段检查点暂停。", 'en-US': "Paused at a checkpoint.", 'ru-RU': "Пауза в контрольной точке." },
+  'turn.stalled': { 'zh-CN': "没有新的交付证据，请核对已执行步骤。", 'en-US': "No new evidence of delivery. Review the steps taken.", 'ru-RU': "Нет новых подтверждений. Проверьте выполненные шаги." },
+  'turn.denied': { 'zh-CN': "未获得操作授权，任务未完成。", 'en-US': "Permission denied. The task is incomplete.", 'ru-RU': "Нет разрешения. Задача не завершена." },
+  'turn.modelError': { 'zh-CN': "模型调用失败", 'en-US': "Model request failed", 'ru-RU': "Ошибка запроса к модели" },
+  'turn.toolError': { 'zh-CN': "工具执行失败，请核对结果。", 'en-US': "Tool failed. Review the results.", 'ru-RU': "Ошибка инструмента. Проверьте результат." },
+  'turn.parseError': { 'zh-CN': "无法解析工具调用，已暂停。", 'en-US': "Unable to parse tool calls. Paused.", 'ru-RU': "Не удалось разобрать вызов. Пауза." },
+  'turn.empty': { 'zh-CN': "本步响应为空", 'en-US': "Empty response for this step", 'ru-RU': "Пустой ответ на текущем шаге" },
+  'turn.checkWrite': { 'zh-CN': "写入结果待核对，请先检查目标，勿重复提交。", 'en-US': "Write unconfirmed. Check the target before retrying.", 'ru-RU': "Запись не подтверждена. Проверьте цель до повтора." },
+  'turn.waitingTask': { 'zh-CN': "后台任务尚未完成，请查看工作流进度。", 'en-US': "Background work is pending. Check workflow progress.", 'ru-RU': "Фоновая задача выполняется. Проверьте ход работы." },
+  'turn.missing': { 'zh-CN': "当前请求缺少目标操作回执。核对已有结果，在原有授权内完成未交付项。无法验证时说明缺项，不得重复写入。", 'en-US': "The requested operation has no receipt. Verify results and finish only authorized outstanding work. Report gaps and never repeat a write.", 'ru-RU': "Нет подтверждения операции. Проверьте результаты и выполните только разрешённое. Укажите пробелы, не повторяйте запись." },
   'agent.serverToolCount': { 'zh-CN': '{n} 个工具', 'en-US': 'Tools: {n}', 'ru-RU': 'Инструменты: {n}' },
   'context.tokensAndChars': { 'zh-CN': '{tokens} 词元 · {chars} 字符', 'en-US': '{tokens} tokens · {chars} chars', 'ru-RU': 'Токенов: {tokens} · символов: {chars}' },
   'agent.skillFile': { 'zh-CN': '技能文件', 'en-US': 'Skill file', 'ru-RU': 'Файл навыка' },

@@ -6,7 +6,7 @@ import type { RuntimeEvent } from '../../core'
  * 1. 将用户消息、系统提示、Tool 描述组装为 LLM 输入
  * 2. 解析 LLM 输出中的 <tool_call> 标签
  * 3. 执行 Tool 并将结果注入为 observation
- * 4. 循环直到 LLM 不再调用 Tool 或达到最大循环次数
+ * 4. 在同一请求中分段执行，依据回执、进展和显式预算决定是否续行
  *
  * 参考 Claude Code 的 query.ts 和 QueryEngine 设计，
  * 但简化为 NovelForge 的 Electron + React 架构。
@@ -25,8 +25,6 @@ import { looksMultiStep } from './task-anchor'
 import { ProgressTracker, type AgentProgress } from './progress-tracker'
 import { estimateTokens, truncateToTokenBudget } from './token-budget'
 import { createChatInputMeter, needsAutomaticCompaction } from './auto-compaction-budget'
-// 只读批并发上限的唯一来源（2026-10-17 起抽到 tool-scheduling.ts，提示词 {maxParallel} 同源注入）
-import { MAX_PARALLEL_READ_TOOLS } from './tool-scheduling'
 import { createToolProtocolStreamFilter } from './tool-protocol-stream-filter'
 import { parseBareJsonToolCalls } from './bare-json-tool-calls'
 import { formatToolObservation, getToolResultLocator, sanitizeObservation, stageToolObservationReferences, type ToolObservationBatch, type ToolObservationPart } from './tool-observation'
@@ -38,17 +36,7 @@ import {
   stripDsmlMarkup,
 } from './dsml-tool-calls'
 
-// ===== 常量 =====
-
-/**
- * 单次用户轮次（turn）内允许的**步骤（step）**上限（防止死循环）。
- *
- * 术语对齐 DSH `packages/core/agent-loop`：
- * - **turn / 轮次** = 一条用户输入驱动的整个过程（可含多个 step，到最终回复为止）；
- * - **step / 步骤** = 一次模型请求 + 该次回复里全部工具调用的执行与结果回填。
- * 同一步可包含**多个**工具调用（只读并行、写/确认串行）；本常量限制的是**步数**，不是调用个数。
- */
-const MAX_STEPS = 8
+import { createTurn, requestedGoal, segmentSteps, verified, type TurnControl, type TurnGoal, type TurnReason, type TurnReceipt } from './turn'
 
 /** Tool 执行超时（毫秒） */
 const TOOL_TIMEOUT_MS = 30_000
@@ -84,6 +72,8 @@ export interface ToolCallInfo {
   toolName: string
   arguments: Record<string, unknown>
   status: 'pending' | 'running' | 'completed' | 'failed' | 'waiting_confirm'
+  uncertainWrite?: boolean
+  rejected?: boolean
   result?: string
   /** 主进程确认的持久结果，随会话归档保存。 */
   resultReference?: AgentResultReference
@@ -120,7 +110,10 @@ export interface AgentEngineCallbacks {
   onToolCallConfirmRequired: (toolCall: ToolCallInfo) => Promise<boolean>
   /** 进度更新 */
   onProgress?: (progress: AgentProgress) => void
-  /** 全部完成 */
+  /** 消息流收口与交付结论分开，以便旧调用端逐步迁移。 */
+  onTurn?: (receipt: TurnReceipt) => void
+  onCheckpoint?: (receipt: TurnReceipt) => void | Promise<boolean>
+  /** 返回当前段的可见内容，包括暂停前的部分结果。 */
   onDone: (fullText: string, toolCalls: ToolCallInfo[], artifacts: RuntimeEvent[]) => void
   /** 错误 */
   onError: (error: string) => void
@@ -144,6 +137,8 @@ export interface AgentEngineDeps {
 
 /** Agent 引擎选项（D6/D7：动态压缩预算等） */
 export interface AgentEngineOptions {
+  turn?: TurnControl
+  goal?: TurnGoal
   /** 当前用户图片与原任务一同保留，工具续行和降级重试共用。 */
   userImages?: LLMMessage['images']
   /** 模型上下文窗口（tokens，来自 `ModelProfile.contextWindow`）；用于动态压缩预算（Task D7-1 消费） */
@@ -203,7 +198,7 @@ export type LLMGenerateFn = (
  * 1. 将系统提示（含 Tool 描述）+ 历史消息 + 用户消息发送给 LLM
  * 2. 解析 LLM 回复中的 <tool_call> 标签
  * 3. 如果有 tool_call → 执行 Tool → 将结果作为 observation 追加到消息历史 → 重新调用 LLM
- * 4. 循环直到 LLM 不再调用 Tool 或达到 MAX_STEPS（单步可含多个工具调用）
+ * 4. 循环直到交付、暂停、失败或取消。单步可含多个工具调用。
  * 5. 返回最终文本回复
  */
 export async function runAgentLoop(
@@ -233,7 +228,42 @@ export async function runAgentLoop(
   const tools = deps?.tools ?? deps?.runtime?.tools ?? toolRegistry
   const postProcessor = deps?.runtime || deps?.tools ? new OutputPostProcessor() : outputPostProcessor
   const stopped = () => Boolean(abortSignal?.aborted) || deps?.isCurrent?.() === false
-  const finishStopped = () => callbacks.onDone(fullAssistantText + '\n\n_' + t('agent.stoppedGenerating') + '_', allToolCalls, allArtifacts)
+  const turn = options?.turn ?? createTurn()
+  const goal = options?.goal ?? requestedGoal(userMessage)
+  let repairs = 0
+  let parseFailures = 0
+  let replanned = false
+  let terminal = false
+  let lastFailure = false
+  const observations = new Map<string, string>()
+  const mutations = new Set<string>()
+  function receipt(reason: TurnReason): TurnReceipt {
+    return {
+      requestId: turn.requestId, goal, reason, steps: turn.steps, repairs, remaining: turn.remaining,
+      allowedTools: options?.allowedTools?.slice(),
+      successful: allToolCalls.filter(c => c.status === 'completed').length,
+      failed: allToolCalls.filter(c => c.status === 'failed').length,
+      evidence: allToolCalls.filter(c => c.status === 'completed').map(c => c.id),
+      runIds: allArtifacts.flatMap(e => e.type === 'workflow.progressed' && e.runId ? [e.runId] : []),
+    }
+  }
+  function finish(reason: TurnReason, text = fullAssistantText, artifacts = allArtifacts) {
+    if (terminal) return
+    terminal = true
+    if (stopped()) reason = 'cancelled'
+    callbacks.onTurn?.(receipt(reason))
+    if (reason === 'cancelled') text += '\n\n_' + t('agent.stoppedGenerating') + '_'
+    else if (reason !== 'completed') text += '\n\n' + t(`turn.${reason}`)
+    callbacks.onDone(text, allToolCalls, artifacts)
+  }
+  const finishStopped = () => finish('cancelled')
+  function fail(message: string, reason: TurnReason = 'modelError') {
+    if (stopped()) return finishStopped()
+    if (terminal) return
+    terminal = true
+    callbacks.onTurn?.(receipt(reason))
+    callbacks.onError(message)
+  }
 
   // 构建消息列表
   let messages: LLMMessage[] = [
@@ -258,7 +288,7 @@ export async function runAgentLoop(
 
   // 初始化进度追踪
   const progress = new ProgressTracker()
-  progress.start(MAX_STEPS)
+  progress.start(turn.limit ?? 0)
 
   let steps = 0
   let fullAssistantText = ''
@@ -282,10 +312,15 @@ export async function runAgentLoop(
   let wireRecovery: { rejectedInput: number; limit: number; errorText: string } | undefined
   let retryWithRequiredOnly = false
 
-  while (steps < MAX_STEPS) {
+  while (true) {
     // 检查中止信号
     if (stopped()) return finishStopped()
 
+    if (turn.remaining === 0) return finish('budget')
+    if (steps && steps % segmentSteps === 0) {
+      if (!turn.autoContinue) return finish('paused')
+      if (await callbacks.onCheckpoint?.(receipt('paused')) === false) return finish('paused')
+    }
     steps++
 
     // 调用 LLM（支持流式：onChunk 实时推送文本，引擎收到流式文本后不再重复输出）
@@ -306,7 +341,7 @@ export async function runAgentLoop(
         )
         if (stopped()) return finishStopped()
         if (!replacements) {
-          callbacks.onError(t('error.llmContextBudgetExceeded'))
+          fail(t('error.llmContextBudgetExceeded'), 'budget')
           return
         }
         // 只替换成功只读结果的发送副本，工具状态、调用顺序和写入回执保持原样。
@@ -323,7 +358,7 @@ export async function runAgentLoop(
     // 回执与当前工具结果可能使必要输入仍然过大，不能向厂商重发等量或更多内容。
     if (wireRecovery && measuredInput !== undefined && measuredInput >= wireRecovery.rejectedInput) {
       const { errorText } = wireRecovery
-      callbacks.onError(t('agent.llmCallFailed').replace('{error}', () => errorText))
+      fail(t('agent.llmCallFailed').replace('{error}', () => errorText))
       return
     }
     let llmResponse: string
@@ -334,6 +369,9 @@ export async function runAgentLoop(
     const dsmlStreamFilter = createDsmlStreamFilter()
     const xmlStreamFilter = createToolProtocolStreamFilter()
     try {
+      if (stopped()) return finishStopped()
+      if (!turn.claim()) return finish('budget')
+      progress.stepCompleted()
       llmResponse = await generateFn(budgetedMessages, modelId, (chunk) => {
         if (stopped()) return
         streamed = true
@@ -356,19 +394,19 @@ export async function runAgentLoop(
       // 可恢复错误（上下文超限类）→ withhold-then-recover：降档压缩 → meta 注入 → 熔断放行。
       // 非可恢复错误直接放行（无额外调用 = 无额外费用）。
       const errText = String(error)
-      // 已到最后一步（steps >= MAX_STEPS）：continue 会退出循环 → 走 maxStepsReached
-      // 误报并吞掉真实错误——重试无意义时错误透传（final review 回归：工具循环后段超限错误最高发）
-      if (steps >= MAX_STEPS) {
-        callbacks.onError(t('agent.llmCallFailed').replace('{error}', errText))
+      // 明确设置的额度耗尽时透传本步错误，不能用预算暂停掩盖调用失败。
+      if (turn.remaining === 0 || (!turn.autoContinue && steps >= segmentSteps)) {
+        fail(t('agent.llmCallFailed').replace('{error}', () => errText))
         return
       }
       if (error instanceof LLMRequestBudgetError) {
         // 已规划的首轮包含受保护历史；其他轮次仍可用必需消息重试一次。
         if (!initialRequestBudgeted && !retryWithRequiredOnly && budgetedMessages.length > required.size) {
+          repairs++
           retryWithRequiredOnly = true
           continue
         }
-        callbacks.onError(t('agent.llmCallFailed').replace('{error}', () => error.message))
+        fail(t('agent.llmCallFailed').replace('{error}', () => error.message))
         return
       }
       // 连续失败计数先增后判：第 MAX(3) 次连续失败即熔断（本阶梯仅 2 个可恢复动作：
@@ -378,7 +416,7 @@ export async function runAgentLoop(
         if (wireCost && measuredInput !== undefined) {
           const requiredInput = [...required].reduce((size, index) => size + wireCost(messages[index]), 0)
           if (measuredInput <= requiredInput) {
-            callbacks.onError(t('agent.llmCallFailed').replace('{error}', () => errText))
+            fail(t('agent.llmCallFailed').replace('{error}', () => errText))
             return
           }
           // 实际请求可能远小于配置窗口。只折半仍可裁剪的部分，保护任务原文和已执行回执。
@@ -386,6 +424,7 @@ export async function runAgentLoop(
         } else {
           currentBudget = Math.max(MIN_RECOVERY_BUDGET_TOKENS, Math.floor(currentBudget / 2))
         }
+        repairs++
         if (recoveryStage === 'none') {
           recoveryStage = 'compacting'
           console.warn(`[AgentEngine] 恢复重试 compacting（失败 ${consecutiveRecoveryFailures}/${MAX_CONSECUTIVE_RECOVERY_FAILURES}）：${errText}`)
@@ -396,7 +435,7 @@ export async function runAgentLoop(
         }
         continue
       }
-      callbacks.onError(t('agent.llmCallFailed').replace('{error}', errText))
+      fail(t('agent.llmCallFailed').replace('{error}', errText))
       return
     }
 
@@ -442,10 +481,13 @@ export async function runAgentLoop(
 
     // ★ 工具调用解析失败诊断（逐条反馈，不静默）：
     //    部分成功 + 部分解析失败时，失败项也注入 observation，让 LLM 知道哪些调用没被理解
+    if (!parseErrors.length || toolCalls.length) parseFailures = 0
     if (parseErrors.length > 0) {
+      repairs++
       const errorFeedback = formatParseErrorsForLLM(parseErrors)
       if (toolCalls.length === 0) {
-        // 全失败：独立 user 消息触发自我修正（既有行为）
+        if (++parseFailures >= 3) return finish('parseError')
+        // 全失败时反馈诊断，连续失败则阻止无进展的计费重试。
         messages.push({ role: 'assistant', content: llmResponse })
         messages.push({
           role: 'user',
@@ -471,6 +513,7 @@ export async function runAgentLoop(
       && containsDsmlMarkup(llmResponse)
     ) {
       dsmlDiagnosticUsed = true
+      repairs++
       messages.push({ role: 'assistant', content: llmResponse })
       messages.push({
         role: 'user',
@@ -480,6 +523,19 @@ export async function runAgentLoop(
         ),
       })
       console.warn('[AgentEngine] DSML 标记未能还原为工具调用，注入一次性诊断后重试')
+      continue
+    }
+
+    if (!toolCalls.length && !textContent.trim()) return fail(t('engine.emptyResponse'), 'empty')
+    if (!toolCalls.length && containsDsmlMarkup(llmResponse)) return finish('parseError')
+    if (!toolCalls.length && !verified(goal, allArtifacts, allToolCalls)) {
+      if (allArtifacts.some(e => e.type === 'workflow.progressed' && e.runId)) return finish('waitingTask')
+      if (allToolCalls.some(c => c.rejected)) return finish('denied')
+      if (lastFailure) return finish('toolError')
+      if (replanned || !turn.autoContinue) return finish('stalled')
+      replanned = true
+      repairs++
+      messages.push({ role: 'assistant', content: llmResponse }, { role: 'user', content: t('turn.missing') })
       continue
     }
 
@@ -503,11 +559,8 @@ export async function runAgentLoop(
 
     // 如果没有 tool_call，循环结束
     if (toolCalls.length === 0) {
-      // 空响应守卫：模型返回 0 可见文本且无工具调用时，不能静默 onDone（UI 只剩用户消息）
-      if (!fullAssistantText.trim()) {
-        callbacks.onError(t('engine.emptyResponse'))
-        return
-      }
+      if (allToolCalls.some(c => c.rejected)) return finish('denied')
+      if (lastFailure) return finish('toolError')
       progress.setPhase('generating')
       callbacks.onProgress?.(progress.getProgress())
 
@@ -518,17 +571,19 @@ export async function runAgentLoop(
           messages: messages,
           modelId,
         })
+        if (stopped()) return finishStopped()
         progress.complete()
         callbacks.onProgress?.(progress.getProgress())
         // 在最终文本前附加思考内容（可选）
         const finalText = processed.thinkingContent
           ? `_${t('agent.thinkingPrefix')}_\n> ${processed.thinkingContent.replace(/\n/g, '\n> ')}\n\n${processed.cleanedOutput}`
           : processed.cleanedOutput
-        callbacks.onDone(finalText, allToolCalls, processed.extractedArtifacts)
+        finish('completed', finalText, processed.extractedArtifacts)
       } catch {
         // 后处理失败不影响主流程
+        if (stopped()) return finishStopped()
         progress.complete()
-        callbacks.onDone(fullAssistantText, allToolCalls, allArtifacts)
+        finish('completed')
       }
       return
     }
@@ -566,7 +621,7 @@ export async function runAgentLoop(
     })
     // 在执行工具前按同工具已观测的最大结果预估；完整结果返回后再决定是否摘要。
     const forecastToolInput = wireCost && textBudget && deps?.compactHistory && !checkedToolCompaction
-      && historyMessages.length > 0 && steps < MAX_STEPS
+      && historyMessages.length > 0 && turn.remaining !== 0
       ? jobs.reduce((total, job) => total + (observedToolInput.get(job.tc.name) ?? DEFAULT_TOOL_OBSERVATION_INPUT), 0)
       : undefined
     // 白名单与 options 同源透传给执行层（供「不在白名单」观察文案列可用集合）——
@@ -577,7 +632,7 @@ export async function runAgentLoop(
     }
 
     // 分批使用显式并发元数据；只读只是必要条件，task 等有共享状态的工具仍串行。
-    // 1. 连续只读且并发安全工具归入当前只读批，满 MAX_PARALLEL_READ_TOOLS 封批
+    // 1. 连续只读且并发安全工具归入当前只读批，满 turn.width 封批
     // 2. 写工具 / 需确认工具 / 未知工具：先封只读批，再各自单元素批——逐个串行、不与
     //    任何工具并行；确认流程（onToolCallConfirmRequired）先于并行决策完成——批内绝不
     //    混入需确认工具（防御：requiresConfirmation 工具即使误标 isReadOnly 也单独成批）
@@ -596,7 +651,7 @@ export async function runAgentLoop(
       const parallelEligible = canExecuteConcurrently(tool)
       if (parallelEligible) {
         openReadBatch.push(job)
-        if (openReadBatch.length >= MAX_PARALLEL_READ_TOOLS) flushReadBatch()
+        if (openReadBatch.length >= turn.width) flushReadBatch()
       } else {
         flushReadBatch()
         batches.push([job])
@@ -610,15 +665,27 @@ export async function runAgentLoop(
       if (stopped()) return finishStopped()
       if (batch.length === 1) {
         // 单工具批（写/需确认/未知工具 + 单个只读——现状串行路径逐字节等价）
-        const outcome = await executeToolJob(batch[0], callbacks, execDeps)
+        const job = batch[0]
+        if (job.tool && !job.tool.isReadOnly) {
+          // 先登记再执行。未知结果不自动重发，即使同一步出现重复调用。
+          const signature = JSON.stringify([job.tc.name, job.tc.arguments])
+          if (mutations.has(signature)) return finish('stalled')
+          mutations.add(signature)
+          if (await callbacks.onCheckpoint?.({ ...receipt('checkWrite'), operation: job.info.id }) === false) return finish('paused')
+          if (stopped()) return finishStopped()
+        }
+        const outcome = canExecuteConcurrently(job.tool)
+          ? await turn.read(() => executeToolJob(job, callbacks, execDeps))
+          : await executeToolJob(job, callbacks, execDeps)
         observationParts.push(outcome)
         if (outcome.artifacts.length > 0) allArtifacts.push(...outcome.artifacts)
+        if (job.info.uncertainWrite) return finish('checkWrite')
         continue
       }
       // 只读并行批：Promise.all 并发执行（引擎无 electron 依赖，无新并行基础设施）；
       // 单工具失败由 executeToolJob 内部 try/catch 隔离——失败项照旧注入 error observation，
       // 不影响同批其他工具；每个工具仍走 executeToolWithTimeout 超时包装
-      const outcomes = await Promise.all(batch.map(job => executeToolJob(job, callbacks, execDeps)))
+      const outcomes = await Promise.all(batch.map(job => turn.read(() => executeToolJob(job, callbacks, execDeps))))
       for (const outcome of outcomes) {
         observationParts.push(outcome)
         if (outcome.artifacts.length > 0) allArtifacts.push(...outcome.artifacts)
@@ -626,6 +693,12 @@ export async function runAgentLoop(
     }
     if (stopped()) return finishStopped()
 
+    lastFailure = jobs.some(j => j.info.status === 'failed')
+    // 只有整批动作与结果均已见过且没有新增证据才暂停。变化的游标和结果都算进展。
+    const action = JSON.stringify(toolCalls.map(tc => [tc.name, tc.arguments]))
+    const result = JSON.stringify(observationParts.map(part => part.observation))
+    if (observations.get(action) === result) return finish('stalled')
+    observations.set(action, result)
     recordResultReferences(observationParts)
     // 将所有 tool 结果作为 user role 的 observation 注入
     // 加上明确提示，防止 LLM 误以为这是用户新发言
@@ -675,30 +748,9 @@ export async function runAgentLoop(
     }
   }
 
-  // 达到单次轮次的步骤上限
-  if (steps >= MAX_STEPS) {
-    // 文案占位符 {maxSteps}：步数上限的唯一来源是 MAX_STEPS（不在文案里硬编码 8）
-    fullAssistantText += '\n\n⚠️ ' + t('agent.maxStepsReached').replace('{maxSteps}', String(MAX_STEPS))
-  }
-
-  // 运行后处理管道
-  try {
-    const processed = await postProcessor.process(fullAssistantText, {
-      artifacts: allArtifacts,
-      messages: messages,
-      modelId,
-    })
-    progress.complete()
-    callbacks.onProgress?.(progress.getProgress())
-    const finalText = processed.thinkingContent
-      ? `_${t('agent.thinkingPrefix')}_\n> ${processed.thinkingContent.replace(/\n/g, '\n> ')}\n\n${processed.cleanedOutput}`
-      : processed.cleanedOutput
-    callbacks.onDone(finalText, allToolCalls, processed.extractedArtifacts)
-  } catch {
-    progress.complete()
-    callbacks.onDone(fullAssistantText, allToolCalls, allArtifacts)
-  }
 }
+
+class ToolTimeout extends Error {}
 
 // ===== 工具函数 =====
 
@@ -739,6 +791,7 @@ async function executeToolJob(
   deps: AgentEngineDeps & { tools: NonNullable<AgentEngineDeps['tools']>; stopped: () => boolean; signal?: AbortSignal; retainReadResults: boolean },
 ): Promise<ToolJobOutcome> {
   const { tc, tool, info } = job
+  if (deps.stopped()) return { observation: '', artifacts: [] }
   const artifacts: RuntimeEvent[] = []
 
   // 查找 Tool（预扫描已定位；此处 tool 不存在走「不在白名单」/「未知工具」两条错误注入）
@@ -767,6 +820,7 @@ async function executeToolJob(
 
     const confirmed = await waitForToolApproval(() => callbacks.onToolCallConfirmRequired(info), deps.signal)
     if (!confirmed || deps.stopped()) {
+      info.rejected = true
       info.status = 'failed'
       info.error = t('agent.userRejected')
       callbacks.onToolCallComplete(info)
@@ -841,6 +895,7 @@ async function executeToolJob(
   } catch (error) {
     info.status = 'failed'
     info.duration_ms = Date.now() - executeStartedAt
+    if (error instanceof ToolTimeout && !tool.isReadOnly) info.uncertainWrite = true
     info.error = t('agent.executionError').replace('{error}', sanitizeErrorText(error))
     callbacks.onToolCallComplete(info)
     return {
@@ -1033,7 +1088,7 @@ async function executeToolWithTimeout(
     return await Promise.race([
       executeFn(args),
       new Promise<ToolResult>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(t('agent.toolTimeout').replace('{n}', String(timeoutMs / 1000)))), timeoutMs)
+        timer = setTimeout(() => reject(new ToolTimeout(t('agent.toolTimeout').replace('{n}', String(timeoutMs / 1000)))), timeoutMs)
       }),
     ])
   } finally {

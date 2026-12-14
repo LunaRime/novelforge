@@ -109,6 +109,7 @@ export class ProgressTracker {
   /** 完成追踪 */
   complete(): void {
     this.phase = 'done'
+    if (this.totalSteps === 0) this.totalSteps = this.completedSteps
     this.completedSteps = this.totalSteps
     this.description = t('agent.phaseDone')
   }
