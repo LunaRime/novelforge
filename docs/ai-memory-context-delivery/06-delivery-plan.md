@@ -769,6 +769,9 @@ flowchart LR
 
 - [x] A8 全量测试 4,537 项通过、2 项跳过，契约 122 项通过。类型、核心类型、Lint、边界、三语、生产构建与构建契约通过。两份清单无变化。
 
+- [x] [PR #88](https://github.com/LunaRime/novelforge/pull/88) 的 `dad26831fee0e763fff7c4dcfc2c70413d27f922` 通过[三平台 CI](https://github.com/LunaRime/novelforge/actions/runs/49256511896) 和 [CodeQL 三项分析](https://github.com/LunaRime/novelforge/actions/runs/49256508235)，PR 开放扫描告警 0。六次提交合并后主目录已快进，29 个变更文件及完整文件树与受检分支一致。
+- [x] 主分支 `043a06044deedc07f14241ef06d725ed08b8f7eb` 的 [push CI](https://github.com/LunaRime/novelforge/actions/runs/49257164525) 与 [CodeQL](https://github.com/LunaRime/novelforge/actions/runs/49257163467) 通过，83 条既有开放告警均在此次改动文件之外。
+
 ### M：Markdown 工具展示（3–5 人日）
 
 先收敛角色和蓝图表单，再迁移其他字段；旧工具卡的确认、错误与恢复保持可发现。测试键盘、右键、触屏及只读路径。[详细方案](14-markdown-tool-placement.md)
