@@ -1,0 +1,8 @@
+import { t as translate } from './locale'
+export const badAlias = translate('fixture.missing')
+export const phases = ['draft', 'published'] as const
+export const label = (phase: typeof phases[number]) => t(`fixture.${phase}`)
+export const empty = <section>暂无章节数据</section>
+export const number = <input placeholder="DEFAULT_WORDS_PER_CHAPTER" />
+export const controls = <div title="Ctrl+S"><input placeholder="https://example.org" />{manuscript}</div>
+export const sentinel = '无变化'
