@@ -379,7 +379,7 @@ app.whenReady().then(async () => {
   const logEnv = detectLogEnvironment(Boolean(VITE_DEV_SERVER_URL), app.getVersion())
   installGlobalErrorHandlers(logEnv, app.getVersion())
   configureModelListingLimits(path.join(app.getPath('userData'), 'model-request-limits-v2'))
-  registerIPCHandlers()
+  registerIPCHandlers(buildAppMenu)
   createWindow()
   logger.info('Main', t('log.main.startupDone').replace('{env}', t(logEnv === LogEnvironment.Dev ? 'log.envDev' : 'log.envRelease')))
 })

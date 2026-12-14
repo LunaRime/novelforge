@@ -3,17 +3,19 @@
  * — 统一 Sidebar、DraftEditor 等多处的状态标签和颜色显示，避免重复定义和不一致
  */
 
+import type { TextKey } from './locale'
+
 /** 草稿状态类型 */
 export type DraftStatus = 'draft' | 'revised' | 'reviewed' | 'finalized' | 'archived'
 
 /** 草稿状态 → i18n key（组件渲染时用 t() 取当前 locale 文案） */
-export const DRAFT_STATUS_LABEL_KEY: Record<string, string> = {
+export const DRAFT_STATUS_LABEL_KEY: Record<string, TextKey> = {
   draft:     'version.draft',
   revised:   'draftStatus.revised',
   reviewed:  'draftStatus.reviewed',
   finalized: 'draftStatus.finalized',
   archived:  'draftStatus.archived',
-}
+} satisfies Record<DraftStatus, TextKey>
 
 /** 草稿状态 → 中文标签（兼容旧代码/fallback，新代码请用 DRAFT_STATUS_LABEL_KEY + t()） */
 export const DRAFT_STATUS_LABEL: Record<string, string> = {

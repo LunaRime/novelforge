@@ -54,7 +54,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: ./.github/actions/setup-ci
+      - name: Check translations
+        env:
+          I18N_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            pnpm run i18n:check --changed
+          else
+            pnpm run i18n:check
+          fi
       - name: Lint (ESLint)
         run: pnpm run lint
       - name: Boundary ratchet

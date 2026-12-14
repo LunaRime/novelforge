@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-import { getCurrentLocale, type TextKey } from '../../shared/locale'
+import { formatText, getCurrentLocale, type TextKey } from '../../shared/locale'
 import { History, RotateCcw, ArrowLeftRight, AlertCircle, Camera } from 'lucide-react'
 import { Spinner } from '../ui/Spinner'
 import { useEditorStore } from '../../stores/editor-store'
@@ -103,7 +103,7 @@ export default function VersionHistory() {
 
     useEditorStore.getState().openFile({
       id: `diff-version-${versionId}`,
-      name: t('version.vsCurrent').replace('{version}', versionLabel),
+      name: formatText('version.vsCurrent', { version: versionLabel }),
       type: 'diff',
       originalContent: oldContent,
       content: currentContent,
@@ -153,7 +153,7 @@ export default function VersionHistory() {
       await loadVersions(selectedChapter)
       toast.success(t('version.snapshotCreated'))
     } catch (e) {
-      toast.error(t('version.snapshotFailed').replace('{error}', String(e)))
+      toast.error(formatText('version.snapshotFailed', { error: String(e) }))
     }
   }
 
@@ -166,7 +166,7 @@ export default function VersionHistory() {
     const current = await getChapterLatestContent(chapter.chapter_number)
     useEditorStore.getState().openFile({
       id: `diff-snapshot-${snap.id}`,
-      name: t('version.snapshotVsCurrent').replace('{label}', snap.label || t('version.snapshot')),
+      name: formatText('version.snapshotVsCurrent', { label: snap.label || t('version.snapshot') }),
       type: 'diff',
       originalContent: oldContent,
       content: current,
@@ -214,7 +214,7 @@ export default function VersionHistory() {
       return
     }
     if (selectedChapter) await loadVersions(selectedChapter)
-    await openDraftById(merged.draftId, t('branch.mergedName').replace('{name}', branch.name))
+    await openDraftById(merged.draftId, formatText('branch.mergedName', { name: branch.name }))
     toast.success(t('branch.merged'))
   }
 
@@ -285,7 +285,7 @@ export default function VersionHistory() {
             </div>
           ) : chapters.length === 0 ? (
             <div className="text-center text-xs text-[var(--color-text-muted)] py-4">
-              暂无章节数据
+              {t('version.noChapters')}
             </div>
           ) : (
             chapters.map((ch) => (

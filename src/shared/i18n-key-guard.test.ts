@@ -104,6 +104,12 @@ function scan(): ScanResult {
 describe('i18n key 守卫', () => {
   const { files, violations, references } = scan()
 
+  it('重放 L1 的别名、模板串和界面字面量，记录直接调用守卫的覆盖范围', () => {
+    const sample = fs.readFileSync(path.join(ROOT, 'scripts/i18n-cases.tsx.txt'), 'utf8')
+    const control = "t" + "('fixture.direct')"
+    expect([...stripComments(sample + '\n' + control).matchAll(T_CALL)].map(m => m[3])).toEqual(['fixture.direct'])
+  })
+
   it('扫描覆盖面正常（防止扫描器失效后静默变绿）', () => {
     expect(files.length).toBeGreaterThan(MIN_FILES)
     expect(references).toBeGreaterThan(MIN_KEYS)

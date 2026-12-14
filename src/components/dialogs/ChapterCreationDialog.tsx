@@ -268,7 +268,7 @@ export default function ChapterCreationDialog({ isOpen, onClose, prefill }: Prop
                       const v = Number(wordsTarget)
                       if (!v || v < 100) setWordsTarget(DEFAULT_WORDS_PER_CHAPTER)
                     }}
-                    placeholder="DEFAULT_WORDS_PER_CHAPTER"
+                    placeholder={String(DEFAULT_WORDS_PER_CHAPTER)}
                     min={100}
                     step={500}
                   />

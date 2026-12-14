@@ -109,7 +109,7 @@ export default function SlashCommandMenu({ query, onSelect, onClose, anchorRef }
           </div>
           {cmd.source === 'skill' && (
             <Badge variant="success" className="px-1.5 text-2xs font-normal flex-shrink-0">
-              Skill
+              {t('agent.toolSkill')}
             </Badge>
           )}
         </button>

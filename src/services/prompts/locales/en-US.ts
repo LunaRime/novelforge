@@ -1,8 +1,7 @@
 /**
  * 内置 Prompt 模板英文版（en-US）
  *
- * 覆盖全部 19 个模板的 content（EDITABLE_PROMPT_KEYS 11 个 + 系统模板）
- * + systemSuffix（10 个）+ systemRole（16 个）。
+ * 覆盖可编辑与系统模板的正文、角色定位及已定义的受控后缀。
  * 翻译规则：
  * - 占位符 {{xxx}} 必须与中文版完全一致（渲染链按英文 key 注入）
  * - 空段落裁剪（★【...】★ 等中文标签）对英文模板不生效，无害
@@ -303,6 +302,9 @@ Rigorously extrapolate the book-wide plot outline. Write "structural turning poi
 
   'next_chapter_draft': `You are serializing the latest chapter.
 
+【Novel settings】
+{{novel_config}}
+
 【Plot Memory Bank and Preceding Break Context】
 - [Overall plot progress]: {{global_summary}}
 - [Character state monitor]: {{character_states}}
@@ -331,6 +333,12 @@ Rigorously extrapolate the book-wide plot outline. Write "structural turning poi
 
   'refine_chapter': `Polish and detail-fill the chapter draft.
 
+【Character states】
+{{character_states}}
+
+【Narrative voice】
+{{voice_profile}}
+
 【Plot Context】
 - Book-wide progress summary: {{global_summary}}
 - Recent chapter review: {{short_summary}}
@@ -357,6 +365,9 @@ Rigorously extrapolate the book-wide plot outline. Write "structural turning poi
 {{writing_style}}`,
 
   'consistency_check': `Review the following chapter.
+
+【Foreshadowing】
+{{foreshadowing}}
 
 【Chapter to Review】
 {{chapter_content}}

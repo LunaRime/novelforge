@@ -1,7 +1,7 @@
 /**
  * 内置 Prompt 模板俄语版（ru-RU）
  *
- * 覆盖 EDITABLE_PROMPT_KEYS 的 content（11 个）+ systemRole（16 个）。
+ * 覆盖全部模板的角色定位、可编辑模板及部分系统模板的正文。
  * systemSuffix 暂无俄语变体——渲染时回退 en-US（架构回退链：ru-RU → en-US → 中文）。
  * 翻译规则：占位符 {{xxx}} 与中文版完全一致。
  */

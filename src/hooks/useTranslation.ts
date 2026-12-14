@@ -2,7 +2,7 @@
  * useTranslation — React i18n 翻译 Hook
  *
  * 提供 t() 函数用于在组件中获取翻译文本。
- * 未来可从 GlobalConfig 读取用户选择的 locale 实现运行时切换。
+ * 订阅当前语言，切换后通知界面重新渲染并尝试同步主进程。
  *
  * @example
  * const { t } = useTranslation()

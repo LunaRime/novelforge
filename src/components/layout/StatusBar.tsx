@@ -200,7 +200,7 @@ function AgentStatusSegment() {
       onClick={() => openRightPanel('agent')}
     >
       <Bot size={11} style={{ color: generating ? 'var(--color-accent)' : undefined }} />
-      <span>Agent</span>
+      <span>{t('dev.consoleTabAgent')}</span>
       <span style={{ color: generating ? 'var(--color-accent)' : 'var(--color-text-muted)' }}>
         {generating ? t('statusbar.agentWorking') : t('statusbar.agentIdle')}
       </span>

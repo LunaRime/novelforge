@@ -4,9 +4,10 @@
  * 支持 zh-CN / en-US / ru-RU 三语动态切换。
  * 语言偏好保存在 localStorage 中，运行时通过 setCurrentLocale() 切换。
  *
- * UI 翻译字典见 locale-data.ts — 通过 UI_TEXTS 对象统一导出。
+ * UI 翻译字典见 locale-data/index.ts — 通过 UI_TEXTS 对象统一导出。
  */
 
+import { diagnose } from './locale-diagnostics'
 import { UI_TEXTS_DATA } from './locale-data'
 
 // ===== locale 持久化 =====
@@ -117,8 +118,24 @@ export type TextKey = keyof typeof UI_TEXTS_DATA
 /** 获取当前 locale 下的翻译文本 */
 export function t(key: TextKey): string {
   const entry = (UI_TEXTS as Record<string, Record<SupportedLocale, string>>)[key]
-  if (!entry) return key
-  return entry[currentLocale] ?? entry['zh-CN']
+  if (!entry) {
+    diagnose('missingKey', currentLocale, key)
+    return key
+  }
+  const value = entry[currentLocale]
+  if (value == null) diagnose('fallbackLocale', currentLocale, key)
+  else if (!value.trim()) diagnose('emptyValue', currentLocale, key)
+  return value ?? entry['zh-CN']
+}
+
+/** 一次替换原模板，允许参数重排和重复；参数中的美元符号与花括号保持原样。 */
+export function formatText(key: TextKey, params: Readonly<Record<string, string | number>>): string {
+  return t(key).replace(/\{([a-zA-Z_]\w*)\}/g, (token, name: string, offset: number, source: string) => {
+    if (source[offset - 1] === '{' && source[offset + token.length] === '}') return token
+    if (Object.hasOwn(params, name)) return String(params[name])
+    diagnose('unresolvedParameter', currentLocale, key)
+    return token
+  })
 }
 
 /**

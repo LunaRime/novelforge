@@ -78,6 +78,9 @@ pnpm run dev
 ```
 
 ```sh
+# 按三语文案或键名查找词条、声明和调用位置
+pnpm i18n:find "暂无章节数据"
+pnpm i18n:check --changed
 pnpm run typecheck
 pnpm run lint
 pnpm run test

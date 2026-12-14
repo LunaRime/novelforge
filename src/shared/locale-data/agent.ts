@@ -6,6 +6,10 @@
  * 分片规则与验收见 .agents/skills/i18n-architecture/SKILL.md §4。
  */
 export const agentTexts = {
+  'agent.serverToolCount': { 'zh-CN': '{n} 个工具', 'en-US': 'Tools: {n}', 'ru-RU': 'Инструменты: {n}' },
+  'context.tokensAndChars': { 'zh-CN': '{tokens} 词元 · {chars} 字符', 'en-US': '{tokens} tokens · {chars} chars', 'ru-RU': 'Токенов: {tokens} · символов: {chars}' },
+  'agent.skillFile': { 'zh-CN': '技能文件', 'en-US': 'Skill file', 'ru-RU': 'Файл навыка' },
+  'agent.selectSkillFile': { 'zh-CN': '选择技能文件', 'en-US': 'Select a skill file', 'ru-RU': 'Выберите файл навыка' },
   'agentConfirm.diffPreview': { 'zh-CN': '变更预览', 'en-US': 'Change preview', 'ru-RU': 'Предпросмотр изменений' },
   'agentConfirm.diffNewFile': { 'zh-CN': '新文件', 'en-US': 'new file', 'ru-RU': 'новый файл' },
   'agentConfirm.diffMore': { 'zh-CN': '还有 {n} 行未显示', 'en-US': '{n} more lines not shown', 'ru-RU': 'Ещё {n} строк не показано' },

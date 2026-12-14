@@ -78,6 +78,9 @@ pnpm run dev
 ```
 
 ```sh
+# Find translations, declarations and call sites by text or key
+pnpm i18n:find "No chapter data"
+pnpm i18n:check --changed
 pnpm run typecheck
 pnpm run lint
 pnpm run test

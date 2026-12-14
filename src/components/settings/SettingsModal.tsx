@@ -730,7 +730,7 @@ function EditorSection({ appearance, appearanceDirty, onChangeAppearance, onAppl
           </div>
         </div>
         <Select value={locale} onValueChange={(v) => switchLocale(v as SupportedLocale)}>
-          <SelectTrigger className="w-full">
+          <SelectTrigger className="w-full" aria-label={t('settings.language')}>
             <SelectValue placeholder={t('settings.language')} />
           </SelectTrigger>
           <SelectContent>
