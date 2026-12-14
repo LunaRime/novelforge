@@ -57,3 +57,14 @@ it('缺少俄语内置变体时最终内容非空，但实际显示英文', () =
   expect(result.contentLocales?.['ru-RU']).toBeUndefined()
   expect(result.content).toBe('Character {{name}}')
 })
+
+it('保留合法字面花括号，按诊断调用的实参分别替换开闭数量', () => {
+  const values = UI_TEXTS_DATA['log.render.diagBraceMismatch']
+  for (const text of Object.values(values)) {
+    const rendered = text.replace('{open}', '17').replace('{close}', '13')
+    expect(rendered).toMatch(/\{\s*17/)
+    expect(rendered).toContain('13')
+    expect(rendered).toContain('}')
+    expect(rendered).not.toMatch(/\{(?:open|close)\}/)
+  }
+})
