@@ -67,6 +67,7 @@ export const L1_EDITOR_BUDGET_TOKENS = 600
  * 调用方（agent-store / 面板）只传数字，context-builder 不认识"档位"概念——避免策略与装配耦合。
  */
 export interface ContextBudgets {
+  parallel?: number
   toolBudgetTokens?: number
   m1BudgetTokens?: number
   l1BudgetTokens?: number
@@ -243,7 +244,7 @@ export function buildAgentSystemSegments(
   push('l1', buildL1EditorContext(runtime, budgets?.l1BudgetTokens), t('context.segSourceL1'))
 
   // 4. Tool 系统提示词（P0-3：预算随工具数伸缩；W1：上限由档位给 —— 强档 6000 让长窗口模型读全契约）
-  const toolPrompt = runtime.tools.generateToolPrompt()
+  const toolPrompt = runtime.tools.generateToolPrompt(undefined, budgets?.parallel)
   if (toolPrompt) {
     const toolCount = runtime.tools.listAll().length
     const toolBudget = computeToolPromptBudget(toolCount, budgets?.toolBudgetTokens)

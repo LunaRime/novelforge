@@ -6,6 +6,14 @@
  * 分片规则与验收见 .agents/skills/i18n-architecture/SKILL.md §4。
  */
 export const agentTexts = {
+  'turn.settings': { 'zh-CN': "Agent", 'en-US': "Agent", 'ru-RU': "Агент" },
+  'turn.settingsHint': { 'zh-CN': "调整下次请求及其子任务的共享额度。只读且相互独立的工具可以并行，写入仍按顺序确认。", 'en-US': "Set shared limits for the next request and its subtasks. Independent reads can run together. Writes remain sequential.", 'ru-RU': "Общие лимиты следующего запроса и подзадач. Независимое чтение допускает параллельную работу. Запись выполняется по очереди." },
+  'turn.parallel': { 'zh-CN': "每个请求的并行工具数", 'en-US': "Parallel tools per request", 'ru-RU': "Параллельных инструментов на запрос" },
+  'turn.maxSteps': { 'zh-CN': "模型调用上限（留空不限）", 'en-US': "Model call limit (blank for unlimited)", 'ru-RU': "Лимит запросов к модели (пусто — без лимита)" },
+  'turn.auto': { 'zh-CN': "分段后自动续行（可能产生额外费用）", 'en-US': "Continue automatically across segments (may incur additional costs)", 'ru-RU': "Автоматически продолжать после этапа (возможны дополнительные расходы)" },
+  'turn.invalid': { 'zh-CN': "请输入正整数，未更改已保存的设置。", 'en-US': "Enter a positive integer. Saved settings are unchanged.", 'ru-RU': "Введите целое положительное число. Настройки не изменены." },
+  'turn.configError': { 'zh-CN': "无法读取或保存请求设置，请重试。", 'en-US': "Could not load or save request settings. Try again.", 'ru-RU': "Не удалось загрузить или сохранить настройки. Повторите попытку." },
+  'turn.stats': { 'zh-CN': "模型调用 {steps} · 工具成功 {ok} / 失败 {failed} · 修复 {repairs}", 'en-US': "Model calls {steps} · Tools succeeded {ok} / failed {failed} · Repairs {repairs}", 'ru-RU': "Вызовы модели: {steps} · Успешно: {ok} / ошибок: {failed} · Исправлений: {repairs}" },
   'turn.completed': { 'zh-CN': "已完成", 'en-US': "Completed", 'ru-RU': "Завершено" },
   'turn.cancelled': { 'zh-CN': "已停止", 'en-US': "Stopped", 'ru-RU': "Остановлено" },
   'turn.budget': { 'zh-CN': "预算已用尽，请核对结果并追加额度。", 'en-US': "Budget exhausted. Review the results before adding more.", 'ru-RU': "Бюджет исчерпан. Проверьте результаты перед увеличением лимита." },

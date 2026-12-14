@@ -312,7 +312,7 @@ export async function runAgentLoop(
   let wireRecovery: { rejectedInput: number; limit: number; errorText: string } | undefined
   let retryWithRequiredOnly = false
 
-  while (true) {
+  for (;;) {
     // 检查中止信号
     if (stopped()) return finishStopped()
 
