@@ -3,8 +3,8 @@ import type { SiteScope } from './publication-sites'
 export type SubmissionScope = SiteScope | { token: string }
 export type WPAction = 'draft' | 'pending' | 'publish'
 export type Destination =
-  | { site: 'fanqie' | 'yuewen'; account: string; book: string; cover: boolean }
-  | { site: 'wordpress'; address: string; username: string; password: string; category: number; action: WPAction }
+  | { site: 'fanqie' | 'yuewen'; account: string; book: string; cover: boolean; coverVersion?: string }
+  | { site: 'wordpress'; address: string; username: string; password: string; category: number; action: WPAction; coverVersion?: string }
 export type ReceiptState = WPAction | 'exported' | 'received' | 'returned' | 'check' | 'queued'
 export interface Receipt {
   id: string
@@ -15,6 +15,9 @@ export interface Receipt {
   revision: string
   hash: string
   cover?: string
+  coverVersion?: string
+  coverFormat?: 'jpeg' | 'png'
+  mediaId?: number
   state: ReceiptState
   at: number
   remote?: number

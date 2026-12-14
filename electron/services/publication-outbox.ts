@@ -45,6 +45,14 @@ export function submissionLedger(db: DatabaseSync, atomic: <T>(work: () => T) =>
   }
   return {
     latest, append,
+    /** 不受界面最近 500 条限制，避免换封面或升级状态时重复创建同版章节。 */
+    related(item: Receipt) {
+      return db.prepare(`SELECT data FROM submissions WHERE json_extract(data,'$.target')=?
+        AND json_extract(data,'$.chapter')=? AND json_extract(data,'$.revision')=?
+        AND json_extract(data,'$.hash')=? AND json_extract(data,'$.title')=?
+        AND seq IN (SELECT MAX(seq) FROM submissions GROUP BY id) ORDER BY seq DESC`)
+        .all(item.target, item.chapter, item.revision, item.hash, item.title).map(row => JSON.parse(String(row.data)) as Receipt)
+    },
     history: () => db.prepare('SELECT data FROM submissions ORDER BY seq DESC LIMIT 500').all()
       .map(row => JSON.parse(String(row.data)) as Receipt),
     queue(items: Receipt[]) {

@@ -27,6 +27,7 @@ export default function PublicationSubmit({ scope, disabled }: Props) {
 function SubmissionDialog({ scope, close }: Props & { close: () => void }) {
   const { t } = useTranslation()
   const [site, setSite] = useState<Destination['site']>('fanqie')
+  const [coverId, setCoverId] = useState<string>()
   const [preview, setPreview] = useState<SubmissionPreview>()
   const [history, setHistory] = useState<Receipt[]>([])
   const [busy, setBusy] = useState(true)
@@ -41,6 +42,9 @@ function SubmissionDialog({ scope, close }: Props & { close: () => void }) {
     const current = initial.current
     let active = true
     stop.current = false
+    void ipc.invoke('artwork:command', current, { op: 'cover', command: { action: 'list' } }).then(result => {
+      if (active) setCoverId(result.cover?.current)
+    }).catch(() => { if (active) setCoverId(undefined) })
     void ipc.invoke('sites:submit', current, { op: 'history' }).then(result => {
       if (active && result.ok) setHistory(result.history)
       else if (active) setMessage(t('submit.invalid'))
@@ -93,7 +97,7 @@ function SubmissionDialog({ scope, close }: Props & { close: () => void }) {
     const first = batch.items[0].receipt
     const retry = batch.items.filter(i => latest.get(i.receipt.id)?.state === 'check')
     if (retry.length && !await confirm(t('submit.retry') + ' ' + retry.map(i => i.receipt.chapter).join(', '), { danger: true })) return
-    if (!await confirm(t('submit.confirm') + ' ' + t(`submit.${first.action}`) + ' · ' + first.target + ' · ' +
+    if (!await confirm(t('submit.confirm') + ' ' + t(`submit.${first.action}`) + ' · ' + first.target + ' · ' + (first.coverVersion ? t('flux.attach') + ' ' + first.coverVersion.slice(0, 8) + ' · ' : '') +
       batch.items.map(i => i.receipt.chapter).join(', '), { danger: first.action === 'publish' })) return
     // 逐章等待主进程回执，关闭窗口或暂停后不派发下一章。
     await run((first.action === 'exported' ? batch.items.slice(0, 1) : batch.items).map(({ receipt }) =>
@@ -111,12 +115,13 @@ function SubmissionDialog({ scope, close }: Props & { close: () => void }) {
             event.preventDefault()
             const data = new FormData(event.currentTarget)
             const value = (key: string) => String(data.get(key) ?? '')
+            const coverVersion = value('cover') === 'current' ? coverId : undefined
             const chapters = value('chapters').trim().split(/[，,\s]+/).map(Number)
             if (site !== 'wordpress') {
-              void run([{ op: 'preview', chapters, destination: { site, book: value('book'), account: value('account'), cover: data.has('cover') } }])
+              void run([{ op: 'preview', chapters, destination: { site, book: value('book'), account: value('account'), cover: value('cover') === 'file', coverVersion } }])
               return
             }
-            const destination = { site, address: value('address'), username: value('username'), password: value('password'),
+            const destination = { site, coverVersion, address: value('address'), username: value('username'), password: value('password'),
               category: Number(value('category')), action: value('action') as WPAction }
             const password = event.currentTarget.elements.namedItem('password') as HTMLInputElement
             password.value = ''
@@ -135,9 +140,15 @@ function SubmissionDialog({ scope, close }: Props & { close: () => void }) {
               <p>{t('submit.manual')}</p>
               <label>{t('pull.author')}<Input name="account" required maxLength={120} /></label>
               <label>{t('pull.work')}<Input name="book" required maxLength={120} /></label>
-              <label><input name="cover" type="checkbox" /> {t('submit.cover')}</label>
               <Button type="button" variant="outline" onClick={() => void run([{ op: 'official', site }])}>{t('pull.official')}</Button>
             </>}
+            {!verify && <label>{t('flux.attach')}
+              <select name="cover" className="block w-full rounded border bg-[var(--color-editor-bg)] p-2">
+                <option value="">{t('flux.none')}</option>
+                {coverId && <option value="current">{t('cover.current')} · {coverId.slice(0, 8)}</option>}
+                {site !== 'wordpress' && <option value="file">{t('submit.cover')}</option>}
+              </select>
+            </label>}
             {!verify && <label>{t('submit.order')}<Input name="chapters" required placeholder="1, 2, 3" /></label>}
             <Button type="submit">{t(verify ? 'submit.verify' : 'submit.preview')}</Button>
             {verify && <Button type="button" variant="ghost" onClick={reset}>{t('pull.back')}</Button>}
@@ -145,7 +156,11 @@ function SubmissionDialog({ scope, close }: Props & { close: () => void }) {
         </div>
         {preview && <>
           <p>{preview.items[0].receipt.target} · {t(`submit.${preview.items[0].receipt.action}`)}</p>
-          {preview.cover && <img className="max-h-40" alt={t('submit.cover')} src={'data:image/png;base64,' + preview.cover} />}
+          {preview.cover && <figure>
+            <img className="max-h-40" alt={t('flux.attach')} src={'data:image/' + preview.items[0].receipt.coverFormat + ';base64,' + preview.cover} />
+            <figcaption>{preview.items[0].receipt.coverVersion} · SHA-256 {preview.items[0].receipt.cover}</figcaption>
+            {site === 'wordpress' && <p>{t('flux.public')}</p>}
+          </figure>}
           {preview.items.map(({ receipt: r, text }, i) => <details key={r.id} open={i === 0}>
             <summary>{r.chapter} · {r.title} · {t(`submit.${(latest.get(r.id)?.state ?? r.action)}`)}</summary>
             <p>SHA-256 · {r.hash}</p>
@@ -160,6 +175,7 @@ function SubmissionDialog({ scope, close }: Props & { close: () => void }) {
       {history.map((r, i) => <details key={r.id + '-' + i} className="text-sm">
         <summary>{r.chapter} · {r.title} · {t(`submit.${(r.state === 'publish' ? 'published' : r.state === 'exported' ? 'packed' : r.state)}`)} · {new Date(r.at).toLocaleString()}</summary>
         <p>{r.target} · {r.remote} · {r.revision}</p><p>SHA-256 · {r.hash}</p>
+        {r.cover && <p>{t('flux.attach')} · {r.coverVersion} · SHA-256 {r.cover} {r.mediaId && ' · #' + r.mediaId}</p>}
         <p>{r.feedback}</p><p>{r.proposal}</p>
         {latest.get(r.id) === r && !preview && <fieldset disabled={busy} className="grid gap-2">
           {r.action !== 'exported' && r.state !== 'queued' && r.state !== 'returned' && <Button variant="outline" onClick={() => { setSite('wordpress'); setVerify(r) }}>{t('submit.verify')}</Button>}
