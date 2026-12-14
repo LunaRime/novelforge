@@ -21,6 +21,7 @@ export interface SubAgentTask {
 
 /** 子会话（挂在 `conversation.subSessions`，随归档落盘） */
 export interface SubAgentSession {
+  turn?: import('../turn').TurnReceipt
   id: string
   taskId: string
   description: string

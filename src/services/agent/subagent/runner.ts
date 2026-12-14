@@ -19,6 +19,7 @@ import {
 import type { AgentProgress } from '../progress-tracker'
 
 export interface SubAgentDeps {
+  turn?: import('../turn').TurnControl
   tools?: AgentEngineDeps['tools']
   runtime?: AgentEngineDeps['runtime']
   isCurrent?: () => boolean
@@ -118,6 +119,10 @@ export async function runSubAgent(task: SubAgentTask, deps: SubAgentDeps): Promi
     onToolCallStart: (tc) => { upsertToolCall(session, tc); emit() },
     onToolCallComplete: (tc) => { upsertToolCall(session, tc); emit() },
     onToolCallConfirmRequired: (tc) => deps.confirm(tc),
+    onTurn: receipt => {
+      session.turn = receipt
+      if (receipt.reason !== 'completed') session.error = t(`turn.${receipt.reason}`)
+    },
     onDone: (fullText, toolCalls, artifacts) => {
       // 用清洗后的全文**重写**最后一条 assistant 消息（跨 chunk 切开的标签只有这里能清干净）；
       // result 同样取清洗后文本 —— 父端 formatSubAgentResult 会把 result 灌回父上下文，DSML 原文不得外溢
@@ -153,7 +158,7 @@ export async function runSubAgent(task: SubAgentTask, deps: SubAgentDeps): Promi
     const systemPrompt = await deps.buildPrompt(task)
     await runAgentLoop(
       systemPrompt, [], task.prompt, task.modelId, deps.generate, callbacks, controller.signal,
-      { allowedTools: task.allowedTools },
+      { allowedTools: task.allowedTools, turn: deps.turn },
       { tools: deps.tools, runtime: deps.runtime, isCurrent: deps.isCurrent, allowedTools: task.allowedTools },
     )
     settle()
@@ -187,7 +192,10 @@ export function formatSubAgentResult(session: SubAgentSession): string {
     .replace('{steps}', String(session.messages.length))
     .replace('{tools}', String(session.toolCalls.length))
     .replace('{tokens}', String(estimateTokens(session.result)))
-  return `${header}\n${notice}\n\n${body}\n\n${footer}`
+  const receipt = session.turn
+  const evidence = receipt ? '\n' + JSON.stringify({ goal: receipt.goal, reason: receipt.reason, operation: receipt.operation,
+    evidence: receipt.evidence.slice(-8), runIds: receipt.runIds.slice(-8) }) : ''
+  return `${header}\n${notice}\n\n${body}${evidence}\n\n${footer}`
 }
 
 /** 回放（`task(task_id)`）：完整转录 + 同样的 untrusted 标注（回放内容仍是被委派方的产物） */

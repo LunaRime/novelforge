@@ -49,3 +49,25 @@ test('an editable Agent uses the revision it actually read and only prepares a p
   ])
   expect(JSON.stringify(mocks.generate.mock.calls[0][0].messages)).toContain('use short sentences')
 })
+test('第八步保留文件分页断点，续行沿用请求编号且不注册提案工具', async () => {
+  const { ipc } = await import('../ipc-client')
+  Object.assign(ipc, { isElectron: true })
+  try {
+    mocks.invoke.mockImplementation(async (channel, _token, offset) => {
+      if (channel === 'config:get') return { agentTurn: { autoContinue: false } }
+      if (channel === 'project:file-editor-agent-list') return { chapters: [], nextOffset: offset + 1 }
+      throw new Error(channel)
+    })
+    for (let offset = 0; offset < 8; offset++) {
+      mocks.generate.mockResolvedValueOnce('<tool_call>' + JSON.stringify({ name: 'list_chapters', arguments: { offset } }) + '</tool_call>')
+    }
+    const signal = new AbortController().signal
+    const result = await askFileProjectAgent('session', undefined, '查询', signal)
+    expect(result.checkpoint?.turn).toMatchObject({ reason: 'paused', steps: 8 })
+    mocks.generate.mockResolvedValueOnce('查完')
+    const next = await askFileProjectAgent('session', undefined, '查询', signal, false, result.checkpoint)
+    expect(next.turn).toMatchObject({ reason: 'completed', requestId: result.turn?.requestId, steps: 9,
+      allowedTools: ['list_chapters', 'read_file'] })
+    expect(JSON.stringify(mocks.generate.mock.calls[8][0].messages)).toContain('nextOffset')
+  } finally { Object.assign(ipc, { isElectron: false }) }
+})

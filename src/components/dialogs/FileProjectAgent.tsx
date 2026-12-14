@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from '../../hooks/useTranslation'
-import { askFileProjectAgent } from '../../services/agent-adapters/file-project-agent'
+import { askFileProjectAgent, type FileReadCheckpoint } from '../../services/agent-adapters/file-project-agent'
 import { ipc } from '../../services/ipc-client'
 import { renderLog } from '../../services/render-logger'
 import type { FileAgentEditProposal } from '../../shared/ipc-channels'
@@ -14,6 +14,7 @@ export function FileProjectAgent({ token, locator, disabled, editableRevision, o
 }) {
   const { t } = useTranslation()
   const [question, setQuestion] = useState('')
+  const [checkpoint, setCheckpoint] = useState<FileReadCheckpoint>()
   const [answer, setAnswer] = useState('')
   const [proposal, setProposal] = useState<FileAgentEditProposal>()
   const [rejectionReason, setRejectionReason] = useState('')
@@ -53,18 +54,22 @@ export function FileProjectAgent({ token, locator, disabled, editableRevision, o
     run?.abort()
   }, [])
 
-  async function ask() {
+  async function ask(resume?: FileReadCheckpoint) {
     const message = question.trim()
     if (!message || disabled || current.current) return
     const run = new AbortController()
     current.current = run
     discard()
+    setCheckpoint(undefined)
     setAnswer('')
     setStatus('running')
     try {
-      const result = await askFileProjectAgent(token, locator, message, run.signal, Boolean(editableRevision))
+      const result = resume
+        ? await askFileProjectAgent(token, locator, message, run.signal, false, resume)
+        : await askFileProjectAgent(token, locator, message, run.signal, Boolean(editableRevision))
       if (current.current !== run) return
       run.signal.throwIfAborted()
+      setCheckpoint(result.checkpoint)
       setAnswer(result.answer)
       setProposal(result.proposal)
       setStatus(undefined)
@@ -90,6 +95,8 @@ export function FileProjectAgent({ token, locator, disabled, editableRevision, o
         </label>
         <div className="flex flex-wrap gap-2">
           <Button type="submit" disabled={disabled || busy || !question.trim()}>{t('project.fileEditorAgentAsk')}</Button>
+          {checkpoint && checkpoint.locator === locator && checkpoint.question === question.trim() &&
+            <Button type="button" disabled={disabled || busy} onClick={() => void ask(checkpoint)}>{t('turn.resume')}</Button>}
           {busy && <Button type="button" variant="outline" aria-disabled={status === 'cancelling'} onClick={cancel}>{t('action.cancel')}</Button>}
         </div>
         {status === 'running' && <p role="status">{t('project.fileEditorAgentRunning')}</p>}
