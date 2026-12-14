@@ -26,7 +26,7 @@ export default defineConfig(({ mode, command }) => {
   process.env.VITE_CSP_SCRIPT = mode === 'development' ? "'unsafe-inline'" : "'self'"
 
   const consoleEnabled = includesDevConsole(command, pkg.version)
-  const consoleDefine = { __DEV_CONSOLE__: JSON.stringify(consoleEnabled) }
+  const consoleDefine = { __I18N_DEV__: JSON.stringify(command === 'serve'), __DEV_CONSOLE__: JSON.stringify(consoleEnabled) }
   return {
     plugins: [devConsoleBuildGuard(consoleEnabled), tailwindcss(), react(), electron({
       main: {
