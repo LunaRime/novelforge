@@ -78,6 +78,8 @@ pnpm run dev
 ```
 
 ```sh
+# Найти переводы, объявления и места вызова по тексту или ключу
+pnpm i18n:find "Нет данных о главах"
 pnpm run typecheck
 pnpm run lint
 pnpm run test

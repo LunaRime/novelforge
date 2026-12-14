@@ -58,3 +58,54 @@
 | L3 界面验证与性能 | 2–4 人日 | 验证实际 Electron 窗口与主进程同步、超长俄文、无障碍名称、伪本地化、错误态和更新中的任务。按基准决定是否启用缓存或保留原实现，记录原因。 |
 
 发布前向测试夹具逐个植入“缺俄语列、俄语只含空格、别名错键、动态枚举缺项、硬编码空态、漏插值、内置提示模板回退”七种故障，要求对应规则全部命中且定位到源文件；再验证快捷键、用户正文、技术 URL、解析哨兵和合法字面花括号不被拦截。伪本地化仅在测试构建将已翻译的 UI 字符串加标记并拉长，结合实际 DOM、可访问名称与菜单快照找出旁路；同一流程切换语言后再次渲染。译文是否自然、剧情术语是否恰当，仍由语种审阅者在场景内确认。
+
+## 6. L1 维护索引与复现记录
+
+在仓库根目录运行以下命令。输入可为完整键、功能前缀或三种语言中的任意子串，忽略大小写。输出保留每个键的独立上下文。文件位置使用从 1 起算的行和列。
+
+```sh
+pnpm i18n:find "暂无章节数据"
+pnpm i18n:find "No chapter data"
+pnpm i18n:find "Нет данных о главах"
+pnpm --silent i18n:find version. --json
+pnpm --silent i18n:find --stats
+pnpm exec vitest run scripts/i18n src/shared/i18n-key-guard.test.ts src/shared/i18n-structure-guard.test.ts src/shared/locale.test.ts src/services/prompt-templates.test.ts --reporter=verbose --silent=false
+```
+
+[索引](../../scripts/i18n-index.mjs)读取分片声明，测试与实际合并对象对拍。扫描 src 和 electron 内生产 TS/TSX，排除字典、声明、测试与故事文件。直接调用仅统计形如 `t('key')` 的语法证据。JSX 文本和 title、placeholder、aria-label、alt 的字面量完全相同才列为同文候选。候选由维护者按语境确认。别名、动态键、间接包装和同名函数尚未做符号解析。禁止依据未命中删除词条。
+
+### 常见前缀与小说术语
+
+完整归属随 `--stats` 生成。同一前缀可分布于多个文件，修改前核对命中的完整键。以下术语按现有词条整理，供模块维护者和语种审阅者复核。
+
+| 场景 | 常见前缀 | 分片 |
+| --- | --- | --- |
+| 编辑与版本 | editor、version | editor.ts、project.ts |
+| 投稿与站点 | submit、sites、pull | publication.ts |
+| 配图与封面 | art、flux、cover | artwork.ts |
+| 共用动作与工作流 | action、engine | ui.ts、workflow.ts |
+
+| 概念 | 英语 | 俄语 | 使用边界 |
+| --- | --- | --- | --- |
+| 草稿 | Draft | Черновик | 本地初稿用 version.draft。站点保存成功用 submit.draft |
+| 修订 | Revised | Правка | version.refined 表示修稿版本，不能据此判断已定稿 |
+| 定稿 | Final | Финал | version.final 表示本地终稿，未表示已投稿 |
+| 投稿 | Submission | Отправка | 按站点状态区分远端草稿、待审 submit.pending 和已公开 submit.published |
+
+### 重放结果
+
+- [x] [故障源](../../scripts/i18n-cases.tsx.txt)与[重放测试](../../scripts/i18n-replay.test.ts)覆盖缺俄语列、俄语空白、别名错键、动态枚举缺项、硬编码空态、英语漏掉 count 参数、俄语内置模板回退英文。旧字典真值判断能识别缺列，无法区分纯空格与有效文案。原字面调用守卫对直接错键对照组有命中，对夹具中别名和动态调用没有命中。另保留快捷键、URL、正文、解析哨兵与合法花括号对照。7 个测试文件共 79 项通过。
+- [x] [版本历史组件](../../scripts/i18n-history.test.ts)在 jsdom 中使用真实语言字典和模拟章节读取。英俄空章节均显示中文，检索返回 project.ts 的 version.noChapters 和 VersionHistory.tsx 的 JSX 位置。读取失败分别显示本语种错误和重试按钮。ChapterCreationDialog.tsx 的 placeholder 直接写出 DEFAULT_WORDS_PER_CHAPTER，修复时应格式化常量值。
+- **×** L1 记录已知故障。L2 负责修正界面、收紧断言和交付通用诊断，L3 验证 Electron 实窗及主进程联动。尚未完成母语审阅。
+
+### 本地扫描基线
+
+2026-12-14，源码 `6f79b5b5898e35c695c411baa7613863de6fb482`，Windows、Core i5-12400F、Node 24.22.2、TypeScript 6.0.2。19 个分片，157 个一级前缀，4,868 个键。中英俄三列各有 4,868 个去空白后非空的值。776 个生产文件中有 5,494 处直接字面量调用命中。
+
+每轮启动独立 Node 进程执行 `node scripts/i18n-find.mjs --stats`。预热一次，顺序采集 30 次 totalMs，取向上取整秩。含读取、解析、匹配和统计，不含 Node 启动、模块加载和输出。p50 为 930 ms，p95 为 1,003 ms，观测范围为 894 至 1,173 ms。仅作本机索引全扫对照，L2 另测 CI 全量规则和增量耗时。
+
+```text
+908 924 941 955 971 918 1003 916 913 894
+905 900 966 970 926 945 901 966 907 967
+920 912 930 983 1173 962 903 931 963 933
+```
