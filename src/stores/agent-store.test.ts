@@ -622,6 +622,28 @@ describe('自动压缩的首轮请求预算', () => {
 
   afterEach(() => { useLLMStore.setState({ models: [] }) })
 
+  it('断点追加额度只消费一次，沿用请求身份且不重复插入用户消息', async () => {
+    seed([])
+    const state = useAgentStore.getState()
+    vi.mocked(runAgentLoop).mockImplementationOnce(async (...[, , , , , callbacks, , options]) => {
+      callbacks.onTurn?.({ requestId: options!.turn!.requestId, goal: 'answer', reason: 'budget', steps: 3,
+        remaining: 0, parallel: 1, repairs: 0, failed: 0, successful: 0, evidence: [], runIds: [] })
+      callbacks.onDone('部分结果', [], [])
+    })
+    await state.sendMessage(user)
+    const [original, paused] = state.getActiveConversation()!.messages
+    const resume = { messageId: paused.id, extra: 2 }
+    await state.sendMessage('', undefined, { ...resume, extra: 0 })
+    expect(runAgentLoop).toHaveBeenCalledOnce()
+    await Promise.all([state.sendMessage('', undefined, resume), state.sendMessage('', undefined, resume)])
+    expect(runAgentLoop).toHaveBeenCalledTimes(2)
+    const options = vi.mocked(runAgentLoop).mock.lastCall![7]
+    expect(options?.turn).toMatchObject({ requestId: original.id, remaining: 2, steps: 3, width: 1 })
+    expect(options?.allowedTools).toBeDefined()
+    expect(options?.allowedTools).not.toContain('write_file')
+    expect(state.getActiveConversation()!.messages.filter(m => m.role === 'user')).toEqual([original])
+  })
+
   it('本轮用户消息仅出现在当前输入，历史口径不重复计算', async () => {
     seed([])
     await useAgentStore.getState().sendMessage(user)
