@@ -50,11 +50,13 @@ export async function rebuildFileImportIndex(path: string, chapters: ImportSourc
 async function writeIndex(path: string, chapters: ImportSource['chapters'], scope: 'batch' | 'project',
   assertCurrent: () => void): Promise<IndexResult> {
   // 调用方持有章节写锁，连接只属于本次任务。让出事件循环不提交半成品，撤销会话则回滚。
-  let deadline = performance.now() + 8
+  // 一次前台读取需依次完成多次文件身份校验，每次异步等待都可能叠加一整个时间片。
+  const sliceMs = 0.5
+  let deadline = performance.now() + sliceMs
   const pause = async () => {
     await yieldToIO()
     assertCurrent()
-    deadline = performance.now() + 8
+    deadline = performance.now() + sliceMs
   }
   const db = new Database(path)
   try {
@@ -78,7 +80,7 @@ async function writeIndex(path: string, chapters: ImportSource['chapters'], scop
       // 全量重建会清除已移除章节的分块，即使当前目录没有正文也要提交清理。
       if (scope === 'project') {
         // 删除触发全文索引更新。按主键分批，避免大表清理独占主线程。
-        const clear = db.prepare('DELETE FROM import_chunks WHERE id IN (SELECT id FROM import_chunks LIMIT 128)')
+        const clear = db.prepare('DELETE FROM import_chunks WHERE id IN (SELECT id FROM import_chunks LIMIT 8)')
         while (clear.run().changes > 0) {
           if (performance.now() >= deadline) await pause()
         }
