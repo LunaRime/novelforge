@@ -1,0 +1,39 @@
+import { DatabaseSync } from 'node:sqlite'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it, vi } from 'vitest'
+import { rebuildFileImportIndex } from './file-import-index'
+
+vi.mock('electron', () => ({}))
+vi.mock('better-sqlite3', () => ({ default: DatabaseSync }))
+vi.mock('../embedding', () => ({ chunkText: (text: string) => [text] }))
+vi.mock('../chinese-tokenizer', () => ({ tokenizeToSpaceSeparated: (text: string) => text }))
+
+it('重建让出主线程时旧索引仍可读，切换会话后撤回整个批次', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nf-index-'))
+  const path = join(dir, 'index.db')
+  const chapter = { chapterId: 'c', number: 1, title: '开篇', content: 'before', revision: 'r1' }
+  try {
+    await rebuildFileImportIndex(path, [chapter], () => {})
+    const read = () => {
+      const db = new DatabaseSync(path, { readOnly: true })
+      try { return db.prepare('SELECT content FROM import_chunks').all() }
+      finally { db.close() }
+    }
+    let current = true
+    let now = 0
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now += 10)
+    try {
+      const task = rebuildFileImportIndex(path, [{ ...chapter, content: 'after', revision: 'r2' }], () => {
+        if (!current) throw new Error('closed')
+      })
+      expect(read()).toEqual([{ content: 'before' }])
+      current = false
+      await expect(task).rejects.toThrow('closed')
+    } finally { clock.mockRestore() }
+    expect(read()).toEqual([{ content: 'before' }])
+    expect(await rebuildFileImportIndex(path, [], () => {})).toEqual({ indexed: 0, chunks: 0 })
+    expect(read()).toEqual([])
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})

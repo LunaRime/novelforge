@@ -529,7 +529,7 @@ export function registerFileProjectEditorController() {
       const snapshot = await loadImportSource(session, assertCurrent, firstNumber, chapters)
       const path = await checkedImportIndexPath(session)
       assertCurrent()
-      return indexImportedChapters(path, snapshot.chapters)
+      return indexImportedChapters(path, snapshot.chapters, assertCurrent)
     })
   })
 
@@ -545,7 +545,7 @@ export function registerFileProjectEditorController() {
       }))
       const path = await checkedImportIndexPath(session)
       assertCurrent()
-      return rebuildFileImportIndex(path, chapters)
+      return rebuildFileImportIndex(path, chapters, assertCurrent)
     })
   })
 

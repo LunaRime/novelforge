@@ -1,3 +1,4 @@
+import { setImmediate as yieldToIO } from 'node:timers/promises'
 import Database from 'better-sqlite3'
 import type { FileImportExcerpt, ProjectChannels } from '../../src/shared/ipc-channels'
 import { tokenizeToSpaceSeparated } from '../chinese-tokenizer'
@@ -37,16 +38,24 @@ export function readImportInferenceContext(path: string, source: ImportSource): 
   } finally { db.close() }
 }
 
-export function indexImportedChapters(path: string, chapters: ImportSource['chapters']): IndexResult {
+export async function indexImportedChapters(path: string, chapters: ImportSource['chapters'], assertCurrent: () => void): Promise<IndexResult> {
   if (!chapters.length) return { indexed: 0, chunks: 0 }
-  return writeIndex(path, chapters, 'batch')
+  return writeIndex(path, chapters, 'batch', assertCurrent)
 }
 
-export function rebuildFileImportIndex(path: string, chapters: ImportSource['chapters']): IndexResult {
-  return writeIndex(path, chapters, 'project')
+export async function rebuildFileImportIndex(path: string, chapters: ImportSource['chapters'], assertCurrent: () => void): Promise<IndexResult> {
+  return writeIndex(path, chapters, 'project', assertCurrent)
 }
 
-function writeIndex(path: string, chapters: ImportSource['chapters'], scope: 'batch' | 'project'): IndexResult {
+async function writeIndex(path: string, chapters: ImportSource['chapters'], scope: 'batch' | 'project',
+  assertCurrent: () => void): Promise<IndexResult> {
+  // 调用方持有章节写锁，连接只属于本次任务。让出事件循环不提交半成品，撤销会话则回滚。
+  let deadline = performance.now() + 8
+  const pause = async () => {
+    await yieldToIO()
+    assertCurrent()
+    deadline = performance.now() + 8
+  }
   const db = new Database(path)
   try {
     // 派生库的分块与全文索引用同一事务提交。失败时保留上一版可检索的数据。
@@ -67,7 +76,13 @@ function writeIndex(path: string, chapters: ImportSource['chapters'], scope: 'ba
         END;
       `)
       // 全量重建会清除已移除章节的分块，即使当前目录没有正文也要提交清理。
-      if (scope === 'project') db.exec('DELETE FROM import_chunks')
+      if (scope === 'project') {
+        // 删除触发全文索引更新。按主键分批，避免大表清理独占主线程。
+        const clear = db.prepare('DELETE FROM import_chunks WHERE id IN (SELECT id FROM import_chunks LIMIT 128)')
+        while (clear.run().changes > 0) {
+          if (performance.now() >= deadline) await pause()
+        }
+      }
       const remove = scope === 'batch' ? db.prepare('DELETE FROM import_chunks WHERE chapter_id = ?') : undefined
       const insert = db.prepare(`INSERT INTO import_chunks (chapter_id, chapter_number, revision, title, ordinal, content, tokens)
         VALUES (?, ?, ?, ?, ?, ?, ?)`)
@@ -79,8 +94,10 @@ function writeIndex(path: string, chapters: ImportSource['chapters'], scope: 'ba
           insert.run(chapter.chapterId, chapter.number, chapter.revision, chapter.title, ordinal, content,
             tokenizeToSpaceSeparated(searchable) || searchable)
           chunks++
+          if (performance.now() >= deadline) await pause()
         }
       }
+      assertCurrent()
       db.exec('COMMIT')
       return { indexed: chapters.length, chunks }
     } catch (error) {
