@@ -942,6 +942,8 @@ Logo 采用深墨绿圆角底、暖白书页与抬头飞鸟，雾青翻页形成
 
 - [x] 10.15 [最终候选证据](acceptance/threadwren-bridge.md)记录 `7241acd5` 的稳定版与 beta 便携程序双向回读、三语实窗、P0 1,500 组有序结果及同批四件资产。× 真实注册表安装升级和卸载回退、同快照全链路回放、域名商标未验证。未发布或重命名仓库。
 
+- [x] 10.16 [PR #90](https://github.com/LunaRime/novelforge/pull/90) 合入 `7eb17647`。主目录与 PR 树 `8576ca9d` 一致。三语[官网](https://lunarime.github.io/novelforge/)首次部署未找到已上传制品，[第二次部署](https://github.com/LunaRime/novelforge/actions/runs/50275422233/attempts/2)成功。线上中英俄页面和图标均 HTTP 200，标题和图标引用正确，图标 SHA-256 与本地一致。
+
 ## 11. 最终阶段：把已确认无用的项目资源集中归档（1–3 人日）
 
 全部功能批次验收后执行，涉及旧品牌的资产须先通过 Threadwren 过桥升级和旧项目兼容验证。本阶段实施时建立仓库根目录 `archive/unused-resources/`，首次有合格文件才建目录。按原相对路径存放，保留文件名、许可和来源，方便恢复。已改名的旧图标仍可能被构建脚本取用，应先核验[图标同步脚本](../../scripts/sync-brand-icons.mjs)和安装器，再判断能否归档。
@@ -960,3 +962,5 @@ Logo 采用深墨绿圆角底、暖白书页与抬头飞鸟，雾青翻页形成
 - [x] 11.4 两份归档文件逐个比对 Git 对象与 SHA-256，51 个站点本地引用通过。最终隔离构建包含归档输入，包内归档 0 项。4,558 项通过、3 跳过，122 项契约、4,907 键国际化、类型、lint、边界、生产构建、包审计及 Windows 更新清单通过。
 
 - [x] 11.5 PR 首轮 Ubuntu 断言通过后，学习设置的独立 Toast 根在 jsdom 退出后仍调度渲染。隔离 Toast 并显式断言保存成功且无错误反馈，定向 2 项和 lint 通过。首轮 macOS 排队已取消，未计为通过。
+
+- [x] 11.6 [PR 检查](https://github.com/LunaRime/novelforge/actions/runs/50274733080)和[主线检查](https://github.com/LunaRime/novelforge/actions/runs/50275422362)的 Windows、Ubuntu、构建和契约通过。× PR 的 macOS 1/2 通过、2/2 排队取消，经确认按例外合并。主线两片排队取消，两次工作流总状态均为取消。[PR CodeQL](https://github.com/LunaRime/novelforge/actions/runs/50274726306) 和[主线 CodeQL](https://github.com/LunaRime/novelforge/actions/runs/50275421986)通过，PR 开放告警 0，主线合并前后历史告警 83 条，本批文件涉及的 10 个历史编号无变化。
