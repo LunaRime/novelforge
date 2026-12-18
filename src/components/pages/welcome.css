@@ -14,8 +14,8 @@
 
 .nf-welcome-hero {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(9rem, 32%);
-  min-height: 17rem;
+  grid-template-columns: minmax(0, 1fr) minmax(7rem, 23%);
+  min-height: 13rem;
   align-items: stretch;
   overflow: hidden;
   border: 1px solid var(--color-border);
@@ -25,15 +25,18 @@
 }
 
 .nf-welcome-copy {
+  min-width: 0;
   align-self: center;
   padding: clamp(1rem, 4cqi, 3rem);
 }
 
 .nf-welcome-copy h1 {
   font-family: var(--font-writing);
-  font-size: clamp(var(--text-2xl), 5.5cqi, var(--text-4xl));
+  font-size: clamp(var(--text-xl), 4.1cqi, var(--text-3xl));
   font-weight: 700;
-  line-height: 1.15;
+  line-height: 1.35;
+  text-wrap: balance;
+  word-break: keep-all;
   overflow-wrap: anywhere;
 }
 
@@ -45,32 +48,15 @@
 }
 
 .nf-welcome-cover {
-  position: relative;
   display: grid;
   place-items: center;
-  background: var(--color-workbench-spine);
+  padding-inline-end: var(--space-panel);
 }
 
-/* 用内框和麦金折角表现封面结构，保留中央 Logo 的留白。 */
-.nf-welcome-cover::before {
-  content: '';
-  position: absolute;
-  inset: 0.875rem;
-  border: 1px solid color-mix(in srgb, var(--color-workbench-spine-text) 35%, transparent);
-  border-radius: var(--radius-lg);
+.nf-welcome-cover img {
+  width: clamp(4rem, 14cqi, 6.5rem);
+  height: auto;
 }
-
-.nf-welcome-cover::after {
-  content: '';
-  position: absolute;
-  inset-block-start: 0;
-  inset-inline-end: 0;
-  border: 1.375rem solid transparent;
-  border-block-start-color: var(--color-workbench-fold);
-  border-inline-end-color: var(--color-workbench-fold);
-}
-
-.nf-welcome-cover img { position: relative; }
 
 .nf-welcome-actions {
   display: grid;
@@ -118,6 +104,6 @@
 }
 
 @container welcome (max-width: 35rem) {
-  .nf-welcome-hero { grid-template-columns: 1fr; min-height: auto; }
+  .nf-welcome-hero { grid-template-columns: minmax(0, 1fr); min-height: auto; }
   .nf-welcome-cover { display: none; }
 }

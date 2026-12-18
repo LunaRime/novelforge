@@ -208,3 +208,11 @@
 
 @keyframes nf-settings-fade { from { opacity: 0; } }
 @keyframes nf-settings-enter { from { transform: translateY(8px) scale(0.985); } }
+
+@media (max-height: 32rem), (max-width: 30rem) {
+  .nf-settings-window { width: 100vw; height: 100dvh; border-radius: 0; }
+  .nf-settings-title { min-height: 2.25rem; }
+  .nf-settings-section-heading { padding: var(--space-row); }
+  .nf-settings-section-heading p, .nf-settings-heading-icon { display: none; }
+  .nf-settings-content { padding: var(--space-row); overflow-wrap: anywhere; }
+}

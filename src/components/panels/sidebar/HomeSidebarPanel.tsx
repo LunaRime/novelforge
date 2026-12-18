@@ -58,7 +58,7 @@ export default function HomeSidebarPanel() {
       {/* 操作按钮 */}
       <div className="flex flex-col gap-1.5 mb-3">
         <Button
-          variant="default"
+          variant="outline"
           className="w-full"
           onClick={() => useLayoutStore.getState().openNewProject()}
         >

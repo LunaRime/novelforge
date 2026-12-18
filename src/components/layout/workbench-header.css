@@ -109,3 +109,9 @@
   .nf-workbench-header .nf-workbench-switch,
   .nf-workbench-header .nf-workbench-appearance button[aria-expanded] { min-width: 44px; min-height: 44px; }
 }
+
+@container (max-width: 30rem) {
+  .nf-workbench-header-inner { display: flex; overflow-x: auto; scrollbar-width: none; }
+  .nf-workbench-project { display: none; }
+  .nf-workbench-command, .nf-workbench-actions { flex: none; }
+}

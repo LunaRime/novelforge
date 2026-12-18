@@ -1,8 +1,10 @@
-import { useLayoutEffect, useMemo, useRef } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Group, Panel, Separator, useDefaultLayout, type Layout } from 'react-resizable-panels'
 import { useShallow } from 'zustand/shallow'
 import { useTranslation } from '../../hooks/useTranslation'
 import { focusWorkbenchEditor } from '../../lib/workbench-focus'
+import { useEditorStore } from '../../stores/editor-store'
+import { Button } from '../ui/Button'
 import { useLayoutStore } from '../../stores/layout-store'
 import { useProjectStore } from '../../stores/project-store'
 import { ErrorBoundary } from '../ErrorBoundary'
@@ -57,6 +59,20 @@ export default function WorkspaceLayout() {
   const showSidebar = showWorkbench && sidebarOpen
   const showAI = showWorkbench && aiPanelOpen
   const showBottom = showWorkbench && bottomPanelOpen
+  // 窄屏只显示一个区域；保留编辑器和对话实例，切换时不丢输入或滚动位置。
+  const [page, setPage] = useState<'sidebar' | 'middle' | 'ai-panel'>('middle')
+  useLayoutEffect(() => {
+    const layout = useLayoutStore.subscribe((next, prev) => {
+      if (next.sidebarOpen && (!prev.sidebarOpen || next.sidebarView !== prev.sidebarView)) setPage('sidebar')
+      if (next.aiPanelOpen && (!prev.aiPanelOpen || next.rightView !== prev.rightView)) setPage('ai-panel')
+      if (next.bottomPanelOpen && (!prev.bottomPanelOpen || next.bottomTab !== prev.bottomTab)) setPage('middle')
+    })
+    const editor = useEditorStore.subscribe((next, prev) => {
+      if (next.activeTabId !== prev.activeTabId) setPage('middle')
+    })
+    return () => { layout(); editor() }
+  }, [])
+  const current = (page === 'sidebar' && showSidebar) || (page === 'ai-panel' && showAI) ? page : 'middle'
   const sidebarId = 'sidebar'
   const aiId = 'ai-panel'
   const bottomId = 'bottom'
@@ -85,12 +101,19 @@ export default function WorkspaceLayout() {
       <div data-workbench data-focus-mode={focusMode || readingMode || undefined} data-reading-mode={readingMode || undefined} className="nf-workbench flex flex-1 min-h-0 overflow-hidden"
         onFocusCapture={event => { lastFocused.current = event.target }}>
         {showWorkbench && <LeftToolWindowBar />}
-        <div data-canvas="true" className="flex-1 min-w-0 flex overflow-hidden">
+        <div data-canvas="true" data-page={current} className="flex-1 min-w-0 flex flex-col overflow-hidden">
+          {(showSidebar || showAI) && <div className="nf-region-switch">
+            {showSidebar && <Button variant="ghost" aria-pressed={current === 'sidebar'} onClick={() => setPage('sidebar')}>{t('panel.sidebar')}</Button>}
+            <Button variant="ghost" aria-pressed={current === 'middle'} onClick={() => setPage('middle')}>{t('panel.editor')}</Button>
+            {showAI && <Button variant="ghost" aria-pressed={current === 'ai-panel'} onClick={() => setPage('ai-panel')}>{t('panel.ai')}</Button>}
+          </div>}
           <Group
             orientation="horizontal"
-            className="flex-1"
+            className="flex-1 min-h-0"
             defaultLayout={horizontalLayout.defaultLayout}
-            onLayoutChanged={layout => saveVisibleLayout(layout, horizontalIds, horizontalLayout.onLayoutChanged)}
+            onLayoutChanged={layout => {
+              if (!window.matchMedia('(max-width: 60rem)').matches) saveVisibleLayout(layout, horizontalIds, horizontalLayout.onLayoutChanged)
+            }}
           >
             {showSidebar && (
               <>

@@ -85,6 +85,21 @@ try {
       samples.push({ lang, ms })
     }
   }
+  // 小视口依次访问三个区域，切换期间保留原本的编辑器节点。
+  const win = await app.browserWindow(page)
+  await win.evaluate(w => {
+    if (w.isMaximized()) w.unmaximize()
+    w.setMinimumSize(320, 480)
+    w.setSize(390, 760)
+  })
+  const editor = await page.locator('#main-editor-area').elementHandle()
+  for (const [index, region] of [[0, 'sidebar'], [2, 'ai'], [1, 'editor']]) {
+    await page.locator('.nf-region-switch button').nth(index).click()
+    const panel = page.locator('[data-region="' + region + '"]')
+    await panel.waitFor()
+    assert(await panel.evaluate(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1))
+  }
+  assert(await editor.evaluate(el => el.isConnected))
   console.log(JSON.stringify(samples))
 } finally {
   await app.close()
