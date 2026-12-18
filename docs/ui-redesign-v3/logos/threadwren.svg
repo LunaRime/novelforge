@@ -1,7 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="1024" height="1024">
   <title>Threadwren</title>
-  <rect width="128" height="128" rx="29" fill="#f03412"/>
-  <path fill="#0e2147" d="M95 49q13 0 14 12h7v24l-9-8-9 8V61h7q-1-8-10-8Z"/>
-  <path fill="#fff" d="M11 43q-1-2 1-3l9-7q3-2 4 1l11 24q9-2 15-7C65 30 81 32 90 46l12 4-12 6C87 62 88 69 82 79 67 106 31 100 21 67l5-2Z"/>
-  <circle cx="80" cy="48" r="3.75" fill="#0e2147"/>
+  <rect width="128" height="128" rx="29" fill="#306467"/>
+  <path fill="#fff9ef" d="M14 32 51 72Q47 51 40 28L89 57Q60 74 34 81Q67 79 96 54L102 53.5 114 59 104 62C89 91 77 100 63 100 51 100 40 91 33 81Q29 74 14 32Z"/>
 </svg>
