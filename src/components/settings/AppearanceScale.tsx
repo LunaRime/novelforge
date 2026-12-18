@@ -10,7 +10,7 @@ export function AppearanceScale({ size, onSize }: { size: number; onSize: (value
   return (
     <div className="grid gap-3 text-xs">
       <label className="grid gap-1">
-        <span className="flex justify-between gap-2">{t('setup.font')} <b>{size} px</b></span>
+        <span className="flex justify-between gap-2">{t('setup.font')} <b>{size + 'px'}</b></span>
         <input type="range" className="w-full min-w-0" min={FONT_MIN} max={FONT_MAX}
           value={size} aria-label={t('setup.font')} onChange={e => onSize(e.target.valueAsNumber)} />
       </label>
