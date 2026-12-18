@@ -33,6 +33,15 @@ it('重建让出主线程时旧索引仍可读，切换会话后撤回整个批�
       await expect(task).rejects.toThrow('closed')
     } finally { clock.mockRestore() }
     expect(read()).toEqual([{ content: 'before' }])
+    // 回滚后旧词仍可检索，触发器仍随增量操作清理旧词。
+    const db = new DatabaseSync(path)
+    try {
+      const matches = db.prepare("SELECT rowid FROM import_fts WHERE import_fts MATCH 'before'")
+      expect(matches.all()).toHaveLength(1)
+      db.exec('DELETE FROM import_chunks')
+      expect(matches.all()).toHaveLength(0)
+    } finally { db.close() }
+    await rebuildFileImportIndex(path, [chapter], () => {})
     expect(await rebuildFileImportIndex(path, [], () => {})).toEqual({ indexed: 0, chunks: 0 })
     expect(read()).toEqual([])
   } finally { rmSync(dir, { recursive: true, force: true }) }

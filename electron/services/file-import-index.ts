@@ -73,18 +73,22 @@ async function writeIndex(path: string, chapters: ImportSource['chapters'], scop
         CREATE TRIGGER IF NOT EXISTS import_chunks_insert AFTER INSERT ON import_chunks BEGIN
           INSERT INTO import_fts(rowid, tokens) VALUES (new.id, new.tokens);
         END;
+      `)
+      if (scope === 'project') {
+        // 全量重建时一次清空 FTS5 外部内容索引，避免逐条重新分词删除。
+        // 仅在同一事务内暂停删除触发器，失败回滚时旧分块、索引与触发器一起恢复。
+        db.exec(`
+          DROP TRIGGER IF EXISTS import_chunks_delete;
+          INSERT INTO import_fts(import_fts) VALUES ('delete-all');
+          DELETE FROM import_chunks;
+        `)
+        if (performance.now() >= deadline) await pause()
+      }
+      db.exec(`
         CREATE TRIGGER IF NOT EXISTS import_chunks_delete AFTER DELETE ON import_chunks BEGIN
           INSERT INTO import_fts(import_fts, rowid, tokens) VALUES ('delete', old.id, old.tokens);
         END;
       `)
-      // 全量重建会清除已移除章节的分块，即使当前目录没有正文也要提交清理。
-      if (scope === 'project') {
-        // 删除触发全文索引更新。按主键分批，避免大表清理独占主线程。
-        const clear = db.prepare('DELETE FROM import_chunks WHERE id IN (SELECT id FROM import_chunks LIMIT 8)')
-        while (clear.run().changes > 0) {
-          if (performance.now() >= deadline) await pause()
-        }
-      }
       const remove = scope === 'batch' ? db.prepare('DELETE FROM import_chunks WHERE chapter_id = ?') : undefined
       const insert = db.prepare(`INSERT INTO import_chunks (chapter_id, chapter_number, revision, title, ordinal, content, tokens)
         VALUES (?, ?, ?, ?, ?, ?, ?)`)
