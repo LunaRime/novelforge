@@ -18,6 +18,7 @@ import { editorTexts } from './editor'
 import { artworkTexts } from './artwork'
 import { publicationTexts } from './publication'
 import { projectTexts } from './project'
+import { setupTexts } from './setup'
 import { uiTexts } from './ui'
 import { automationTexts } from './automation'
 import { noticeTexts } from './notice'
@@ -40,6 +41,7 @@ export const UI_TEXTS_DATA = {
   ...publicationTexts,
   ...projectTexts,
   ...uiTexts,
+  ...setupTexts,
   ...automationTexts,
   ...noticeTexts,
   ...devTexts,

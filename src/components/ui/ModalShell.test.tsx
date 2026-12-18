@@ -86,14 +86,14 @@ describe('ModalShell', () => {
       expect(style).toContain('20px 24px')
     })
 
-    it('minWidth 可配（确认框 320 / 删除项目 380），maxWidth 固定 460', () => {
+    it('minWidth 可配（确认框 320 / 删除项目 380），窄屏受视口约束', () => {
       const { card } = render(<ModalShell>内容</ModalShell>)
-      expect(card.style.minWidth).toBe('320px')
-      expect(card.style.maxWidth).toBe('460px')
+      expect(card.style.minWidth).toBe('min(320px, 94vw)')
+      expect(card.style.maxWidth).toBe('min(460px, 94vw)')
       container?.remove()
 
       const wide = render(<ModalShell minWidth={380}>内容</ModalShell>)
-      expect(wide.card.style.minWidth).toBe('380px')
+      expect(wide.card.style.minWidth).toBe('min(380px, 94vw)')
     })
 
     it('点卡片不冒泡到遮罩（否则点正文就等于取消）', () => {
