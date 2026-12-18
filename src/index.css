@@ -79,6 +79,11 @@
      此前只声明在 :root，className `rounded-*` 走 Tailwind 默认刻度（rounded-xl=12px）、
      内联 `var(--radius-*)` 走自定义（14px）→ 同一「卡片」落 10/12/14/16/20px 多档。
      放回 @theme 后 `rounded-*` 工具类与 `var(--radius-*)` 同源，像素一致。 */
+  /* 共享控件、浮层及面板节奏 */
+  --duration-control: 150ms;
+  --duration-surface: 200ms;
+  --space-panel: calc(var(--spacing) * 4);
+  --space-row: calc(var(--spacing) * 2);
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 10px;
@@ -244,7 +249,7 @@
     --shadow-tooltip: 0 4px 12px rgba(37, 45, 41, 0.18);
 
     /* 过渡（加入顺滑阻尼） */
-    --transition-fast: 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+    --transition-fast: var(--duration-control) cubic-bezier(0.16, 1, 0.3, 1);
     --transition-normal: 0.25s cubic-bezier(0.16, 1, 0.3, 1);
     --transition-spring: 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
 
@@ -1410,3 +1415,5 @@
   background-size: 200% 100%;
   animation: shimmer 1.5s ease-in-out infinite;
 }
+
+input[type="range"] { accent-color: var(--color-accent); }

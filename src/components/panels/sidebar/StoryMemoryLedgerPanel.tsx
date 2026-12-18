@@ -155,20 +155,20 @@ function StoryMemoryLedgerEntry({ fileToken, disabled, characterUid }: Omit<Prop
           <BookOpen size={14} aria-hidden="true" />{title}
         </Button>
       </DialogTrigger>
-      <DialogContent preventOutsideClose className="flex max-h-[85vh] w-[calc(100%-2rem)] max-w-2xl flex-col overflow-hidden">
+      <DialogContent preventOutsideClose className="nf-memory-ledger flex max-h-[85dvh] w-[calc(100%-2rem)] max-w-2xl flex-col overflow-hidden">
         <DialogHeader className="shrink-0 pr-12">
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{t(characterUid ? 'memoryLedger.characterDescription' : 'memoryLedger.description')}</DialogDescription>
         </DialogHeader>
         <div aria-busy={!status || Boolean(busy)} className="flex min-h-0 flex-col gap-4 overflow-auto p-4 text-sm">
           {!status && <p role="status">{t('status.loading')}</p>}
-          {status?.failed && <div role="alert" className="flex items-center justify-between gap-3">
+          {status?.failed && <div role="alert" className="flex flex-wrap items-center justify-between gap-3">
             <p>{t('memoryLedger.loadFailed')}</p>
             <Button type="button" variant="outline" onClick={() => { if (session.current) void refresh(session.current, true) }}>{t('action.retry')}</Button>
           </div>}
           {feedback && <p role="status">{feedback}</p>}
           {characterUid && (view?.enabled || evidenceScope) && <div className="flex flex-wrap items-end gap-2">
-            <label className="grid gap-1">
+            <label className="grid min-w-0 gap-1">
               {t('memoryLedger.targetChapter')}
               <Input value={chapter} onChange={event => setChapter(event.target.value)} inputMode="numeric" maxLength={9} />
             </label>
@@ -219,7 +219,7 @@ function StoryMemoryLedgerEntry({ fileToken, disabled, characterUid }: Omit<Prop
                 <FactEvidence fact={candidate} label={t('memoryLedger.candidateFact')} />
                 <div className="flex flex-wrap gap-2">
                   <Button type="button" size="sm" variant="outline" disabled={controlsDisabled || current.status !== 'active'} onClick={() => void resolve(candidate.versionId, 'keep-current')}>{t('memoryLedger.keepCurrent')}</Button>
-                  <Button type="button" size="sm" disabled={controlsDisabled} onClick={() => void resolve(candidate.versionId, 'accept-candidate')}>{t('memoryLedger.acceptCandidate')}</Button>
+                  <Button type="button" size="sm" variant="outline" disabled={controlsDisabled} onClick={() => void resolve(candidate.versionId, 'accept-candidate')}>{t('memoryLedger.acceptCandidate')}</Button>
                 </div>
               </div>)}
             </section>}

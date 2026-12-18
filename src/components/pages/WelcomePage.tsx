@@ -71,7 +71,7 @@ export default function WelcomePage({ onNewProject, onOpenProject, onImportNovel
               {primaryLabel}
             </Button>
           </div>
-          {/* 定稿标志嵌入封面。折角和下方工作台的页签采用同一品牌色。 */}
+          {/* 封面只展示定稿标志，窄栏优先保留项目名和创作入口。 */}
           <div className="nf-welcome-cover" aria-hidden="true">
             <img src={appIcon} alt="" width={104} height={104} />
           </div>

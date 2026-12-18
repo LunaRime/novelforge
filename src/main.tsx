@@ -1,6 +1,7 @@
 import { installRendererAgentPorts } from './services/agent-adapters/renderer-agent-ports'
 import React from 'react'
 import ReactDOM from 'react-dom/client'
+import FirstLaunch from './components/pages/FirstLaunch'
 import App from './App'
 import './index.css'
 import { useEditorStore } from './stores/editor-store'
@@ -24,6 +25,7 @@ useAgentStore.getState().restoreArchives().catch(() => {})
 // 启动时同步 UI 语言到主进程（#26）：主进程 t() 模块初始化读不到渲染进程 localStorage，
 // 恒回退 zh-CN；此前仅 switchLocale()（用户手动切语言）才同步——重启应用后主进程
 // 对话框/错误文案保持中文，直到用户再切一次语言。此处启动即同步一次。
+document.documentElement.lang = getCurrentLocale()
 ipc.invoke('config:set-locale', getCurrentLocale()).catch(() => {})
 
 // ===== 启动计时：诊断初始化瓶颈 =====
@@ -68,7 +70,7 @@ console.log(`[Startup] 开始渲染 App — 距入口加载: ${(T_RENDER - T0).t
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <App />
+    <FirstLaunch><App /></FirstLaunch>
   </React.StrictMode>,
 )
 

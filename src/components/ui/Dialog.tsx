@@ -17,7 +17,7 @@ const DialogOverlay = React.forwardRef<
   <DialogPrimitive.Overlay
     ref={ref}
     className={cn(
-      'fixed inset-0 z-[var(--z-modal)] bg-black/30 backdrop-blur-sm',
+      'fixed inset-0 z-[var(--z-modal)] bg-[var(--color-backdrop)] backdrop-blur-sm',
       'data-[state=open]:animate-in data-[state=closed]:animate-out',
       'data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
       className
@@ -51,20 +51,17 @@ const DialogContent = React.forwardRef<
     <DialogPrimitive.Content
       ref={ref}
       className={cn(
-        'fixed left-[50%] top-[50%] z-[var(--z-modal)] w-full max-w-lg translate-x-[-50%] translate-y-[-50%]',
-        'rounded-lg outline-none',
+        'fixed left-[50%] top-[50%] z-[var(--z-modal)] w-[calc(100%-1rem)] max-w-lg translate-x-[-50%] translate-y-[-50%]',
+        'rounded-lg outline-none max-h-[calc(100dvh-1rem)] overflow-y-auto',
         'bg-[var(--color-bg)] border border-[var(--color-border)]',
         'shadow-[var(--shadow-popover)]',
-        'duration-300 ease-out data-[state=open]:animate-in data-[state=closed]:animate-out',
+        'duration-(--duration-surface) ease-out data-[state=open]:animate-in data-[state=closed]:animate-out',
         'data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
         'data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95',
         'data-[state=closed]:slide-out-to-left-1/2 data-[state=closed]:slide-out-to-top-[50%]',
         'data-[state=open]:slide-in-from-left-1/2 data-[state=open]:slide-in-from-top-[50%]',
         className
       )}
-      style={{
-        boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25), 0 0 0 1px rgba(255, 255, 255, 0.05)',
-      }}
       onPointerDownOutside={(e) => {
         onPointerDownOutside?.(e)
         if (preventOutsideClose) e.preventDefault()
@@ -73,7 +70,7 @@ const DialogContent = React.forwardRef<
     >
       {children}
       {!hideCloseButton && <DialogPrimitive.Close
-        className="absolute right-4 top-4 rounded-md opacity-60 hover:opacity-100 transition-all duration-200 hover:bg-[var(--color-hover)] p-1"
+        className="absolute right-4 top-4 rounded-md opacity-60 hover:opacity-100 transition-all duration-(--duration-control) hover:bg-[var(--color-hover)] p-1"
         style={{
           background: 'transparent',
           border: 'none',

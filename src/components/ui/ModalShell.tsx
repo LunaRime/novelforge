@@ -43,8 +43,8 @@ export function ModalShell({
         backdropFilter: 'blur(8px)',
         pointerEvents: 'auto',
         animation: exiting
-          ? 'backdrop-exit 0.15s ease-out both'
-          : 'backdrop-enter 0.25s ease-out both',
+          ? 'backdrop-exit var(--duration-control) ease-out both'
+          : 'backdrop-enter var(--duration-surface) ease-out both',
       }}
       onClick={onBackdropClick}
     >
@@ -59,11 +59,14 @@ export function ModalShell({
           borderRadius: 'var(--radius-lg)',
           boxShadow: 'var(--shadow-popover)',
           padding: '20px 24px',
-          minWidth,
-          maxWidth: 460,
+          minWidth: 'min(' + minWidth + 'px, 94vw)',
+          maxHeight: '94dvh',
+          overflow: 'auto',
+          overflowWrap: 'anywhere',
+          maxWidth: 'min(460px, 94vw)',
           animation: exiting
-            ? 'dialog-exit 0.15s ease-out both'
-            : 'dialog-enter 0.25s var(--transition-spring) both',
+            ? 'dialog-exit var(--duration-control) ease-out both'
+            : 'dialog-enter var(--duration-surface) var(--transition-spring) both',
         }}
         onClick={e => e.stopPropagation()}
       >

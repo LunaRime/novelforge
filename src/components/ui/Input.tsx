@@ -56,7 +56,7 @@ const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLI
     const inputCls = cn(
       'flex h-7 w-full rounded-md border border-[var(--color-border)] bg-[var(--color-panel)] px-2.5 py-1 text-xs text-[var(--color-text)]',
       'placeholder:text-[var(--color-text-muted)]',
-      'transition-all duration-200 ease-out',
+      'transition-all duration-(--duration-control) ease-out',
       'focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)] focus:ring-offset-1 focus:ring-offset-[var(--color-bg)]',
       'focus:border-[var(--color-accent)]',
       'hover:border-[var(--color-text-muted)]',

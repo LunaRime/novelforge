@@ -179,3 +179,59 @@
 
   .nf-project-actions > :first-child { padding-inline: 0.375rem; }
 }
+
+.nf-region-switch { display: none; }
+
+/* 列宽下限合计 840px，另给活动栏、分隔条和外边距留位。 */
+@media (max-width: 60rem) {
+  .nf-workbench { padding: 0.25rem; gap: 0.25rem; }
+  .nf-activity-rail { overflow-y: auto; }
+  .nf-region-switch {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    flex: none;
+    gap: 0.25rem;
+    padding-block-end: 0.25rem;
+  }
+  .nf-region-switch button {
+    min-height: 2.25rem;
+    height: auto;
+    padding-inline: 0.25rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .nf-region-switch button[aria-pressed='true'] {
+    background: var(--color-editor-bg);
+    box-shadow: var(--shadow-sm);
+    color: var(--color-accent);
+  }
+  /* 只覆盖外层横向分栏库的内联尺寸，保留底栏纵向拖拽。 */
+  [data-canvas] > [data-group] > [data-separator],
+  [data-canvas] > [data-group] > [data-panel] { display: none !important; }
+  [data-canvas][data-page='sidebar'] > [data-group] > #sidebar,
+  [data-canvas][data-page='middle'] > [data-group] > #middle,
+  [data-canvas][data-page='ai-panel'] > [data-group] > #ai-panel {
+    display: flex !important;
+    flex: 1 1 100% !important;
+  }
+}
+
+.nf-memory-ledger { overflow-wrap: anywhere; }
+.nf-memory-ledger section + section {
+  padding-block-start: var(--space-panel);
+  border-block-start: 1px solid var(--color-border);
+}
+.nf-memory-ledger section h3 { font-weight: 650; }
+.nf-memory-ledger button:not([aria-label]) {
+  height: auto;
+  min-height: 2rem;
+  max-width: 100%;
+  white-space: normal;
+}
+.nf-memory-ledger blockquote {
+  padding: var(--space-row);
+  background: var(--color-panel);
+  border-color: var(--color-accent);
+  line-height: 1.65;
+}

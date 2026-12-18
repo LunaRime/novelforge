@@ -18,9 +18,10 @@
   border-radius: var(--radius-md);
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
-  white-space: nowrap;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   cursor: pointer;
-  transition: background-color 120ms, color 120ms, border-color 120ms;
+  transition: background-color var(--duration-control), color var(--duration-control), border-color var(--duration-control);
 }
 
 .nf-choices[data-size='sm'] > button {

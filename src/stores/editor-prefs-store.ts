@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
 export interface WritingAppearance {
-  proseFontSize: 17 | 18
+  proseFontSize: number
   measureWidth: number
   prosePaper: 'theme' | 'warm'
   listDensity: 'compact' | 'standard' | 'comfortable'
@@ -23,12 +23,18 @@ export interface EditorPrefsState extends WritingAppearance {
   typewriter: boolean
   /** 当前段落高亮（专注模式下同时压暗其它段落） */
   paragraphFocus: boolean
-  setProseFontSize: (size: 17 | 18) => void
+  setProseFontSize: (size: number) => void
   setMeasureWidth: (width: number) => void
   toggleTypewriter: () => void
   toggleParagraphFocus: () => void
   applyWritingAppearance: (appearance: WritingAppearance) => void
 }
+
+export const FONT_MIN = 14
+export const FONT_MAX = 28
+export const clampProseSize = (value: number) => Number.isFinite(value)
+  ? Math.min(FONT_MAX, Math.max(FONT_MIN, Math.round(value)))
+  : DEFAULT_WRITING_APPEARANCE.proseFontSize
 
 const MIN_MEASURE = 720
 const MAX_MEASURE = 800
@@ -44,22 +50,26 @@ export const useEditorPrefsStore = create<EditorPrefsState>()(persist((set, get)
   ...DEFAULT_WRITING_APPEARANCE,
   typewriter: true,
   paragraphFocus: true,
-  setProseFontSize: (proseFontSize) => set({ proseFontSize }),
+  setProseFontSize: (proseFontSize) => set({ proseFontSize: clampProseSize(proseFontSize) }),
   setMeasureWidth: (measureWidth) => set({ measureWidth: clampMeasure(measureWidth) }),
   toggleTypewriter: () => set((s) => ({ typewriter: !s.typewriter })),
   toggleParagraphFocus: () => set((s) => ({ paragraphFocus: !s.paragraphFocus })),
   applyWritingAppearance: (appearance) => {
     const previous = selectWritingAppearance(get())
     try {
-      set({ ...appearance, measureWidth: clampMeasure(appearance.measureWidth) })
+      set({ ...appearance, proseFontSize: clampProseSize(appearance.proseFontSize), measureWidth: clampMeasure(appearance.measureWidth) })
     } catch (error) {
-      // Persist writes after updating memory. Restore the visible preferences even if storage stays unavailable.
-      try { set(previous) } catch { /* The original persistence error is reported to the caller. */ }
+      // 持久化失败时恢复界面原值，调用方负责提示。
+      try { set(previous) } catch { /* 保留原始异常。 */ }
       throw error
     }
   },
 }), {
   name: 'novelforge:editor-prefs',
+  merge: (saved, current) => {
+    const state = { ...current, ...(saved as Partial<EditorPrefsState>) }
+    return { ...state, proseFontSize: clampProseSize(state.proseFontSize), measureWidth: clampMeasure(state.measureWidth) }
+  },
 }))
 
 if (typeof document !== 'undefined') {

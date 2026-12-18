@@ -9,7 +9,7 @@ import { useWorkflowStore } from '../../stores/workflow-store'
 import { useAgentStore } from '../../stores/agent-store'
 import { useProjectStore } from '../../stores/project-store'
 import { useUsageStore } from '../../stores/usage-store'
-import { useThemeStore } from '../../stores/theme-store'
+import { useThemeStore, ZOOM_MIN, ZOOM_MAX } from '../../stores/theme-store'
 import { formatBinding, shortcutBinding, useShortcutStore } from '../../stores/shortcut-store'
 import { useOutsideClick } from '../../hooks/useOutsideClick'
 import { useEscapeKey } from '../../hooks/useEscapeKey'
@@ -476,7 +476,7 @@ function ZoomControl() {
     <div className="flex h-full shrink-0 items-center gap-0.5 px-1">
       <button
         type="button"
-        onClick={zoomOut}
+        disabled={zoom <= ZOOM_MIN} onClick={zoomOut}
         aria-label={t('zoom.out')}
         title={`${t('zoom.out')} (${shortcut('zoom-out')})`}
         style={btn}
@@ -505,7 +505,7 @@ function ZoomControl() {
       </button>
       <button
         type="button"
-        onClick={zoomIn}
+        disabled={zoom >= ZOOM_MAX} onClick={zoomIn}
         aria-label={t('zoom.in')}
         title={`${t('zoom.in')} (${shortcut('zoom-in')})`}
         style={btn}
