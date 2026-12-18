@@ -28,6 +28,7 @@
   // files 白名单 — electron-builder 按顺序评估，先排除后回加
   "files": [
     "dist/**/*",
+    "!archive/**",
     "dist-electron/**/*",
     "build/**/*",
     // 可执行更新器只作为 resources 独立文件分发，不再复制进 app.asar。
