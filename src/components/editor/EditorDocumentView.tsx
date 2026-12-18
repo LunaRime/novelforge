@@ -8,7 +8,7 @@ import { ipc } from '../../services/ipc-client'
 import { isValidMemoryContent, stripStatusFrontmatter } from '../../services/memory/memory-codec'
 import { renderLog } from '../../services/render-logger'
 import { computeTextStats } from '../../services/text-stats'
-import { readVelaContent, VELA } from '../../services/vela-protocol'
+import { readDocumentContent, DOCUMENT_URI } from '../../services/document-uri'
 import { useEditorStore, type EditorTab } from '../../stores/editor-store'
 import { useMemoryStore } from '../../stores/memory-store'
 import { useProjectStore } from '../../stores/project-store'
@@ -50,7 +50,7 @@ function ProseEditorWrapper({
   const [refreshing, setRefreshing] = useState(false)
   const fileName = tab.name
   const projectSession = useProjectStore(s => s.projectSession)
-  const manuscriptPath = tab.filePath?.startsWith(VELA.MANUSCRIPT) ? tab.filePath : undefined
+  const manuscriptPath = tab.filePath?.startsWith(DOCUMENT_URI.MANUSCRIPT) ? tab.filePath : undefined
   // 追踪当前编辑器内容，供保存按钮使用（不触发重渲染）
   const currentContentRef = useRef(tab.content ?? '')
 
@@ -76,8 +76,8 @@ function ProseEditorWrapper({
     setRefreshing(true)
     try {
       let text = ''
-      if (tab.filePath.startsWith('vela://')) {
-        text = await readVelaContent(tab.filePath)
+      if (tab.filePath.startsWith('doc://')) {
+        text = await readDocumentContent(tab.filePath)
       } else {
         const res = await ipc.invoke('fs:read-file', tab.filePath)
         if (!res.success) throw new Error(res.error ?? t('status.unknown'))
@@ -184,7 +184,7 @@ export default function EditorDocumentView({ activeTab, projectPath }: { activeT
 
   return (
     <div className="flex-1 overflow-hidden">
-      {draft?.type === 'chapter' && draft.filePath?.startsWith(VELA.DRAFT) && (
+      {draft?.type === 'chapter' && draft.filePath?.startsWith(DOCUMENT_URI.DRAFT) && (
         // 从正文进入酒馆时保留稿纸实例，返回后沿用选区、滚动位置和撤销栈。
         <div className="h-full" hidden={!!origin} inert={!!origin}>
           <DraftEditor
@@ -195,7 +195,7 @@ export default function EditorDocumentView({ activeTab, projectPath }: { activeT
           />
         </div>
       )}
-      {activeTab?.type === 'chapter' && !activeTab.filePath?.startsWith(VELA.DRAFT) && (
+      {activeTab?.type === 'chapter' && !activeTab.filePath?.startsWith(DOCUMENT_URI.DRAFT) && (
         <ProseEditorWrapper
           key={activeTab.id}
           tab={activeTab}
@@ -221,7 +221,7 @@ export default function EditorDocumentView({ activeTab, projectPath }: { activeT
           }}
         />
       )}
-      {activeTab?.type === 'memory' && activeTab.filePath?.startsWith(VELA.MEMORY) && (
+      {activeTab?.type === 'memory' && activeTab.filePath?.startsWith(DOCUMENT_URI.MEMORY) && (
         // AI 记忆文件（.novelforge/memory/*.md）：真机反馈「记忆为什么在侧边栏直接打开，
         // 侧边栏那么小的位置」——改为在编辑区整幅打开（侧栏只留导航：列表/重建/删除）。
         // 复用全文编辑器。记忆文件可搜索，多个文件可分别打开和关闭。
@@ -229,7 +229,7 @@ export default function EditorDocumentView({ activeTab, projectPath }: { activeT
           key={activeTab.id}
           tab={activeTab}
           onSave={async (text) => {
-            const file = activeTab.filePath?.slice(VELA.MEMORY.length)
+            const file = activeTab.filePath?.slice(DOCUMENT_URI.MEMORY.length)
             if (!file) return
             // ⚠️ 结构校验（与侧栏手册保存同一口径）：记忆文件是定稿 DAG 的输入，
             //    坏结构（无章节块、frontmatter 不完整）会让下游块解析静默产生空洞记忆

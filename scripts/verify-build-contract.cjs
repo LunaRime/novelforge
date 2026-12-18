@@ -149,6 +149,16 @@ if (versionFormatOk && prereleaseOk) {
   fail(`检查 E: 版本号 "${versionToCheck}" 非法 — ${reasons.join('；')}`);
 }
 
+// 构建配置使用带注释的 JSON，按字段核对，避免把注释误认成实际配置。
+const config = require('typescript').parseConfigFileTextToJson('electron-builder.json5', builderConfig);
+const settings = config.config;
+if (config.error || settings?.productName !== 'Threadwren' ||
+    settings.appId !== 'com.novelforge.ide' || settings.win?.executableName !== 'NovelForge' ||
+    settings.nsis?.artifactName !== 'NovelForge-${version}-Installer/NovelForge-${version}-Installer.${ext}') {
+  fail('过桥版身份或更新包名称与旧客户端不一致');
+}
+if (!settings?.files?.includes('!archive/**')) fail('归档目录必须排除在分发之外');
+
 // ===== 总结 =====
 console.log('');
 if (errors > 0) {

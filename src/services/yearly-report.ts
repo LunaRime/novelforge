@@ -167,7 +167,7 @@ export function buildYearlyReportHTML(summary: YearlySummary, locale: SupportedL
 <body>
   <div class="header">
     <div>
-      <div class="brand">NovelForge</div>
+      <div class="brand">Threadwren</div>
       <div class="title">${escapeHtml(t('report.title'))}</div>
     </div>
     <div class="year-badge">${summary.year}</div>
@@ -185,7 +185,7 @@ export function buildYearlyReportHTML(summary: YearlySummary, locale: SupportedL
 
   <div class="footer">
     <span>${summary.topProject ? t('report.topProject').replace('{name}', escapeHtml(summary.topProject)) : escapeHtml(t('report.noData'))}</span>
-    <span>NovelForge · ${new Date().getFullYear()}</span>
+    <span>Threadwren · ${new Date().getFullYear()}</span>
   </div>
 </body>
 </html>`

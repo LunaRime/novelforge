@@ -130,7 +130,7 @@ function buildTimeline(rest: string, toolCalls: ToolCallInfo[]): TimelineSegment
  *
  * - 纯解析在 `services/agent/mention-refs.ts`（无 React/store），此处只负责渲染与跳转
  * - chip 用原生 `<button>`（不是 `<span onClick>`）——键盘可达
- * - 跳转复用侧栏既定入口 `openChapterFile`（`SidebarShared.tsx:113`，内部处理 vela://）
+ * - 跳转复用侧栏既定入口 `openChapterFile`（`SidebarShared.tsx:113`，内部处理 doc://）
  * - ⚠️ 已知限制：`openChapterFile` 按**当前项目**解析相对路径，跨项目会话点 chip 会读不到文件
  *   （会话与当前项目不一致时 `AgentConversation.tsx` 顶部已有提示条）
  */

@@ -107,7 +107,7 @@ function V3Performance() {
 }
 
 const meta = {
-  title: 'NovelForge Workbench/V3 Performance',
+  title: 'Threadwren Workbench/V3 Performance',
   component: V3Performance,
   parameters: { layout: 'fullscreen' },
 } satisfies Meta<typeof V3Performance>

@@ -36,7 +36,7 @@
 
   function invoke(channel, ...args) {
     try {
-      window.novelforgeAPI?.invoke(channel, ...args).catch(() => {})
+      window.desktopAPI?.invoke(channel, ...args).catch(() => {})
     } catch {
       // 早期 preload 不可用时，仍允许显示首屏并重试。
     }
@@ -78,7 +78,7 @@
     if (!root || !shell || !status || !detail || !progress || !retry) return
 
     observer.disconnect()
-    window.__VELA_HTML_READY = performance.now()
+    window.__APP_HTML_READY = performance.now()
     status.textContent = labels.loading
     retry.textContent = labels.retry
     retry.addEventListener('click', () => window.location.reload())
@@ -92,7 +92,7 @@
       if (shell.isConnected || !root.firstChild) return
       stopWaiting()
       ready.disconnect()
-      const elapsed = Math.round(performance.now() - window.__VELA_HTML_READY)
+      const elapsed = Math.round(performance.now() - window.__APP_HTML_READY)
       invoke('log:write', 'debug', 'Startup', `${labels.ready} (${elapsed} ms)`)
     })
     ready.observe(root, { childList: true })

@@ -151,7 +151,7 @@ export class ReviewChapterCommand extends BaseWorkflowCommand<string> {
     const { reviewIndex: revIndex } = await persistWorkflowReview({ baseDraftId: baseDraft.id, content: reportContent }, assertCurrent)
     const { useEditorStore } = await import('../../../stores/editor-store')
     assertCurrent()
-    const pseudoReviewPath = `vela://draft/ch${this.params.chapterNumber}/v${baseDraft.version}/review${revIndex}`
+    const pseudoReviewPath = `doc://draft/ch${this.params.chapterNumber}/v${baseDraft.version}/review${revIndex}`
     useEditorStore.getState().openFile({
       id: `review-${this.params.draftPath}-${revIndex}`,
       name: t('workflow.reviewReport').replace('{n}', String(this.params.chapterNumber)),

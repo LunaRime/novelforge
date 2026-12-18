@@ -1,5 +1,5 @@
 /**
- * NovelForge 日志模块 — 主进程使用
+ * Threadwren 日志模块 — 主进程使用
  *
  * 双环境日志流（2026-08-05 升级）：
  * - Dev 环境（npm run dev + 内测版 alpha）：DEBUG 全量 → logs/dev/vela-dev-YYYY-MM-DD.log，终端全等级彩色输出
@@ -14,7 +14,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
-import { NOVELFORGE_HOME, readJsonFile, GLOBAL_CONFIG_PATH, DEFAULT_GLOBAL_CONFIG } from './config-utils'
+import { APP_CONFIG_HOME, readJsonFile, GLOBAL_CONFIG_PATH, DEFAULT_GLOBAL_CONFIG } from './config-utils'
 import type { GlobalConfig } from '../../src/shared/ipc-channels'
 import { t } from '../../src/shared/locale'
 
@@ -65,8 +65,8 @@ export enum LogEnvironment {
 
 /** 各环境的日志目录 */
 export const LOG_DIRS: Record<LogEnvironment, string> = {
-  [LogEnvironment.Dev]: path.join(NOVELFORGE_HOME, 'logs', 'dev'),
-  [LogEnvironment.Release]: path.join(NOVELFORGE_HOME, 'logs'),
+  [LogEnvironment.Dev]: path.join(APP_CONFIG_HOME, 'logs', 'dev'),
+  [LogEnvironment.Release]: path.join(APP_CONFIG_HOME, 'logs'),
 }
 
 /**

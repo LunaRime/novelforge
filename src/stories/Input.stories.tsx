@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react' // eslint-disable-line st
 import { Input } from '../components/ui/Input'
 
 const meta = {
-  title: 'NovelForge UI/Input',
+  title: 'Threadwren UI/Input',
   component: Input,
   tags: ['autodocs'],
   argTypes: {
@@ -21,7 +21,7 @@ const meta = {
   parameters: {
     docs: {
       description: {
-        component: 'NovelForge input component. Number type has enhanced blur fallback behavior.',
+        component: 'Threadwren input component. Number type has enhanced blur fallback behavior.',
       },
     },
   },

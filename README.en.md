@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="build/icon.png" width="88" height="88" alt="NovelForge app icon">
+<img src="build/icon.png" width="88" height="88" alt="Threadwren app icon">
 
-# NovelForge
+# Threadwren
+
+Threadwren was formerly called NovelForge. During the transition, existing installations continue to use the original download names and update channel.
 
 **An open-source desktop writing workspace for long-form fiction, with AI built in.**
 
@@ -18,7 +20,7 @@ Plan your world, cast, and chapters. Draft, revise, and finalize the manuscript 
 
 </div>
 
-![NovelForge workspace showing the project tree, manuscript, and writing assistant](site/assets/workbench.png)
+![Threadwren workspace showing the project tree, manuscript, and writing assistant](site/assets/workbench.png)
 
 ## Quick start
 
@@ -26,7 +28,7 @@ On the [stable release page](https://github.com/LunaRime/novelforge/releases/lat
 
 ### Create or open a novel project
 
-[![Video tutorial preview showing the NovelForge welcome screen and project workspace](site/media/quickstart.webp)](https://lunarime.github.io/novelforge/media/quickstart.webm)
+[![Video tutorial preview showing the Threadwren welcome screen and project workspace](site/media/quickstart.webp)](https://lunarime.github.io/novelforge/media/quickstart.webm)
 
 Choose **New Project** on the welcome screen, give your novel a name, and pick a local folder. To continue an existing novel, choose **Open Project** and select its folder. In the workspace, use the sidebar to switch among novel settings, chapter blueprints, manuscripts, and the knowledge base.
 
@@ -106,4 +108,4 @@ Build output is organized under `release/{type}/{version}/`. Stable builds go to
 
 ## License and credits
 
-NovelForge is open source under the [GPL-3.0](LICENSE). It began as a fork of [Vela](https://github.com/heider-x/vela) by heider-x and is maintained by [LunaRime](https://github.com/LunaRime). Feedback is welcome on [GitHub Issues](https://github.com/LunaRime/novelforge/issues).
+Threadwren is open source under the [GPL-3.0](LICENSE). It began as a fork of [Vela](https://github.com/heider-x/vela) by heider-x and is maintained by [LunaRime](https://github.com/LunaRime). Feedback is welcome on [GitHub Issues](https://github.com/LunaRime/novelforge/issues).

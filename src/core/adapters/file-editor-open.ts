@@ -6,7 +6,7 @@ import { fileRevision, parseChapter } from './chapter-format'
 import { openProjectInspection } from './file-project-inspection'
 
 const currentLocator = /^doc:\/\/chapter\/(ch_[a-f0-9]{8,64})$/
-const legacyLocator = /^vela:\/\/draft\/([1-9][0-9]*)$/
+const legacyLocator = /^(?:vela|doc):\/\/draft\/([1-9][0-9]*)$/
 const historyLocator = /^doc:\/\/history\/([1-9][0-9]*)$/
 
 interface Options {

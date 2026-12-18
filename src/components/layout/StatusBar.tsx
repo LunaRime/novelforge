@@ -47,7 +47,7 @@ export default function StatusBar() {
       {/* 保留可截图识别的版本号。品牌与作品名由上方标题栏呈现。 */}
       <div className="flex h-full min-w-0 items-center overflow-hidden">
         <div className="h-full shrink-0 @max-[760px]:hidden">
-          <StatusBarSegment title={`NovelForge v${__APP_VERSION__}`}>
+          <StatusBarSegment title={`Threadwren v${__APP_VERSION__}`}>
             <span className="font-medium tabular-nums">v{__APP_VERSION__}</span>
           </StatusBarSegment>
         </div>
@@ -155,7 +155,7 @@ function BranchStatusSegment() {
   useEffect(() => {
     let cancelled = false
     const run = async () => {
-      const match = /^vela:\/\/draft\/(\d+)$/.exec(activeFilePath)
+      const match = /^(?:vela|doc):\/\/draft\/(\d+)$/.exec(activeFilePath)
       if (!match) { if (!cancelled) setBranchName(null); return }
       try {
         const meta = await ipc.invoke('db:draft-get-meta', Number(match[1]))

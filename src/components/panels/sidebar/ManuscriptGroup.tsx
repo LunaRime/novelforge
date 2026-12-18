@@ -60,9 +60,9 @@ async function readChapterTitle(filePath: string, fallback: string, chapterNumbe
 
   // fallback: 读取正文首行
   let fileContent = ''
-  if (filePath.startsWith('vela://')) {
-    const { readVelaContent } = await import('../../../services/vela-protocol')
-    fileContent = await readVelaContent(filePath)
+  if ((filePath.startsWith('doc://') || filePath.startsWith('vela://'))) {
+    const { readDocumentContent } = await import('../../../services/document-uri')
+    fileContent = await readDocumentContent(filePath)
   } else {
     const result = await ipc.invoke('fs:read-file', filePath)
     if (result.success) fileContent = result.content

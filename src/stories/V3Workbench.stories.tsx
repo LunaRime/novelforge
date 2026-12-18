@@ -219,7 +219,7 @@ function V3Workbench({ mode: initialMode = 'forge', chapterId = 'harbour', saveF
 }
 
 const meta = {
-  title: 'NovelForge Workbench/V3',
+  title: 'Threadwren Workbench/V3',
   component: V3Workbench,
   parameters: { layout: 'fullscreen' },
 } satisfies Meta<typeof V3Workbench>

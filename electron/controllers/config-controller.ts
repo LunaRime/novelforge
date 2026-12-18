@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, shell } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
-import { readJsonFile, writeJsonFile, GLOBAL_CONFIG_PATH, DEFAULT_GLOBAL_CONFIG, NOVELFORGE_HOME } from '../utils/config-utils'
+import { readJsonFile, writeJsonFile, GLOBAL_CONFIG_PATH, DEFAULT_GLOBAL_CONFIG, APP_CONFIG_HOME } from '../utils/config-utils'
 import { logger, LogLevel, LogEnvironment, LOG_DIRS, getLogPathFor } from '../utils/logger'
 import { safeErrorMessage } from '../utils/error-utils'
 import { t, setCurrentLocale, type SupportedLocale } from '../../src/shared/locale'
@@ -103,7 +103,7 @@ export function registerConfigController(refreshMenu: () => void) {
 
   /** 获取 ~/.novelforge 路径 */
   guardedHandle('config:get-vela-home', async () => {
-    return NOVELFORGE_HOME
+    return APP_CONFIG_HOME
   })
 
   /** 同步 UI 语言到主进程（主进程对话框/菜单用 t() 读取当前 locale） */
@@ -112,7 +112,7 @@ export function registerConfigController(refreshMenu: () => void) {
     // macOS 菜单项在构造时取译文。同语言重试也应能恢复上次失败的同步。
     if (process.platform === 'darwin') refreshMenu()
     // ⚠️ 这里**不再**设窗口标题。原先是 `win.setTitle(t('window.title'))` 做「兜底」，
-    // 但渲染层的标题现在是「项目名 — NovelForge」，主进程只写应用名 → 每次切语言
+    // 但渲染层的标题现在是「项目名 — Threadwren」，主进程只写应用名 → 每次切语言
     // 都把项目名冲掉（且谁后写谁赢）。标题的唯一写入口在渲染层：
     // src/lib/window-title.ts，document.title 变化由 Electron 自动同步到原生标题。
     return { success: true }
@@ -210,7 +210,7 @@ export function registerConfigController(refreshMenu: () => void) {
       const createdAt = new Date().toISOString()
       const options = {
         title: t('support.feedbackExport'),
-        defaultPath: `NovelForge-feedback-${createdAt.slice(0, 10)}.zip`,
+        defaultPath: `Threadwren-feedback-${createdAt.slice(0, 10)}.zip`,
         filters: [{ name: 'ZIP', extensions: ['zip'] }],
       }
       const result = win && !win.isDestroyed() ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
@@ -220,7 +220,7 @@ export function registerConfigController(refreshMenu: () => void) {
       const archive = new ZipWriter()
       archive.addFile('error-log.txt', entries.join('\n') + '\n')
       archive.addFile('diagnostics.json', JSON.stringify({
-        application: 'NovelForge',
+        application: 'Threadwren',
         version: app.getVersion(),
         platform: process.platform,
         arch: process.arch,

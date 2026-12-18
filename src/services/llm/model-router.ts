@@ -1,5 +1,5 @@
 /**
- * NovelForge 模型路由器 — 按任务自动选择最优模型
+ * Threadwren 模型路由器 — 按任务自动选择最优模型
  *
  * 三层模型策略：
  * - Elite: 创意写作、架构规划 → GPT-5.6, Claude Opus, DeepSeek-V4-Pro

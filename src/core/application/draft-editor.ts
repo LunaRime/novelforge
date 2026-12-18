@@ -76,7 +76,7 @@ export function createDraftEditorApplication<Meta extends EditorDraftIdentity, R
     async review(meta: Meta) {
       const latest = await step(() => ports.latestReview(meta.id, meta.version))
       if (!latest) return null
-      const content = await step(() => ports.read(`vela://review/${latest.id}`))
+      const content = await step(() => ports.read(`doc://review/${latest.id}`))
       return content ? { id: latest.id, content } : null
     },
     async translation(meta: Meta, _text: string, prompt: string, system: string) {

@@ -14,10 +14,17 @@ import { runCredentialMigration } from './credentials/migrate'
 import { safeErrorMessage } from './utils/error-utils'
 
 import path from 'node:path'
-import { exec } from 'node:child_process'
+import { execFile } from 'node:child_process'
 
 // Rolldown CJS 输出中 __dirname 是 Node.js 原生全局变量
 // import.meta.url 在 CJS 中被错误转换为 {}.url，直接使用原生 __dirname 更可靠
+
+// 过桥期只切换应用显示名，保留安装器身份及 Electron 已解析的用户数据路径。
+const profilePath = app.getPath('userData')
+const sessionPath = app.getPath('sessionData')
+app.setName('Threadwren')
+app.setPath('userData', profilePath)
+app.setPath('sessionData', sessionPath)
 
 // 构建产物目录结构
 process.env.APP_ROOT = path.join(__dirname, '..')
@@ -103,7 +110,7 @@ function buildAppMenu() {
             dialog.showMessageBox({
               type: 'info',
               title: t('dialog.aboutTitle'),
-              message: `NovelForge v${app.getVersion()}`,
+              message: `Threadwren v${app.getVersion()}`,
               detail: t('dialog.aboutMessage'),
             })
           },
@@ -123,7 +130,7 @@ function buildAppMenu() {
               if (response === 1) {
                 const appDir = path.dirname(app.getPath('exe'))
                 const uninstallerPath = path.join(appDir, 'Uninstall NovelForge.exe')
-                exec(`"${uninstallerPath}"`, (err) => {
+                execFile(uninstallerPath, [], (err) => {
                   if (err) {
                     logger.error('Main', t('log.uninstall.launchFailed').replace('{err}', err.message))
                     dialog.showErrorBox(
@@ -261,7 +268,7 @@ function createWindow() {
     try {
       // 查询渲染进程是否有脏 tab
       const hasDirty = await win?.webContents.executeJavaScript(
-        'window.__vela_hasDirtyTabs ? window.__vela_hasDirtyTabs() : false',
+        'window.__editorHasDirtyTabs ? window.__editorHasDirtyTabs() : false',
       ).catch(() => false)
 
       if (hasDirty) {
@@ -360,7 +367,7 @@ app.on('before-quit', () => {
 
 app.whenReady().then(async () => {
   // 全局目录迁移：~/.vela → ~/.novelforge（config.json 哨兵判定 + auto 形态新目录清理重试——
-  // 失败静默、旧路径兜底读取；在 logger/ensureVelaHome 首次写入新目录之前执行，
+  // 失败静默、旧路径兜底读取；在 logger/ensureConfigHome 首次写入新目录之前执行，
   // 避免新目录固化出非 auto 形态后迁移永久搁浅）
   await migrateLegacyDirs()
   // 存量密钥迁移（v3 T4）：把 models.json / providers.json 里的明文（含 ENC: 密文）key

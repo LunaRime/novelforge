@@ -20,7 +20,7 @@ export function registerUpdateDirtyProbe(probe: () => boolean): () => void {
 /** 只自动提交具有明确草稿 ID 和正文快照的 SQLite 页签。 */
 function isFlushableDraft(tab: EditorTab): tab is EditorTab & { filePath: string; content: string } {
   if (tab.type !== 'chapter' || typeof tab.content !== 'string' || tab.inlineSession) return false
-  const match = /^vela:\/\/draft\/([1-9]\d*)$/.exec(tab.filePath ?? '')
+  const match = /^(?:vela|doc):\/\/draft\/([1-9]\d*)$/.exec(tab.filePath ?? '')
   return Boolean(match && Number.isSafeInteger(Number(match[1])))
 }
 

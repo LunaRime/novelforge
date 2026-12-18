@@ -21,7 +21,7 @@ const TASK = {
 beforeEach(() => {
   registerBuiltinTools()
   useProjectStore.setState({ currentProject: null })
-  Object.defineProperty(window, 'novelforgeAPI', {
+  Object.defineProperty(window, 'desktopAPI', {
     value: {
       invoke: vi.fn(async (ch: string, file?: string) => {
         if (ch === 'memory:list') return [{ file: 'book-state.md', kind: 'book', loadMode: 'resident', brief: '主角是苏晚晴', stale: false, mtime: 1 }]
@@ -67,7 +67,7 @@ describe('buildSubAgentPrompt（scoped 装配）', () => {
   })
 
   it('记忆读盘失败：装配照常（不抛，只是没有记忆段）', async () => {
-    const invokeMock = window.novelforgeAPI.invoke as ReturnType<typeof vi.fn>
+    const invokeMock = window.desktopAPI.invoke as ReturnType<typeof vi.fn>
     invokeMock.mockRejectedValue(new Error('no project'))
     const p = await buildSubAgentPrompt(TASK)
     expect(p).toContain('查玉佩伏笔')

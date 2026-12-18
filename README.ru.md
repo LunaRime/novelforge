@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="build/icon.png" width="88" height="88" alt="Значок приложения NovelForge">
+<img src="build/icon.png" width="88" height="88" alt="Значок приложения Threadwren">
 
-# NovelForge
+# Threadwren
+
+Ранее Threadwren назывался NovelForge. Для совместимости с установленными версиями на время перехода сохраняются прежние имена файлов и канал обновлений.
 
 **Открытое настольное приложение для работы над романами со встроенным ИИ.**
 
@@ -18,7 +20,7 @@
 
 </div>
 
-![Рабочая область NovelForge с деревом проекта, рукописью и помощником](site/assets/workbench.png)
+![Рабочая область Threadwren с деревом проекта, рукописью и помощником](site/assets/workbench.png)
 
 ## Быстрый старт
 
@@ -26,7 +28,7 @@
 
 ### Создание и открытие проекта
 
-[![Обложка видеоурока с экраном приветствия и рабочей областью NovelForge](site/media/quickstart.webp)](https://lunarime.github.io/novelforge/media/quickstart.webm)
+[![Обложка видеоурока с экраном приветствия и рабочей областью Threadwren](site/media/quickstart.webp)](https://lunarime.github.io/novelforge/media/quickstart.webm)
 
 На экране приветствия выберите **Новый проект**, введите название романа и укажите папку на компьютере. Чтобы продолжить работу над существующей книгой, выберите **Открыть проект** и укажите её папку. В боковой панели можно переключаться между настройками романа, планами глав, рукописью и базой знаний.
 
@@ -106,4 +108,4 @@ pnpm run build
 
 ## Лицензия и авторы
 
-NovelForge распространяется по лицензии [GPL-3.0](LICENSE). Проект основан на [Vela](https://github.com/heider-x/vela) от heider-x. Разработку и поддержку ведёт [LunaRime](https://github.com/LunaRime). Замечания и предложения можно оставить в [GitHub Issues](https://github.com/LunaRime/novelforge/issues).
+Threadwren распространяется по лицензии [GPL-3.0](LICENSE). Проект основан на [Vela](https://github.com/heider-x/vela) от heider-x. Разработку и поддержку ведёт [LunaRime](https://github.com/LunaRime). Замечания и предложения можно оставить в [GitHub Issues](https://github.com/LunaRime/novelforge/issues).

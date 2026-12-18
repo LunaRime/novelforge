@@ -221,7 +221,7 @@ describe('CharacterEditor — 角色视图联动', () => {
     const box = render()
     const chapter = box.querySelector<HTMLButtonElement>('.nf-character-chapter-list button')!
     act(() => { chapter.click() })
-    expect(openChapter).toHaveBeenCalledWith('vela://manuscript/31', t('chapter.label').replace('{n}', '3'))
+    expect(openChapter).toHaveBeenCalledWith('doc://manuscript/31', t('chapter.label').replace('{n}', '3'))
 
     const related = box.querySelector<HTMLButtonElement>('button.nf-character-relation-target')!
     act(() => { related.click() })

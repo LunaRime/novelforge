@@ -22,7 +22,7 @@ function withSampleLogs(Story: React.ComponentType) {
 }
 
 const meta = {
-  title: 'NovelForge Panels/LogsView',
+  title: 'Threadwren Panels/LogsView',
   component: LogsView,
   tags: ['autodocs'],
   parameters: {

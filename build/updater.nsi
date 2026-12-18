@@ -1,7 +1,7 @@
 ; 独立更新器：旧应用退出后监督静默 NSIS 安装，并重新启动新版。
 ; UPDATER_OUT 和 UPDATER_ICON 由构建脚本传入，生成物不提交。
 Unicode true
-Name "NovelForge"
+Name "Threadwren"
 OutFile "${UPDATER_OUT}"
 Icon "${UPDATER_ICON}"
 RequestExecutionLevel user
@@ -26,14 +26,14 @@ LoadLanguageFile "${NSISDIR}\Contrib\Language files\English.nlf"
 LoadLanguageFile "${NSISDIR}\Contrib\Language files\Russian.nlf"
 
 LangString ErrParams 2052 "更新参数无效，请在应用中重新下载。"
-LangString ErrParams 1033 "Invalid update request. Download the update again in NovelForge."
-LangString ErrParams 1049 "Неверный запрос обновления. Загрузите обновление снова в NovelForge."
-LangString UpdateTitle ${LANG_SIMPCHINESE} "NovelForge 正在更新"
-LangString UpdateTitle ${LANG_ENGLISH} "Updating NovelForge"
-LangString UpdateTitle ${LANG_RUSSIAN} "Обновление NovelForge"
+LangString ErrParams 1033 "Invalid update request. Download the update again in Threadwren."
+LangString ErrParams 1049 "Неверный запрос обновления. Загрузите обновление снова в Threadwren."
+LangString UpdateTitle ${LANG_SIMPCHINESE} "Threadwren 正在更新"
+LangString UpdateTitle ${LANG_ENGLISH} "Updating Threadwren"
+LangString UpdateTitle ${LANG_RUSSIAN} "Обновление Threadwren"
 LangString ErrOldProcess ${LANG_SIMPCHINESE} "旧版程序未能退出，更新已停止。"
-LangString ErrOldProcess ${LANG_ENGLISH} "NovelForge did not close. The update has stopped."
-LangString ErrOldProcess ${LANG_RUSSIAN} "NovelForge не закрылся. Обновление остановлено."
+LangString ErrOldProcess ${LANG_ENGLISH} "Threadwren did not close. The update has stopped."
+LangString ErrOldProcess ${LANG_RUSSIAN} "Threadwren не закрылся. Обновление остановлено."
 LangString ErrMissing ${LANG_SIMPCHINESE} "已下载的安装包不存在，请重新下载。"
 LangString ErrMissing ${LANG_ENGLISH} "The downloaded installer is missing. Download it again."
 LangString ErrMissing ${LANG_RUSSIAN} "Загруженный установщик не найден. Загрузите его снова."

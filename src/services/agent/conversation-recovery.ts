@@ -4,7 +4,7 @@
  * 恢复不是重放是净化：崩溃残片（半截 tool_call / 思维链 / 空白占位 / 孤立标签）在恢复时清理；
  * 正常路径零改动（净化只命中残片形态，未发现残片时逐字返回原内容）。
  *
- * NovelForge 形态裁决（2026-08-29，C4 report 记录）：
+ * Threadwren 形态裁决（2026-08-29，C4 report 记录）：
  * - tool_call 配对判定：NF 的 tool_call 是 agent-engine ReAct 协议的 <tool_call> 纯文本块，
  *   归档写入链（agent-store onTextChunk/onDone 全量清洗）保证正常归档不含任何 tool 标签——
  *   **assistant** 消息恢复时出现的完整/断裂 tool_call/tool_result 文本 = 崩溃或旧版残留，文本级清理。

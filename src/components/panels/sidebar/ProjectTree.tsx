@@ -148,7 +148,7 @@ export default function ProjectTree() {
     .filter(Boolean)
     .sort((a, b) => a!.chapterNumber - b!.chapterNumber)
     .map(draft => ({
-      path: `vela://manuscript/${draft!.id}`, // 诸如 vela://manuscript/42
+      path: `doc://manuscript/${draft!.id}`, // 诸如 doc://manuscript/42
       name: `chapter_${draft!.chapterNumber}.md`, // 提供格式化的伪文件名供组件适配解析
       isDir: false,
     })) as Array<{ path: string; name: string; isDir: boolean }>

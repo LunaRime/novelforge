@@ -28,7 +28,7 @@ ipc.invoke('config:set-locale', getCurrentLocale()).catch(() => {})
 
 // ===== 启动计时：诊断初始化瓶颈 =====
 const T0 = performance.now()
-const T_HTML = window.__VELA_HTML_READY as number | undefined
+const T_HTML = window.__APP_HTML_READY as number | undefined
 if (T_HTML) {
   const elapsed = (T0 - T_HTML).toFixed(0)
   console.log(`[Startup] HTML→JS 模块加载耗时: ${elapsed}ms`)
@@ -37,8 +37,8 @@ if (T_HTML) {
 
 declare global {
   interface Window {
-    __VELA_HTML_READY?: number
-    __vela_hasDirtyTabs?: () => boolean
+    __APP_HTML_READY?: number
+    __editorHasDirtyTabs?: () => boolean
     /** 隔离实例身份（CLI 注入；CDP 客户端用它确认没有连到外部 Chrome/另一实例） */
     __velaDevInstanceId?: string
     /** CLI/自动化远程打开开发者控制台 */
@@ -53,7 +53,7 @@ if (isolatedInstanceId) window.__velaDevInstanceId = isolatedInstanceId
 // 暴露给主进程的关闭前检查（主进程 window.on('close') 通过 executeJavaScript 调用）
 // #34 块 D：纳入角色卡未保存编辑（此前只查编辑器 Tab——角色 dirty 从不传播，
 // 关闭应用/切项目时未保存的角色设定静默丢失）
-window.__vela_hasDirtyTabs = () => {
+window.__editorHasDirtyTabs = () => {
   try {
     const hasDirtyTab = useEditorStore.getState().tabs.some(t => t.dirty)
     const hasDirtyCharacters = useCharacterStore.getState().dirty

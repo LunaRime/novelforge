@@ -27,7 +27,7 @@ export function migrateConversationSchema(db: DatabaseSync): void {
 
     // 只初始化空库或本模块已标记的库，保留其他 SQLite 文件和未来版本。
     if (applicationId !== APPLICATION_ID && !(applicationId === 0 && version === 0 && empty)) {
-      throw new Error('Not a NovelForge conversation database')
+      throw new Error('Not a Threadwren conversation database')
     }
     if (version < 0 || version > CONVERSATION_SCHEMA_VERSION) throw new Error('Unsupported conversation schema version')
     // 首建和升级走同一路径。版本声明与所有变更一起提交，失败后保持原版本。

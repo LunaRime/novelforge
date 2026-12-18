@@ -1,3 +1,4 @@
+import { PROJECT_DATABASE_FILE } from '../../src/shared/project-paths'
 /**
  * 开发者控制台 — 性能快照（主进程 + 项目 DB + 日志）。
  *
@@ -8,7 +9,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { getCurrentProjectPath } from '../database'
-import { getProjectDataDir, NOVELFORGE_HOME } from '../utils/config-utils'
+import { getProjectDataDir, APP_CONFIG_HOME } from '../utils/config-utils'
 import type { DevPerfSnapshot } from '../../src/shared/ipc-channels'
 
 const loopDelay = monitorEventLoopDelay({ resolution: 20 })
@@ -65,7 +66,7 @@ async function scanLogs(dir: string) {
 function readLogs(force: boolean) {
   if (scanning) return scanning
   if (!force && cached && Date.now() - cached.sampledAt < 30_000) return cached
-  scanning = scanLogs(path.join(NOVELFORGE_HOME, 'logs'))
+  scanning = scanLogs(path.join(APP_CONFIG_HOME, 'logs'))
     .then(result => { cached = result; return result })
     .finally(() => { scanning = undefined })
   return scanning
@@ -81,7 +82,7 @@ export function getPerfSnapshot(force = false): Promise<DevPerfSnapshot> {
 async function collect(force: boolean): Promise<DevPerfSnapshot> {
   const memory = process.memoryUsage()
   const projectPath = getCurrentProjectPath()
-  const dbFile = projectPath ? path.join(getProjectDataDir(projectPath), 'vela.db') : ''
+  const dbFile = projectPath ? path.join(getProjectDataDir(projectPath), PROJECT_DATABASE_FILE) : ''
   const [logs, size, walSize] = await Promise.all([
     readLogs(force), dbFile ? safeStat(dbFile) : 0, dbFile ? safeStat(dbFile + '-wal') : 0,
   ])

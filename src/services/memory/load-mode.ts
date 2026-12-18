@@ -1,3 +1,4 @@
+import { canonicalDocumentLocator } from '../../shared/document-locator'
 /**
  * 记忆加载方式（C 档第一轮）：写回链路 + 编辑器守卫 + 常驻合计。
  *
@@ -6,7 +7,7 @@
  * 否则用户随后保存会用旧 frontmatter 覆盖刚写入的 load_mode（静默丢失）。
  */
 import { ipc } from '../ipc-client'
-import { VELA } from '../vela-protocol'
+import { DOCUMENT_URI } from '../document-uri'
 import { useEditorStore } from '../../stores/editor-store'
 import { parseMemoryFile, setLoadModeFrontmatter } from './memory-codec'
 import type { MemoryFileMeta } from './memory-codec'
@@ -18,8 +19,8 @@ export type LoadModeChangeResult =
   | { ok: false; reason: 'dirty' | 'openInEditor' | 'readFailed' | 'writeFailed' }
 
 export async function changeMemoryLoadMode(file: string, mode: MemoryLoadMode): Promise<LoadModeChangeResult> {
-  const tabId = `${VELA.MEMORY}${file}`
-  const tab = useEditorStore.getState().tabs.find(t => t.id === tabId || t.filePath === tabId)
+  const tabId = `${DOCUMENT_URI.MEMORY}${file}`
+  const tab = useEditorStore.getState().tabs.find(t => canonicalDocumentLocator(t.id) === tabId || (t.filePath && canonicalDocumentLocator(t.filePath) === tabId))
   // 编辑器是唯一编辑面（2026-09-19 真机反馈定案）：只要该文件在编辑器里开着，就不动磁盘 ——
   // 两个写入方（编辑器缓冲 / 本函数）必然互相覆盖。脏 → 先保存；干净 → 先关标签页。
   // ⚠️ 刻意**不**同步编辑器缓冲：CodeMirror 的外部内容回显会经 onChange → updateTabContent

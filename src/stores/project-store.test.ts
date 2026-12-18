@@ -75,6 +75,24 @@ describe('SQLite 正文标签恢复', () => {
     })
   })
 
+  it('从旧键恢复两种地址，去重并保留原始记录，关闭后不复活旧标签', async () => {
+    const key = 'novelforge:sqlite-draft-tabs:' + other.path
+    const original = JSON.stringify({
+      tabs: ['vela://draft/7', 'doc://draft/7', 'vela://manuscript/8'].map(locator => ({ locator, name: '旧稿', pinned: false })),
+      activeLocator: 'vela://draft/7',
+    })
+    localStorage.setItem(key, original)
+    expect(await openProject(other.path)).toBe(true)
+    const editor = useEditorStore.getState()
+    expect(editor.tabs.map(t => t.filePath)).toEqual(['doc://draft/7', 'doc://manuscript/8'])
+    expect(editor.activeTabId).toBe('doc:7')
+    for (const tab of editor.tabs) editor.closeTab(tab.id)
+    expect(localStorage.getItem(key)).toBe(original)
+    expect(await openProject(BASE.path)).toBe(true)
+    expect(await openProject(other.path)).toBe(true)
+    expect(useEditorStore.getState().tabs).toEqual([])
+  })
+
   it('按作品恢复 SQLite 正文的顺序、选中项和固定状态，正文重新读库', async () => {
     const editor = useEditorStore.getState()
     editor.openFile({ id: 'doc:7', type: 'chapter', filePath: 'vela://draft/7', name: '原稿', content: '未保存的修改', dirty: true })
@@ -90,7 +108,7 @@ describe('SQLite 正文标签恢复', () => {
     expect(await openProject(BASE.path)).toBe(true)
     expect(useEditorStore.getState().tabs).toEqual([
       expect.objectContaining({ id: 'doc:7', name: '原稿', content: '已保存:/test:7' }),
-      expect.objectContaining({ id: 'vela://manuscript/8', name: '定稿', content: '已保存:/test:8', pinned: true }),
+      expect.objectContaining({ id: 'doc://manuscript/8', name: '定稿', content: '已保存:/test:8', pinned: true }),
     ])
     expect(useEditorStore.getState().tabs[0].dirty).toBeFalsy()
     expect(useEditorStore.getState().tabs[0].inlineSession).toBeUndefined()

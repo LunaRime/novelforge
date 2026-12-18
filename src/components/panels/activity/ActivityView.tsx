@@ -88,7 +88,7 @@ export default function ActivityView() {
   const handleGenerateReport = async () => {
     if (!data) return
     try {
-      const outPath = await ipc.invoke('dialog:save-file', { defaultName: `NovelForge-Yearly-Report-${viewYear}.png` })
+      const outPath = await ipc.invoke('dialog:save-file', { defaultName: `Threadwren-Yearly-Report-${viewYear}.png` })
       if (!outPath) return
       const summary = buildYearlySummary(data.days, viewYear)
       const html = buildYearlyReportHTML(summary, getCurrentLocale())

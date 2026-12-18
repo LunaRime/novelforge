@@ -241,7 +241,7 @@ function ArchitectureOverviewContent({ source, genre }: { source: ArchitectureSc
         )}
         <ArchitectureDocumentList documents={documents} loading={loading} extracting={extracting}
           onOpen={(key, label) => void openArchFile(key, label)}
-          onCopy={key => { void navigator.clipboard.writeText(`vela://core/${key}`).catch(() => {}) }}
+          onCopy={key => { void navigator.clipboard.writeText(`doc://core/${key}`).catch(() => {}) }}
           onExtract={() => void handleExtractCharacters()} />
       </div>
 

@@ -1,5 +1,5 @@
 /**
- * NovelForge IPC 频道定义 — 渲染进程与主进程的类型安全通信契约
+ * Threadwren IPC 频道定义 — 渲染进程与主进程的类型安全通信契约
  * 所有 IPC 调用都通过此文件定义频道名和参数/返回值类型
  */
 import type { LLMProtocol } from './llm-protocols'
@@ -542,7 +542,7 @@ export interface FileChannels {
   },
   /**
    * 工作流任务输出落盘（M2，CC 对比 §三.4）——渲染层在既有 100ms 共享 flush 点把步骤流式
-   * 文本镜像到 `{NOVELFORGE_HOME}/workflow-output/<runId>/<stepIndex>.txt`（补充通道，双轨）。
+   * 文本镜像到 `{APP_CONFIG_HOME}/workflow-output/<runId>/<stepIndex>.txt`（补充通道，双轨）。
    * 主进程 open 'w'（截断）+ 显式字节偏移追加；同 key 串行队列保证字节序。
    */
   'fs:workflow-output-append': {

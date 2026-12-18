@@ -14,7 +14,7 @@ import { computeTextStats } from '../../text-stats'
 import { captureDraftWorkflowSource } from '../../draft-index'
 import { workflowStepOperationId } from '../workflow-draft-receipt'
 import { useProjectStore } from '../../../stores/project-store'
-import { draftUri } from '../../vela-protocol'
+import { draftUri } from '../../document-uri'
 
 /** 终审 Agent systemRole：只审不改，输出可执行的修改建议 */
 const getReviewerSystem = (): string => t('prompt.selfReview.reviewerSystem')

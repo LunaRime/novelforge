@@ -9,7 +9,7 @@ import type { RuntimeEvent } from '../../core'
  * 4. 在同一请求中分段执行，依据回执、进展和显式预算决定是否续行
  *
  * 参考 Claude Code 的 query.ts 和 QueryEngine 设计，
- * 但简化为 NovelForge 的 Electron + React 架构。
+ * 但简化为 Threadwren 的 Electron + React 架构。
  */
 
 import { t } from '../../shared/locale'

@@ -8,7 +8,7 @@
  * 旧行为：行点击 setOpen(true) + memory:read → 在侧栏内联展开 max-h-40 / 0.65rem 的
  * <pre>（编辑态是同样窄小的 textarea），编辑器侧没有任何入口。
  * 新契约：侧栏只做导航（列表 + kind 徽标 + stale 徽标 + 重建 + 删除 + 刷新），
- * 行点击把记忆文件作为编辑器标签页打开（type='memory'，filePath='vela://memory/<file>'），
+ * 行点击把记忆文件作为编辑器标签页打开（type='memory'，filePath='doc://memory/<file>'），
  * 内容在编辑区全宽渲染；AI 面板复用同一个 MemoryList，行为一致。
  */
 import { describe, it, expect, beforeEach, beforeAll, vi } from 'vitest'
@@ -69,13 +69,13 @@ describe('MemoryGroup — 侧栏记忆导航（点击开编辑器标签页）', 
       if (ch === 'memory:write' || ch === 'memory:delete' || ch === 'memory:mark-stale') return { success: true }
       return null
     })
-    Object.defineProperty(window, 'novelforgeAPI', {
+    Object.defineProperty(window, 'desktopAPI', {
       value: { invoke, on: () => () => {}, once: () => {}, send: () => {}, setZoomLevel: () => {}, setZoomFactor: () => {}, getZoomLevel: () => 0 },
       configurable: true,
     })
   })
 
-  it('行点击 → 以 vela://memory/<file> 打开编辑器标签页（type=memory，内容来自 memory:read）', async () => {
+  it('行点击 → 以 doc://memory/<file> 打开编辑器标签页（type=memory，内容来自 memory:read）', async () => {
     const { container, root } = render(<MemoryGroup projectPath="/mock/proj" />)
     await act(async () => { await new Promise(r => setTimeout(r, 10)) })
     expect(container.textContent).toContain('chapters-1-3.md')
@@ -86,13 +86,13 @@ describe('MemoryGroup — 侧栏记忆导航（点击开编辑器标签页）', 
     const st = useEditorStore.getState()
     expect(st.tabs).toHaveLength(1)
     expect(st.tabs[0]).toMatchObject({
-      id: 'vela://memory/chapters-1-3.md',
+      id: 'doc://memory/chapters-1-3.md',
       name: 'chapters-1-3.md',
       type: 'memory',
-      filePath: 'vela://memory/chapters-1-3.md',
+      filePath: 'doc://memory/chapters-1-3.md',
     })
     expect(st.tabs[0].content).toBe(CHAPTERS_BODY)
-    expect(st.activeTabId).toBe('vela://memory/chapters-1-3.md')
+    expect(st.activeTabId).toBe('doc://memory/chapters-1-3.md')
     expect(invoke).toHaveBeenCalledWith('memory:read', 'chapters-1-3.md')
     act(() => { root.unmount() })
   })
@@ -128,7 +128,7 @@ describe('MemoryGroup — 侧栏记忆导航（点击开编辑器标签页）', 
     await act(async () => { await new Promise(r => setTimeout(r, 10)) })
     const st = useEditorStore.getState()
     expect(st.tabs).toHaveLength(1)
-    expect(st.tabs[0]).toMatchObject({ type: 'memory', filePath: 'vela://memory/chapters-1-3.md' })
+    expect(st.tabs[0]).toMatchObject({ type: 'memory', filePath: 'doc://memory/chapters-1-3.md' })
     act(() => { root.unmount() })
   })
 
@@ -208,9 +208,9 @@ describe('MemoryGroup — 侧栏记忆导航（点击开编辑器标签页）', 
     const st = useEditorStore.getState()
     expect(st.tabs).toHaveLength(1)
     expect(st.tabs[0]).toMatchObject({
-      id: 'vela://memory/book-state.md',
+      id: 'doc://memory/book-state.md',
       type: 'memory',
-      filePath: 'vela://memory/book-state.md',
+      filePath: 'doc://memory/book-state.md',
     })
     // 编辑器成为唯一编辑面：列表内不再有行内查看/编辑控件
     expect(container.querySelector('pre')).toBeNull()

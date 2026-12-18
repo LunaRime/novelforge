@@ -116,7 +116,7 @@ function assertId(id: number): void {
 }
 
 export function draftIdFromPath(filePath: string): number {
-  const match = /^vela:\/\/(?:draft|manuscript)\/(\d+)$/.exec(filePath)
+  const match = /^(?:vela|doc):\/\/(?:draft|manuscript)\/(\d+)$/.exec(filePath)
   const id = match ? Number(match[1]) : NaN
   assertId(id)
   return id

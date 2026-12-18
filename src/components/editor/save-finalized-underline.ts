@@ -1,7 +1,7 @@
 import { captureDraftProject, draftIdFromPath } from '../../services/draft-index'
 import { ipc } from '../../services/ipc-client'
 import { renderLog } from '../../services/render-logger'
-import { VELA } from '../../services/vela-protocol'
+import { DOCUMENT_URI } from '../../services/document-uri'
 import { t } from '../../shared/locale'
 import { useDraftStore } from '../../stores/draft-store'
 import { useEditorStore } from '../../stores/editor-store'
@@ -29,7 +29,7 @@ export async function saveFinalizedUnderline(filePath: string, projectSession: n
     const editor = useEditorStore.getState()
     for (const tab of editor.tabs) {
       if (!tab.dirty && tab.content === expectedContent &&
-          (tab.docId === draftId || tab.filePath === `${VELA.DRAFT}${draftId}` || tab.filePath === `${VELA.MANUSCRIPT}${draftId}`)) {
+          (tab.docId === draftId || tab.filePath === `${DOCUMENT_URI.DRAFT}${draftId}` || tab.filePath === `${DOCUMENT_URI.MANUSCRIPT}${draftId}`)) {
         editor.syncTabContent(tab.id, content)
       }
     }

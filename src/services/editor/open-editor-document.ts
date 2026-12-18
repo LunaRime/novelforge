@@ -1,8 +1,9 @@
+import { canonicalDocumentLocator } from '../../shared/document-locator'
 import { openEditorDocument, type EditorOpenPort, type EditorOpenRequest, type OpenedEditorDocument } from '../../core'
 import { useProjectStore } from '../../stores/project-store'
 import { useEditorStore } from '../../stores/editor-store'
 import { ipc } from '../ipc-client'
-import { CORE_FIELD_MAP, VELA, draftUri } from '../vela-protocol'
+import { CORE_FIELD_MAP, DOCUMENT_URI, draftUri } from '../document-uri'
 import { t } from '../../shared/locale'
 
 const readFailure = () => new Error(t('tool.readFileFailed'))
@@ -55,11 +56,12 @@ export function createRendererEditorOpenPort(): EditorOpenPort {
 
 export async function readDocument(locator: string, assertCurrent: () => void): Promise<string> {
   assertCurrent()
-  if (locator.startsWith('vela://')) {
+  locator = canonicalDocumentLocator(locator)
+  if (locator.startsWith('doc://') || locator.startsWith('vela://')) {
     const { currentProject, loading } = useProjectStore.getState()
     if (!currentProject || loading) throw new Error(t('error.noProject'))
   }
-  const match = /^vela:\/\/(draft|manuscript|revision|review)\/([1-9]\d*)$/.exec(locator)
+  const match = /^(?:vela|doc):\/\/(draft|manuscript|revision|review)\/([1-9]\d*)$/.exec(locator)
   if (match) {
     const id = Number(match[2])
     if (!Number.isSafeInteger(id)) throw readFailure()
@@ -71,8 +73,8 @@ export async function readDocument(locator: string, assertCurrent: () => void): 
     if (!result || typeof result.content !== 'string') throw readFailure()
     return result.content
   }
-  if (locator.startsWith(VELA.CORE)) {
-    const field = CORE_FIELD_MAP[locator.slice(VELA.CORE.length)]
+  if (locator.startsWith(DOCUMENT_URI.CORE)) {
+    const field = CORE_FIELD_MAP[locator.slice(DOCUMENT_URI.CORE.length)]
     if (!field) throw readFailure()
     const data = await ipc.invoke('db:project-core-get')
     assertCurrent()
@@ -82,13 +84,13 @@ export async function readDocument(locator: string, assertCurrent: () => void): 
     if (typeof content !== 'string') throw readFailure()
     return content
   }
-  if (locator.startsWith(VELA.MEMORY)) {
-    const content = await ipc.invoke('memory:read', locator.slice(VELA.MEMORY.length))
+  if (locator.startsWith(DOCUMENT_URI.MEMORY)) {
+    const content = await ipc.invoke('memory:read', locator.slice(DOCUMENT_URI.MEMORY.length))
     assertCurrent()
     if (typeof content !== 'string') throw readFailure()
     return content
   }
-  if (locator.startsWith('vela://')) throw readFailure()
+  if (locator.startsWith('doc://') || locator.startsWith('vela://')) throw readFailure()
   const result = await ipc.invoke('fs:read-file', locator)
   assertCurrent()
   if (!result.success || typeof result.content !== 'string') throw new Error(result.error ?? t('tool.readFileFailed'))

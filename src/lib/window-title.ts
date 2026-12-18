@@ -16,7 +16,7 @@
 import { t } from '../shared/locale'
 
 /** 品牌短名：品牌标识不翻译，与顶栏/状态栏一致地写字面量 */
-const BRAND = 'NovelForge'
+const BRAND = 'Threadwren'
 
 /**
  * 写窗口标题。

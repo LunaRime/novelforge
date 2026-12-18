@@ -114,7 +114,7 @@ describe('write_file 数据目录保护（I-1 修复回归矩阵）', () => {
 })
 
 describe('write_file chapter writes use workflow', () => {
-  it.each(['vela://draft/9', 'chapters/0001.md', './chapters/0001.md', 'x/../chapters/0001.md', 'x\\..\\Chapters\\0001.md', 'doc://chapter/ch_12345678'])('rejects %s before any IPC', async (filePath) => {
+  it.each(['vela://draft/9', 'doc://draft/9', 'chapters/0001.md', './chapters/0001.md', 'x/../chapters/0001.md', 'x\\..\\Chapters\\0001.md', 'doc://chapter/ch_12345678'])('rejects %s before any IPC', async (filePath) => {
     const result = await writeFileTool.execute({ file_path: filePath, content: 'new' })
     expect(result.success).toBe(false)
     expect(result.error).toContain('start_workflow')

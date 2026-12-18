@@ -12,7 +12,7 @@ import {
 import { Button } from '../components/ui/Button'
 
 const meta = {
-  title: 'NovelForge UI/Dialog',
+  title: 'Threadwren UI/Dialog',
   component: Dialog,
   tags: ['autodocs'],
   parameters: {

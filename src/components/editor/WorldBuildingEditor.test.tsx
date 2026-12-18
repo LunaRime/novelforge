@@ -125,7 +125,7 @@ describe('architecture overview application view', () => {
     expect(host.textContent).not.toContain('common.loadFailed')
   })
   it('opening an existing dirty architecture tab preserves unsaved content', async () => {
-    const filePath = 'vela://core/premise'
+    const filePath = 'doc://core/premise'
     useEditorStore.getState().openFile({ id: filePath, filePath, type: 'arch-file', name: 'Premise', content: 'unsaved', dirty: true })
     await mount()
     const navigation = card('arch.premiseFileDesc').querySelector<HTMLButtonElement>('button[aria-label]')

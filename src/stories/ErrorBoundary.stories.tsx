@@ -10,7 +10,7 @@ function BrokenComponent({ throws }: { throws?: boolean }) {
 }
 
 const meta = {
-  title: 'NovelForge UI/ErrorBoundary',
+  title: 'Threadwren UI/ErrorBoundary',
   component: ErrorBoundary,
   tags: ['autodocs'],
   argTypes: {

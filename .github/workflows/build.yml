@@ -124,7 +124,7 @@ jobs:
         echo "✅ CI smoke check 通过"
 
   # ===== Release 构建（tag push 或手动重建已有 tag，Ubuntu 环境） =====
-  # 本 job 只产出 GitHub Actions artifact（NovelForge-linux-<tag>），**不写入 GitHub Release 资产**——
+  # 本 job 只产出 GitHub Actions artifact（Threadwren-linux-<tag>），**不写入 GitHub Release 资产**——
   # 正式发布走本地 Windows 构建 + gh release create（见 novelforge-release）。
   release:
     if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.linux_tag) || (startsWith(github.ref, 'refs/tags/v') && success())) }}
@@ -180,6 +180,6 @@ jobs:
     - name: Upload artifact
       uses: actions/upload-artifact@v4
       with:
-        name: NovelForge-linux-${{ inputs.linux_tag || github.ref_name }}
+        name: Threadwren-linux-${{ inputs.linux_tag || github.ref_name }}
         path: release/*/*.AppImage
         if-no-files-found: error

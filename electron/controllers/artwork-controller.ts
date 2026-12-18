@@ -25,8 +25,8 @@ async function documentFor(sender: number, scope: ArtScope, locator: string, cha
     return { branch: 'main', chapter, text: result.content }
   }
   currentSiteProject(scope)
-  if (!/^vela:\/\/draft\/[1-9]\d*$/.test(locator)) throw new Error('invalid')
-  const draft = DraftRepository.getFull(Number(locator.slice('vela://draft/'.length)))
+  if (!/^(?:vela|doc):\/\/draft\/[1-9]\d*$/.test(locator)) throw new Error('invalid')
+  const draft = DraftRepository.getFull(Number(locator.slice(locator.lastIndexOf('/') + 1)))
   if (!draft) throw new Error('invalid')
   return { branch: draft.branchId == null ? 'main' : String(draft.branchId), chapter: draft.chapterNumber, text: draft.content }
 }
@@ -135,7 +135,7 @@ async function command(sender: number, scope: ArtScope, cmd: ArtCommand): Promis
     } else if (cmd.op === 'export' || cmd.op === 'chapter') {
       const single = cmd.op === 'export'
       const suffix = single ? '.png' : '.zip'
-      const choice = await dialog.showSaveDialog({ defaultPath: 'NovelForge' + suffix })
+      const choice = await dialog.showSaveDialog({ defaultPath: 'Threadwren' + suffix })
       if (!choice.filePath || choice.canceled) throw new Error('cancel')
       if (!choice.filePath.toLowerCase().endsWith(suffix)) throw new Error('invalid')
       source.scope()

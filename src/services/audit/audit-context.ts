@@ -6,7 +6,7 @@
  */
 import { ipc } from '../ipc-client'
 import { buildBaselineFreqs, extractSettingNouns, runAllAudits, type AuditWhitelist } from './audits'
-import { DIR_VELA_INTERNAL } from '../../shared/project-paths'
+import { DIR_PROJECT_DATA } from '../../shared/project-paths'
 
 export interface AuditContext {
   /** 上一章结尾（衔接审计用，200 字） */
@@ -79,7 +79,7 @@ export async function collectAuditContext(chapterNumber: number): Promise<AuditC
       // L4 S8：该文件**在项目内**，本来就在白名单里（项目根），无需任何外部授权 ——
       // 改用普通 fs:read-file。原先靠渲染层自行登记 fs:grant-external-file 绕一圈，
       // 那条通道已删除（它是「渲染层可自报任意路径」的缺口所在）。
-      const wlRes = await ipc.invoke('fs:read-file', `${project.path}/${DIR_VELA_INTERNAL}/audit-whitelist.json`) as { success?: boolean; content?: string } | null
+      const wlRes = await ipc.invoke('fs:read-file', `${project.path}/${DIR_PROJECT_DATA}/audit-whitelist.json`) as { success?: boolean; content?: string } | null
       if (wlRes?.success && wlRes.content) {
         const parsed = JSON.parse(wlRes.content) as Record<string, unknown>
         ctx.whitelist = {

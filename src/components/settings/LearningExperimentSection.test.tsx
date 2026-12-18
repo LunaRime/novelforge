@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '../../shared/locale'
+import { toast } from '../ui/Toast'
 import LearningExperimentSection from './LearningExperimentSection'
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }))
 vi.mock('../../services/ipc-client', () => ({ ipc: { invoke } }))
+
+// 真实 Toast 会另建常驻 React 根和延时器，超出本用例的挂载范围。只核对保存反馈。
+vi.mock('../ui/Toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 const initial = {
   version: 1, localExperience: true, automaticExperienceActivation: false,
@@ -14,7 +18,8 @@ const initial = {
 } as const
 
 beforeEach(() => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.clearAllMocks()
   invoke.mockReset().mockImplementation(async (channel: string, settings?: typeof initial) => {
     if (channel === 'config:get') return { compactionLearning: { enabled: true } }
     if (channel === 'learning-experiment:settings') return {
@@ -24,6 +29,8 @@ beforeEach(() => {
     return null
   })
 })
+
+afterEach(() => { vi.unstubAllGlobals() })
 
 async function mount() {
   const container = document.createElement('div')
@@ -62,6 +69,8 @@ describe('学习设置', () => {
     expect(invoke).toHaveBeenCalledWith('learning-experiment:settings', {
       ...initial, paidStrategy: true, dailyLimitUsdMicros: 25_000,
     }, initial)
+    expect(toast.success).toHaveBeenCalledWith(t('settings.compactionSaved'))
+    expect(toast.error).not.toHaveBeenCalled()
     expect(invoke.mock.calls.some(([channel]) => channel === 'learning-experiment:run')).toBe(false)
     unmount()
   })

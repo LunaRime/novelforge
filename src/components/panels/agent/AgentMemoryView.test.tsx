@@ -48,7 +48,7 @@ const resetView = () => {
 describe('AgentMemoryView 记忆查看器（AI 面板入口）', () => {
   beforeEach(() => {
     document.body.innerHTML = ''
-    Object.defineProperty(window, 'novelforgeAPI', {
+    Object.defineProperty(window, 'desktopAPI', {
       value: {
         invoke: vi.fn(async (ch: string) => {
           if (ch === 'memory:list') {
@@ -92,19 +92,19 @@ describe('AgentMemoryView 记忆查看器（AI 面板入口）', () => {
     const row = rowButtons[rowButtons.length - 1]!
     act(() => { row.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
     await act(async () => { await new Promise(r => setTimeout(r, 10)) })
-    const invoke = (window.novelforgeAPI.invoke as ReturnType<typeof vi.fn>)
+    const invoke = (window.desktopAPI.invoke as ReturnType<typeof vi.fn>)
     expect(invoke).toHaveBeenCalledWith('memory:read', 'book-state.md')
     // 内容在编辑器标签页打开（AI 面板不再行内展开）
     const st = useEditorStore.getState()
     expect(st.tabs).toHaveLength(1)
     expect(st.tabs[0]).toMatchObject({
-      id: 'vela://memory/book-state.md',
+      id: 'doc://memory/book-state.md',
       name: 'book-state.md',
       type: 'memory',
-      filePath: 'vela://memory/book-state.md',
+      filePath: 'doc://memory/book-state.md',
     })
     expect(st.tabs[0].content).toBe(MEMORY_CONTENT)
-    expect(st.activeTabId).toBe('vela://memory/book-state.md')
+    expect(st.activeTabId).toBe('doc://memory/book-state.md')
     // 面板内不再渲染记忆正文（无行内查看器）
     expect(container.querySelector('pre')).toBeNull()
     expect(container.textContent).not.toContain('记忆内容测试')
@@ -151,7 +151,7 @@ describe('AgentMemoryView 加载方式选择器 + 常驻总量（C 档第一轮�
       if (ch === 'memory:write') return { success: true }
       return null
     })
-    Object.defineProperty(window, 'novelforgeAPI', { value: { invoke }, configurable: true })
+    Object.defineProperty(window, 'desktopAPI', { value: { invoke }, configurable: true })
     openProject()
   })
 

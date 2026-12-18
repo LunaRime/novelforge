@@ -4,7 +4,7 @@ import { useDraftStore } from '../../stores/draft-store'
 import { useProjectStore } from '../../stores/project-store'
 import { draftIdFromPath } from '../draft-index'
 import { ipc } from '../ipc-client'
-import { VELA } from '../vela-protocol'
+import { DOCUMENT_URI } from '../document-uri'
 import { computeTextStats } from '../text-stats'
 import { t } from '../../shared/locale'
 
@@ -28,7 +28,7 @@ export async function mergeRendererRevision(request: RendererRevisionMerge): Pro
   let input: RevisionMergeInput
   try {
     if (!source) throw new Error(t('error.noProject'))
-    const revision = /^(?:vela:\/\/revision\/)?([1-9]\d*)$/.exec(request.revisionPath)
+    const revision = /^(?:(?:vela|doc):\/\/revision\/)?([1-9]\d*)$/.exec(request.revisionPath)
     const revisionId = revision ? Number(revision[1]) : NaN
     if (!Number.isSafeInteger(revisionId) || typeof request.expectedContent !== 'string') throw new Error(t('error.noBaseDraft'))
     input = { draftId: draftIdFromPath(request.draftPath), revisionId, chapterNumber: request.chapterNumber,
@@ -58,7 +58,7 @@ export async function mergeRendererRevision(request: RendererRevisionMerge): Pro
     const editor = useEditorStore.getState()
     for (const tab of editor.tabs) {
       if (tab !== submittedTabs.get(tab.id) || tab.dirty || tab.inlineSession || tab.type === 'diff') continue
-      if (tab.filePath === VELA.DRAFT + input.draftId || tab.filePath === VELA.MANUSCRIPT + input.draftId) {
+      if (tab.filePath === DOCUMENT_URI.DRAFT + input.draftId || tab.filePath === DOCUMENT_URI.MANUSCRIPT + input.draftId) {
         editor.syncTabContent(tab.id, input.content)
         editor.markTabSaved(tab.id)
       }

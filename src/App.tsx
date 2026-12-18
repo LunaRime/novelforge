@@ -108,7 +108,7 @@ export default function App() {
   }, [projectPath, writeToken])
   const readingMode = useLayoutStore(s => s.readingMode)
 
-  // 窗口标题 = 「项目名 — NovelForge」（无项目回落应用标题）。见 lib/window-title 的说明：
+  // 窗口标题 = 「项目名 — Threadwren」（无项目回落应用标题）。见 lib/window-title 的说明：
   // 我们是自绘顶栏，系统（任务栏 / Alt-Tab / Mission Control）看不到它，只认 document.title。
   useEffect(() => {
     setWindowTitle(currentProject?.name)

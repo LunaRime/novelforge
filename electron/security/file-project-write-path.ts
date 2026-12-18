@@ -1,3 +1,4 @@
+import { PROJECT_DATABASE_FILE } from '../../src/shared/project-paths'
 import fs from 'node:fs'
 import path from 'node:path'
 import { t } from '../../src/shared/locale'
@@ -6,7 +7,7 @@ import { t } from '../../src/shared/locale'
 export function isFileProjectDirectory(projectPath: string): boolean {
   const internal = path.join(projectPath, '.novelforge')
   const descriptor = fs.lstatSync(path.join(internal, 'file-editor.json'), { throwIfNoEntry: false })
-  const barrier = fs.lstatSync(path.join(internal, 'vela.db'), { throwIfNoEntry: false })
+  const barrier = fs.lstatSync(path.join(internal, PROJECT_DATABASE_FILE), { throwIfNoEntry: false })
   return Boolean(descriptor || barrier?.isDirectory())
 }
 

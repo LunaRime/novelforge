@@ -21,13 +21,14 @@
     "main": "dist-electron/main.js",
     "type": "commonjs"
   },
-  "productName": "NovelForge",
+  "productName": "Threadwren",
   "directories": {
     "output": "release/${version}"
   },
   // files 白名单 — electron-builder 按顺序评估，先排除后回加
   "files": [
     "dist/**/*",
+    "!archive/**",
     "dist-electron/**/*",
     "build/**/*",
     // 可执行更新器只作为 resources 独立文件分发，不再复制进 app.asar。
@@ -80,6 +81,8 @@
     "category": "public.app-category.productivity"
   },
   "win": {
+    // 已分发的独立更新器按固定文件名重启。过桥期仅更改显示名，沿用 EXE、卸载器和旧版本资产地址。
+    "executableName": "NovelForge",
     // 应用图标（exe 资源 + 桌面快捷方式/任务栏图标的来源）：
     // 必须由 electron-builder 通过 rcedit 注入——此前缺省 icon 且 signAndEditExecutable: false
     // 跳过了图标注入，安装后 exe/快捷方式保留 Electron 默认图标（安装向导图标正常，
@@ -95,7 +98,8 @@
     ]
   },
   "nsis": {
-    "artifactName": "${productName}-${version}-Installer/${productName}-${version}-Installer.${ext}",
+    "shortcutName": "Threadwren",
+    "artifactName": "NovelForge-${version}-Installer/NovelForge-${version}-Installer.${ext}",
     "oneClick": false,
     "perMachine": false,
     "allowToChangeInstallationDirectory": true,

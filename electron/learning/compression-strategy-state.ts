@@ -5,9 +5,9 @@ import {
 } from '../../src/services/agent/compression-strategy'
 import { resolveLearningExperimentSettings, type LearningExperimentRequest } from '../../src/shared/learning-experiments'
 import type { GlobalConfig } from '../../src/shared/ipc-channels'
-import { DEFAULT_GLOBAL_CONFIG, GLOBAL_CONFIG_PATH, NOVELFORGE_HOME, readJsonFile, writeJsonFile } from '../utils/config-utils'
+import { DEFAULT_GLOBAL_CONFIG, GLOBAL_CONFIG_PATH, APP_CONFIG_HOME, readJsonFile, writeJsonFile } from '../utils/config-utils'
 
-const STRATEGIES_PATH = join(NOVELFORGE_HOME, 'compression-strategies.json')
+const STRATEGIES_PATH = join(APP_CONFIG_HOME, 'compression-strategies.json')
 
 export function compressionStrategyState(update?: CompressionStrategyUpdate) {
   const existing = resolveCompressionStrategyStore(readJsonFile<unknown>(STRATEGIES_PATH, null))

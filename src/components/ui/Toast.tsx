@@ -1,6 +1,6 @@
 /* eslint-disable react-refresh/only-export-components */
 /**
- * NovelForge 全局 Toast 通知系统
+ * Threadwren 全局 Toast 通知系统
  *
  * 轻量、非阻塞的操作反馈（成功/错误/警告/信息/AI），支持带操作按钮的增强通知。
  * 关键错误请使用 alertError() — 见 Confirm.tsx。

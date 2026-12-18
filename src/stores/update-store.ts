@@ -48,7 +48,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   downloadProgress: null,
   error: null,
   currentVersion: '',
-  appName: 'NovelForge',
+  appName: 'Threadwren',
   loading: false,
 
   init: () => {
@@ -82,7 +82,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       if (!disposed) set({ currentVersion: result.currentVersion, appName: result.appName })
     }).catch(() => {
       // IPC 失败时回退到构建时注入的版本号（禁止硬编码）。
-      if (!disposed) set({ currentVersion: __APP_VERSION__, appName: 'NovelForge' })
+      if (!disposed) set({ currentVersion: __APP_VERSION__, appName: 'Threadwren' })
     })
 
     return () => {

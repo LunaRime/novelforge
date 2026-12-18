@@ -1,3 +1,4 @@
+import { PROJECT_DATABASE_FILE } from '../../src/shared/project-paths'
 /**
  * 开发者控制台 — 项目数据库只读检查器。
  *
@@ -17,7 +18,7 @@ import type { DevDbQueryResult, DevDbSchema, DevDbTable } from '../../src/shared
 function projectDbPath(): string | null {
   const project = getCurrentProjectPath()
   if (!project) return null
-  const file = path.join(getProjectDataDir(project), 'vela.db')
+  const file = path.join(getProjectDataDir(project), PROJECT_DATABASE_FILE)
   return fs.existsSync(file) ? file : null
 }
 

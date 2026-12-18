@@ -6,7 +6,7 @@ import { describe, it, expect } from 'vitest'
 import { isChapterWritePath, isProtectedRelativePath, resolveSafeRelativePath, validatePath } from './safe-path'
 
 describe('isChapterWritePath', () => {
-  it.each(['chapters', 'chapters/0001.md', 'x/../chapters/0001.md', 'x\\..\\Chapters\\0001.md', 'vela://draft/4', 'doc://chapter/ch_12345678'])('protects normalized chapter target %s', path => {
+  it.each(['chapters', 'chapters/0001.md', 'x/../chapters/0001.md', 'x\\..\\Chapters\\0001.md', 'vela://draft/4', 'doc://draft/4', 'doc://chapter/ch_12345678'])('protects normalized chapter target %s', path => {
     expect(isChapterWritePath(path)).toBe(true)
   })
   it.each(['chapters-notes/a.md', 'notes/chapters/a.md', 'chapters/../notes/a.md', 'notes.md'])('allows ordinary project file %s', path => {

@@ -175,7 +175,7 @@ export const logTexts = {
   'log.main.productionStart': { 'zh-CN': '生产模式启动', 'en-US': 'Production mode started', 'ru-RU': 'Запуск в производственном режиме' },
   'log.main.allWindowsClosed': { 'zh-CN': '所有窗口已关闭', 'en-US': 'All windows closed', 'ru-RU': 'Все окна закрыты' },
   'log.main.appQuitting': { 'zh-CN': '应用即将退出', 'en-US': 'App is about to quit', 'ru-RU': 'Приложение завершает работу' },
-  'log.main.startupDone': { 'zh-CN': 'NovelForge 启动完成 | 日志环境: {env}', 'en-US': 'NovelForge started | Log environment: {env}', 'ru-RU': 'NovelForge запущен | Среда журнала: {env}' },
+  'log.main.startupDone': { 'zh-CN': 'Threadwren 启动完成 | 日志环境: {env}', 'en-US': 'Threadwren started | Log environment: {env}', 'ru-RU': 'Threadwren запущен | Среда журнала: {env}' },
   'log.mcp.processExited': { 'zh-CN': '[{id}] 进程退出，code={code}', 'en-US': '[{id}] process exited, code={code}', 'ru-RU': '[{id}] процесс завершён, code={code}' },
   'log.projectCore.dbNotConnected': { 'zh-CN': '数据库未连接，无法保存配置', 'en-US': 'Database not connected; config could not be saved', 'ru-RU': 'База данных не подключена; конфигурацию не удалось сохранить' },
   'log.projectCore.archiveSetFailed': { 'zh-CN': 'setArchiveField({key}) 失败: {err}', 'en-US': 'setArchiveField({key}) failed: {err}', 'ru-RU': 'setArchiveField({key}) не выполнено: {err}' },

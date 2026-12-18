@@ -9,7 +9,7 @@ import { learningModelPrices } from '../../src/shared/model-prices'
 import type { GlobalConfig } from '../../src/shared/ipc-channels'
 import { getModelConfig } from '../controllers/llm-controller'
 import { LLMFactory } from '../llm/llm-factory'
-import { DEFAULT_GLOBAL_CONFIG, GLOBAL_CONFIG_PATH, NOVELFORGE_HOME, readJsonFile, writeJsonFile } from '../utils/config-utils'
+import { DEFAULT_GLOBAL_CONFIG, GLOBAL_CONFIG_PATH, APP_CONFIG_HOME, readJsonFile, writeJsonFile } from '../utils/config-utils'
 import { llmConcurrencyController } from '../utils/concurrency-controller'
 import { isLearningInstallPreparing, observeLearningInterrupt } from './experiment-availability'
 import { LearningExperimentBudget } from './experiment-budget'
@@ -20,7 +20,7 @@ let powerSuspended = false
 
 function budget(): LearningExperimentBudget {
   if (!usageBudget) {
-    const database = new DatabaseSync(join(NOVELFORGE_HOME, 'learning-budget.db'))
+    const database = new DatabaseSync(join(APP_CONFIG_HOME, 'learning-budget.db'))
     try {
       usageBudget = new LearningExperimentBudget(database)
     } catch (error) {

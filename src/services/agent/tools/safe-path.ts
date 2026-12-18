@@ -81,7 +81,7 @@ export function isProtectedRelativePath(canonicalRelative: string): boolean {
 
 /** Chapter bodies must be changed through the chapter workflow, never generic file tools. */
 export function isChapterWritePath(path: string): boolean {
-  if (/^(?:vela:\/\/draft\/|doc:\/\/chapter\/)/i.test(path)) return true
+  if (/^(?:(?:vela|doc):\/\/draft\/|doc:\/\/chapter\/)/i.test(path)) return true
   const canonical = resolveSafeRelativePath(path)
   // Windows project paths are case insensitive; apply the same protection on every platform.
   return canonical?.split('/')[0].toLowerCase() === 'chapters'

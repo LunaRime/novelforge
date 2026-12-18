@@ -71,7 +71,7 @@ const OTHER_CARDS = [
 ]
 
 const meta = {
-  title: 'NovelForge Editors/CharacterEditor',
+  title: 'Threadwren Editors/CharacterEditor',
   component: CharacterEditor,
   tags: ['autodocs'],
   parameters: {

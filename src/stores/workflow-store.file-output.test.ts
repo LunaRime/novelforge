@@ -20,7 +20,7 @@ const tailFixture = new Map<string, { content: string; exists?: boolean }>()
 beforeEach(() => {
   invokeCalls.length = 0
   tailFixture.clear()
-  Object.defineProperty(window, 'novelforgeAPI', {
+  Object.defineProperty(window, 'desktopAPI', {
     value: {
       invoke: async (channel: string, ...args: unknown[]) => {
         invokeCalls.push({ channel, args })

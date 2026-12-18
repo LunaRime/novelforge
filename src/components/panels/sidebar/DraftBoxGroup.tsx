@@ -1,4 +1,4 @@
-import { draftUri } from '../../../services/vela-protocol'
+import { draftUri } from '../../../services/document-uri'
 /**
  * DraftBoxGroup — 草稿箱折叠组（含章节分组和单条草稿条目）
  */

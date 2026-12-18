@@ -16,7 +16,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { createRoot, type Root } from 'react-dom/client'
 import { act } from 'react'
 import EditorArea from './EditorArea'
-import { VELA } from '../../services/vela-protocol'
+import { DOCUMENT_URI } from '../../services/document-uri'
 import { stripStatusFrontmatter } from '../../services/memory/memory-codec'
 import { type EditorTab, useEditorStore } from '../../stores/editor-store'
 import { useMemoryStore } from '../../stores/memory-store'
@@ -26,7 +26,7 @@ import { t } from '../../shared/locale'
 import { globalEventBus } from '../../shared/event-bus'
 
 const FILE = 'chapters-1-3.md'
-const TAB_ID = `${VELA.MEMORY}${FILE}`
+const TAB_ID = `${DOCUMENT_URI.MEMORY}${FILE}`
 
 /** 合法内容 + status: stale（手动编辑后应不再视为 stale） */
 const VALID_STALE = '---\nrange: 1-3\nstatus: stale\n---\n\n## 第 1 章 · 开端\n- 关键事件：主角醒来\n'
@@ -102,7 +102,7 @@ describe('EditorArea — 记忆文件标签页', () => {
       if (ch === 'memory:write') { writeCalls.push([ch, ...args]); return { success: true } }
       return null
     })
-    Object.defineProperty(window, 'novelforgeAPI', {
+    Object.defineProperty(window, 'desktopAPI', {
       value: { invoke, on: () => () => {}, once: () => {}, send: () => {}, setZoomLevel: () => {}, setZoomFactor: () => {}, getZoomLevel: () => 0 },
       configurable: true,
     })

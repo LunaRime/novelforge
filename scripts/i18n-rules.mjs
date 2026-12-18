@@ -117,9 +117,9 @@ export function rules(rows, mergedKeys) {
       const text = ts.isTemplateExpression(value) ? [value.head.text, ...value.templateSpans.map(s => s.literal.text)].join(' ') : value.text.trim()
       if (!/\p{L}/u.test(text) || /^(?:https?:\/\/|(?:Ctrl|Alt|Cmd|Shift|⌘)\+|F\d{1,2}$)/i.test(text)) return
       const reuse = [...(byText.get(text) ?? [])].join(', ')
-      const technical = (text === 'text' && file.endsWith('/MarkdownContent.tsx')) || /^(?:NovelForge|WordPress|GitHub|JSON|URL|API|PNG|JPEG|PDF|ZIP|Markdown|Esc|Enter|Tab|Ctrl|Shift|PID|HTTP|SOCKS5|ZH|EN|RU|AI|ComfyUI|FLUX1\.1 \[pro\])$/i.test(text.trim())
-        || /^(?:v|K|B|ms|s|\/s|SHA-256|\.md|\.txt|NovelForge v|\/compact --restore|text-embedding-3-small|gpt-4o|AI)$/.test(text.replace(/[ ·:$\/「」]/g, ''))
-        || /^\s*(?:·\s*)?(?:SHA-256|\/compact --restore|NovelForge v)(?:\s*·)?\s*$/.test(text)
+      const technical = (text === 'text' && file.endsWith('/MarkdownContent.tsx')) || /^(?:Threadwren|NovelForge|WordPress|GitHub|JSON|URL|API|PNG|JPEG|PDF|ZIP|Markdown|Esc|Enter|Tab|Ctrl|Shift|PID|HTTP|SOCKS5|ZH|EN|RU|AI|ComfyUI|FLUX1\.1 \[pro\])$/i.test(text.trim())
+        || /^(?:v|K|B|ms|s|\/s|SHA-256|\.md|\.txt|Threadwren v|\/compact --restore|text-embedding-3-small|gpt-4o|AI)$/.test(text.replace(/[ ·:$\/「」]/g, ''))
+        || /^\s*(?:·\s*)?(?:SHA-256|\/compact --restore|Threadwren v)(?:\s*·)?\s*$/.test(text)
       report(node, 'visible.' + context, reuse, reuse ? '核对语境后复用已有键' : '核对显示路径并使用翻译或格式化值', definite && !technical ? 'error' : 'review')
     }
     function walk(node) {

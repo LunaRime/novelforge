@@ -14,8 +14,8 @@ import type {
 import { t } from '../shared/locale'
 import { IPC_CHANNEL_POLICY } from '../shared/ipc-policy'
 
-/** 从 preload 暴露的 novelforgeAPI */
-interface NovelForgeAPI {
+/** 从 preload 暴露的 desktopAPI */
+interface DesktopAPI {
   invoke: (channel: string, ...args: unknown[]) => Promise<unknown>
   on: (channel: string, callback: (...args: unknown[]) => void) => () => void
   once: (channel: string, callback: (...args: unknown[]) => void) => void
@@ -25,12 +25,12 @@ interface NovelForgeAPI {
   getZoomLevel: () => number
 }
 
-/** 获取 novelforgeAPI（由 preload 注入到 window） */
-function getAPI(): NovelForgeAPI {
-  const api = (window as unknown as { novelforgeAPI: NovelForgeAPI }).novelforgeAPI
+/** 获取 desktopAPI（由 preload 注入到 window） */
+function getAPI(): DesktopAPI {
+  const api = (window as unknown as { desktopAPI: DesktopAPI }).desktopAPI
   if (!api) {
     // 浏览器模式下的降级处理（开发时直接浏览器打开的情况）
-    console.warn('[NovelForge IPC] novelforgeAPI 未注入，可能不在 Electron 环境中运行')
+    console.warn('[Threadwren IPC] desktopAPI 未注入，可能不在 Electron 环境中运行')
     return {
       invoke: async () => { throw new Error(t('error.notElectron')) },
       on: () => () => {},
@@ -178,7 +178,7 @@ export const ipc = {
 
   /** 是否在 Electron 环境中 */
   get isElectron(): boolean {
-    return !!(window as unknown as { novelforgeAPI: NovelForgeAPI }).novelforgeAPI
+    return !!(window as unknown as { desktopAPI: DesktopAPI }).desktopAPI
   },
 
   /** 设置窗口缩放级别 */

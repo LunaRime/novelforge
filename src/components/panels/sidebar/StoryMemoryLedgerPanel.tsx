@@ -135,7 +135,7 @@ function StoryMemoryLedgerEntry({ fileToken, disabled, characterUid }: Omit<Prop
     const content = await ipc.invoke('memory-v2:export', fileToken)
     if (scope.signal.aborted) return
     if (content === null) throw new Error('memory-export')
-    const destination = await ipc.invoke('dialog:save-file', { defaultName: 'NovelForge-Story-Memory.json', title: t('memoryLedger.export') })
+    const destination = await ipc.invoke('dialog:save-file', { defaultName: 'Threadwren-Story-Memory.json', title: t('memoryLedger.export') })
     if (!destination || scope.signal.aborted) return
     if (!(await ipc.invoke('fs:write-file', destination, content)).success) throw new Error('memory-export-write')
     return t('memoryLedger.exported')
