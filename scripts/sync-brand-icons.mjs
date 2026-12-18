@@ -1,45 +1,55 @@
 #!/usr/bin/env node
-/**
- * 把 docs/ui-redesign-v3/logos 的品牌定稿同步成 build/ 下的生产图标。
- *
- * 设计主稿只在 logos/ 维护；build/icon.png|ico|icns 是生成物。
- * 换设计时改 logos/ 后重跑：`node scripts/sync-brand-icons.mjs`
- *
- * 生产引用点（都指向 build/，无第二份副本）：
- *   electron/main.ts          BrowserWindow.icon / app.dock.setIcon
- *   electron-builder.json5    win.icon / nsis.installerIcon / installerHeaderIcon
- *   src/App.tsx               自绘标题栏图标（import）
- *   src/components/pages/WelcomePage.tsx  欢迎页图标（import）
- *   index.html                启动首帧（Vite 资源引用）
- */
-import { readFileSync, writeFileSync, copyFileSync } from 'node:fs'
+// 使用同一份矢量原稿生成桌面图标及站点图标。执行前用 Playwright 安装 Chromium。
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { chromium } from 'playwright'
 
 const root = resolve(import.meta.dirname, '..')
-const src = join(root, 'docs', 'ui-redesign-v3', 'logos')
 const out = join(root, 'build')
+const source = readFileSync(join(root, 'docs/ui-redesign-v3/logos/threadwren.svg'))
+const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH })
+const images = new Map()
+try {
+  const page = await browser.newPage()
+  for (const size of [16, 24, 32, 48, 64, 128, 256, 512, 1024]) {
+    const url = await page.evaluate(async ({ svg, size }) => {
+      const image = new Image()
+      image.src = 'data:image/svg+xml;base64,' + svg
+      await image.decode()
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = size
+      const ctx = canvas.getContext('2d')
+      ctx.imageSmoothingQuality = 'high'
+      ctx.drawImage(image, 0, 0, size, size)
+      return canvas.toDataURL()
+    }, { svg: source.toString('base64'), size })
+    images.set(size, Buffer.from(url.split(',')[1], 'base64'))
+  }
+} finally { await browser.close() }
 
-function pngSize(buf) {
-  if (buf[0] !== 0x89 || buf.toString('ascii', 1, 4) !== 'PNG') throw new Error('不是 PNG 文件')
-  return [buf.readUInt32BE(16), buf.readUInt32BE(20)]
-}
-
-function loadPng(size) {
-  const file = `novelforge-icon-${size}.png`
-  const buf = readFileSync(join(src, file))
-  const [w, h] = pngSize(buf)
-  if (w !== size || h !== size) throw new Error(`${file} 尺寸 ${w}x${h}，预期 ${size}x${size}`)
-  return buf
-}
-
-// Windows / Linux：主稿 PNG + 官方多尺寸 ICO
+const loadPng = size => images.get(size)
 const master = loadPng(1024)
-copyFileSync(join(src, 'novelforge-icon-1024.png'), join(out, 'icon.png'))
+writeFileSync(join(out, 'icon.png'), master)
+writeFileSync(join(root, 'site/assets/threadwren.png'), loadPng(128))
 
-const ico = readFileSync(join(src, 'novelforge-icon.ico'))
-if (ico.readUInt16LE(2) !== 1) throw new Error('novelforge-icon.ico 类型不是 ICO')
-const icoCount = ico.readUInt16LE(4)
-copyFileSync(join(src, 'novelforge-icon.ico'), join(out, 'icon.ico'))
+// ICO 每项指向独立 PNG，宽高字段为 0 表示 256 像素。
+const sizes = [...images.keys()].filter(size => size <= 256)
+const icoCount = sizes.length
+const directory = Buffer.alloc(6 + icoCount * 16)
+directory.writeUInt16LE(1, 2)
+directory.writeUInt16LE(icoCount, 4)
+let cursor = directory.length
+for (const [index, size] of sizes.entries()) {
+  const pos = 6 + index * 16
+  directory[pos] = directory[pos + 1] = size % 256
+  directory.writeUInt16LE(1, pos + 4)
+  directory.writeUInt16LE(32, pos + 6)
+  directory.writeUInt32LE(loadPng(size).length, pos + 8)
+  directory.writeUInt32LE(cursor, pos + 12)
+  cursor += loadPng(size).length
+}
+const ico = Buffer.concat([directory, ...sizes.map(loadPng)])
+writeFileSync(join(out, 'icon.ico'), ico)
 
 // macOS：ICNS 是简单容器，条目直接嵌入 PNG（现代 ic07–ic10 全部为 PNG 数据）。
 const icnsTypes = [
