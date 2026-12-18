@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -113,4 +113,22 @@ test('update close rejects a changed connection and a busy WAL reader without dr
   expect(getCurrentProjectPath()).toBeNull()
   initProjectDatabase(root)
   expect(getProjectDb()!.prepare('SELECT body FROM contents').get()).toEqual({ body: '安装前已保存正文' })
+})
+
+test('两代目录并存时保留旧库、WAL 和当前连接，不自动创建空库', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'tw-compat-'))
+  roots.push(root)
+  initProjectDatabase(join(root, 'active'))
+  const active = getProjectDb()
+  const legacy = join(root, '.vela')
+  const current = join(root, '.novelforge')
+  await mkdir(legacy)
+  await mkdir(current)
+  await writeFile(join(legacy, 'vela.db'), '旧库')
+  await writeFile(join(legacy, 'vela.db-wal'), '待回放')
+  for (let i = 0; i < 2; i++) expect(() => initProjectDatabase(root)).toThrow()
+  expect(getProjectDb()).toBe(active)
+  expect(await readdir(current)).toEqual([])
+  expect(await readFile(join(legacy, 'vela.db'), 'utf8')).toBe('旧库')
+  expect(await readFile(join(legacy, 'vela.db-wal'), 'utf8')).toBe('待回放')
 })

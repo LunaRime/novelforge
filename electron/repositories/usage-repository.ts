@@ -1,3 +1,4 @@
+import { PROJECT_DATABASE_FILE } from '../../src/shared/project-paths'
 /**
  * UsageRepository — 跨项目 token 聚合（设置 → 用量 → 全部项目）
  *
@@ -62,7 +63,7 @@ export function filterAvailableProjects(projects: Array<{ path: string; name: st
 
 /** 打开一个项目库只读（同 ActivityRepository.openProjectDb：失败返回 null 由调用方跳过） */
 function openProjectDb(projectPath: string): Database.Database | null {
-  const dbPath = path.join(getProjectDataDir(projectPath), 'vela.db')
+  const dbPath = path.join(getProjectDataDir(projectPath), PROJECT_DATABASE_FILE)
   if (!fs.existsSync(dbPath)) return null
   try {
     return new Database(dbPath, { readonly: true })
@@ -89,7 +90,7 @@ export function getGlobalUsageStats(currentProjectPath?: string): GlobalUsageSta
   // 项目列表：全局配置最近项目（仅真实存在路径）+ 当前项目始终纳入（同 getDailyActivity 语义）
   const projects = filterAvailableProjects(ActivityRepository.getRecentProjects())
   if (currentProjectPath && !projects.some(p => p.path === currentProjectPath)) {
-    if (fs.existsSync(path.join(getProjectDataDir(currentProjectPath), 'vela.db'))) {
+    if (fs.existsSync(path.join(getProjectDataDir(currentProjectPath), PROJECT_DATABASE_FILE))) {
       projects.push({ path: currentProjectPath, name: path.basename(currentProjectPath) })
     }
   }

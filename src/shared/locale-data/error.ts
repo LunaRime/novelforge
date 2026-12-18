@@ -181,6 +181,7 @@ export const errorTexts = {
   'error.queueFull': { 'zh-CN': '并发队列已满（最多 {max} 个排队请求），请稍后重试', 'en-US': 'Concurrency queue is full (max {max} queued requests) — try again later', 'ru-RU': 'Очередь параллелизма заполнена (максимум {max} запросов в очереди) — повторите позже' },
   'error.requestTimeout': { 'zh-CN': '请求超时（{timeout}s）', 'en-US': 'Request timed out ({timeout}s)', 'ru-RU': 'Таймаут запроса ({timeout} с)' },
   'error.requestCancelled': { 'zh-CN': '请求已取消', 'en-US': 'Request cancelled', 'ru-RU': 'Запрос отменён' },
+  'error.projectDataConflict': { 'zh-CN': '发现旧项目库和另一个数据目录。已保留两份数据，请先备份并确认要使用的项目库。', 'en-US': 'A legacy database and another data folder were found. Both were preserved. Back them up and confirm which database to use.', 'ru-RU': 'Обнаружены старая база и другая папка данных. Обе сохранены. Сделайте резервные копии и выберите нужную базу.' },
   'error.fileProjectRequiresFileEditor': { 'zh-CN': '请通过「文件项目编辑器」打开此目录。', 'en-US': 'Open this folder from the File project editor.', 'ru-RU': 'Откройте эту папку в редакторе файлового проекта.' },
   'error.fileProjectManagedPath': { 'zh-CN': '此路径由文件项目编辑器管理。', 'en-US': 'This path is managed by the File project editor.', 'ru-RU': 'Этот путь управляется редактором файлового проекта.' },
   'error.allRequestsCancelled': { 'zh-CN': '所有排队请求已取消', 'en-US': 'All queued requests cancelled', 'ru-RU': 'Все запросы в очереди отменены' },

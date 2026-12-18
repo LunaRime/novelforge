@@ -1,3 +1,4 @@
+import { PROJECT_DATABASE_FILE } from '../../src/shared/project-paths'
 /**
  * 开发者控制台 — 性能快照（主进程 + 项目 DB + 日志）。
  *
@@ -81,7 +82,7 @@ export function getPerfSnapshot(force = false): Promise<DevPerfSnapshot> {
 async function collect(force: boolean): Promise<DevPerfSnapshot> {
   const memory = process.memoryUsage()
   const projectPath = getCurrentProjectPath()
-  const dbFile = projectPath ? path.join(getProjectDataDir(projectPath), 'vela.db') : ''
+  const dbFile = projectPath ? path.join(getProjectDataDir(projectPath), PROJECT_DATABASE_FILE) : ''
   const [logs, size, walSize] = await Promise.all([
     readLogs(force), dbFile ? safeStat(dbFile) : 0, dbFile ? safeStat(dbFile + '-wal') : 0,
   ])

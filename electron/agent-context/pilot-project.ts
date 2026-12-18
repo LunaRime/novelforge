@@ -1,3 +1,4 @@
+import { PROJECT_DATABASE_FILE } from '../../src/shared/project-paths'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -50,7 +51,7 @@ export function pilotProjectIdentity(
     if (archived === null || path.relative(root, archived) !== '') return null
   }
   const directory = getProjectDataDir(root)
-  const database = path.join(directory, 'vela.db')
+  const database = path.join(directory, PROJECT_DATABASE_FILE)
   const openedDatabase = realpath(project.db.name)
   const expectedDatabase = realpath(database)
   if (openedDatabase === null || expectedDatabase === null || path.relative(openedDatabase, expectedDatabase) !== '') return null

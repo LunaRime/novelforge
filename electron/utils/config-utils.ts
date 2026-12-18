@@ -1,13 +1,14 @@
+import { DIR_PROJECT_DATA, LEGACY_PROJECT_DIR } from '../../src/shared/project-paths'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import type { GlobalConfig, LocalEmbeddingConfig, ProviderAccount } from '../../src/shared/ipc-channels'
 import { DEFAULT_THINKING_LEVEL } from '../../src/shared/thinking-level'
 
-export const APP_CONFIG_HOME = path.join(os.homedir(), '.novelforge')
+export const APP_CONFIG_HOME = path.join(os.homedir(), DIR_PROJECT_DATA)
 
 /** 项目内运行时数据目录名（与 APP_CONFIG_HOME 同步改名：.vela → .novelforge） */
-export const PROJECT_DATA_DIR = '.novelforge'
+export const PROJECT_DATA_DIR = DIR_PROJECT_DATA
 
 /** 目录内容是否仅含 .log 文件（含空目录）——日志是应用自身副产物
  *  （logger.ts createWriteStream 写 {prefix}{date}.log；Dev 模式在 logs/dev/），
@@ -79,7 +80,7 @@ function isAutoCreatedHome(dir: string): boolean {
  *  重试前清理 auto 形态新目录树（ensureConfigHome 产物 + skills/templates/agent-archive 空建 + 应用日志副产物）——
  *  Win32 目录 rename 到已存在目录会 EPERM；非 auto 形态（含用户数据）绝不删除 */
 export async function migrateLegacyDirs(): Promise<void> {
-  const oldHome = path.join(os.homedir(), '.vela')
+  const oldHome = path.join(os.homedir(), LEGACY_PROJECT_DIR)
   const newHome = APP_CONFIG_HOME
   if (fs.existsSync(oldHome) && !fs.existsSync(GLOBAL_CONFIG_PATH)) {
     // Win32：目录 rename 到已存在目录会 EPERM——重试前识别并清理新目录树
@@ -106,7 +107,7 @@ export async function migrateLegacyDirs(): Promise<void> {
 export function getProjectDataDir(projectPath: string): string {
   const newDir = path.join(projectPath, PROJECT_DATA_DIR)
   if (fs.existsSync(newDir)) return newDir
-  const oldDir = path.join(projectPath, '.vela')
+  const oldDir = path.join(projectPath, LEGACY_PROJECT_DIR)
   if (fs.existsSync(oldDir)) {
     try {
       fs.renameSync(oldDir, newDir)  // 惰性迁移：rename 成功后返回新路径
@@ -165,7 +166,7 @@ export function readJsonFile<T>(filePath: string, fallback: T): T {
     // → 回读旧文件（优雅降级，模型列表/主题/最近项目不消失）；新路径存在则读新（不回读旧）；
     // 全新安装（~/.vela 无文件）→ 无回读；文件存在的读取失败（JSON 损坏）→ 不回退（另一类问题）
     if (filePath.startsWith(APP_CONFIG_HOME + path.sep)) {
-      const legacyPath = path.join(os.homedir(), '.vela', path.basename(filePath))
+      const legacyPath = path.join(os.homedir(), LEGACY_PROJECT_DIR, path.basename(filePath))
       if (fs.existsSync(legacyPath)) {
         return JSON.parse(fs.readFileSync(legacyPath, 'utf-8'))
       }

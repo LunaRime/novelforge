@@ -1,3 +1,4 @@
+import { PROJECT_DATABASE_FILE } from '../../src/shared/project-paths'
 import { dialog, BrowserWindow } from 'electron'
 import { t } from '../../src/shared/locale'
 import { randomUUID } from 'node:crypto'
@@ -258,7 +259,7 @@ export function registerProjectController() {
       //   等于「渲染层给什么路径就递归删什么」，可 `rm -rf` 用户主目录下任意目录。
       // Check authorization and the candidate guard before resolving a potentially writable legacy directory.
       assertPathAllowedForIpc(projectPath, 'delete')
-      if (!fs.existsSync(path.join(getProjectDataDir(projectPath), 'vela.db'))) {
+      if (!fs.existsSync(path.join(getProjectDataDir(projectPath), PROJECT_DATABASE_FILE))) {
         return { success: false, error: t('error.notAProjectFolder') }
       }
       fs.rmSync(projectPath, { recursive: true, force: true })
@@ -310,7 +311,7 @@ export function registerProjectController() {
 
   // ===== 项目摘要（当前项目走主连接；历史项目只读打开，不打开项目）=====
   guardedHandle('project:get-summary', async (_event, projectPath: string): Promise<ProjectSummary | null> => {
-    const dbPath = path.join(getProjectDataDir(projectPath), 'vela.db')
+    const dbPath = path.join(getProjectDataDir(projectPath), PROJECT_DATABASE_FILE)
     if (!fs.existsSync(dbPath)) return null
 
     // 当前已打开的项目：直接用主连接（WAL 多连接只读有 -shm 依赖，

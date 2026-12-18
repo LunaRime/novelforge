@@ -1,3 +1,4 @@
+import { DIR_PROJECT_DATA, LEGACY_PROJECT_DIR, PROJECT_DATABASE_FILE } from '../src/shared/project-paths'
 /**
  * Threadwren SQLite 数据库服务 — 主进程使用
  *
@@ -32,10 +33,15 @@ export function initProjectDatabase(projectPath: string): void {
   if (isFileProjectDirectory(projectPath)) {
     throw new Error(t('error.fileProjectRequiresFileEditor'))
   }
+  // 旧目录和当前目录并存时不能按时间猜测正文来源，也不能在空目录里创建新库遮蔽旧稿。
+  const oldFile = path.join(projectPath, LEGACY_PROJECT_DIR, PROJECT_DATABASE_FILE)
+  if (fs.existsSync(oldFile) && fs.existsSync(path.join(projectPath, DIR_PROJECT_DATA))) {
+    throw new Error(t('error.projectDataConflict'))
+  }
   closeProjectDatabase()
   currentProjectPath = projectPath
 
-  const dbPath = path.join(getProjectDataDir(projectPath), 'vela.db')
+  const dbPath = path.join(getProjectDataDir(projectPath), PROJECT_DATABASE_FILE)
   fs.mkdirSync(path.dirname(dbPath), { recursive: true })
 
   try {
