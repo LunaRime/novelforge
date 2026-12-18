@@ -2,7 +2,7 @@
 /**
  * window-title — 窗口标题的**唯一写入口**。
  *
- * 标题 = 「项目名 — NovelForge」；没开项目时回落本地化的应用标题。
+ * 标题 = 「项目名 — Threadwren」；没开项目时回落本地化的应用标题。
  * 这条字符串不只是装饰：Windows 那条 32px 顶栏是我们自己画的，**系统看不到它**，
  * 任务栏 / Alt-Tab / Mission Control 读的是 `document.title`。
  */
@@ -16,9 +16,9 @@ afterEach(() => {
 })
 
 describe('setWindowTitle', () => {
-  it('开项目时 = 项目名 — NovelForge', () => {
+  it('开项目时 = 项目名 — Threadwren', () => {
     setWindowTitle('我的小说')
-    expect(document.title).toBe('我的小说 — NovelForge')
+    expect(document.title).toBe('我的小说 — Threadwren')
   })
 
   it('无项目时回落本地化的应用标题', () => {

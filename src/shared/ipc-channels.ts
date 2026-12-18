@@ -1,5 +1,5 @@
 /**
- * NovelForge IPC 频道定义 — 渲染进程与主进程的类型安全通信契约
+ * Threadwren IPC 频道定义 — 渲染进程与主进程的类型安全通信契约
  * 所有 IPC 调用都通过此文件定义频道名和参数/返回值类型
  */
 import type { LLMProtocol } from './llm-protocols'

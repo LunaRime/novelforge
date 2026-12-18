@@ -114,7 +114,7 @@ function V3PartnerTasks({ initialPhase = 'proposal', indexPending = false }: {
 }
 
 const meta = {
-  title: 'NovelForge Workbench/V3 Partner Tasks',
+  title: 'Threadwren Workbench/V3 Partner Tasks',
   component: V3PartnerTasks,
   parameters: { layout: 'fullscreen' },
 } satisfies Meta<typeof V3PartnerTasks>

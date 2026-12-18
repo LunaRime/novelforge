@@ -11,7 +11,7 @@ export interface AffectedFile { file: string; reason: InvalidationReason }
  *   = 变更卷旧范围 ∪ 新范围（进行中卷 chapterEnd=0 取 start..start+30 保守上限），区间内
  *   每章在变更前后卷列表下的记忆文件收集去重——防单侧边界编辑/进行中卷漏标（欠失效）
  * - 重定稿旧章 → 不在此处处理：chapter_memory DAG 步骤内 upsert 覆盖即恢复非 stale（stale 闭环）
- * - 章节插入/删除在 NovelForge 无独立操作（新建=追加、修改=重定稿）——由重定稿规则覆盖，文档化
+ * - 章节插入/删除在 Threadwren 无独立操作（新建=追加、修改=重定稿）——由重定稿规则覆盖，文档化
  *
  * 注：affectedFiles（双窗口）为保守单点入口，保留导出；卷编辑钩子走 collectAffectedFiles diff 路径。
  */

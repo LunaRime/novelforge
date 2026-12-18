@@ -910,7 +910,7 @@ function AboutSection() {
       {/* 品牌标识 */}
       <div className="flex flex-col items-center justify-center py-10 rounded-xl space-y-3" style={{ backgroundColor: 'var(--color-sidebar)', border: '1px solid var(--color-border)' }}>
         <img src={appIcon} width={52} height={52} alt="" />
-        <h3 className="text-2xl font-semibold text-[var(--color-text)]">NovelForge</h3>
+        <h3 className="text-2xl font-semibold text-[var(--color-text)]">Threadwren</h3>
         <p className="text-sm opacity-80" style={{ color: 'var(--color-text)' }}>v{__APP_VERSION__}</p>
         <p className="text-xs mt-1 leading-relaxed text-center max-w-[320px]" style={{ color: 'var(--color-text-muted)' }}>
           {t('about.slogan')}

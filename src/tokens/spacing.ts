@@ -1,5 +1,5 @@
 /**
- * NovelForge Spacing Scale
+ * Threadwren Spacing Scale
  *
  * Usage:
  *   import { spacing } from '@/tokens/spacing'

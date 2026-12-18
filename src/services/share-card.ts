@@ -63,14 +63,14 @@ export function buildShareCardHTML(content: ShareCardContent): string {
 </style>
 </head>
 <body>
-  <div class="brand">NovelForge</div>
+  <div class="brand">Threadwren</div>
   <div class="title">${escapeHtml(content.title)}</div>
   ${content.meta ? `<div class="meta">${escapeHtml(content.meta)}</div>` : ''}
   <div class="divider"></div>
   <div class="summary">${escapeHtml(content.summary)}</div>
   ${quoteBlock}
   <div class="footer">
-    <span>NovelForge</span>
+    <span>Threadwren</span>
     <span>${new Date().getFullYear()}</span>
   </div>
 </body>

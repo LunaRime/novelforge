@@ -3,7 +3,7 @@ import type { Meta, StoryObj } from '@storybook/react'
 import { Badge } from '../components/ui/Badge'
 
 const meta = {
-  title: 'NovelForge UI/Badge',
+  title: 'Threadwren UI/Badge',
   component: Badge,
   tags: ['autodocs'],
   argTypes: {
@@ -16,7 +16,7 @@ const meta = {
   parameters: {
     docs: {
       description: {
-        component: 'NovelForge badge component for status indicators and labels. Supports 9 semantic variants.',
+        component: 'Threadwren badge component for status indicators and labels. Supports 9 semantic variants.',
       },
     },
   },

@@ -137,7 +137,7 @@ async function execute(sender: number, scope: SubmissionScope, cmd: SubmissionCo
         if (previews.get(sender) !== batch || !await reader.readCurrent(item.change)) throw new Error('changed')
       }
       if (!client) {
-        const choice = await dialog.showSaveDialog({ defaultPath: 'NovelForge.zip', filters: [{ name: 'ZIP', extensions: ['zip'] }] })
+        const choice = await dialog.showSaveDialog({ defaultPath: 'Threadwren.zip', filters: [{ name: 'ZIP', extensions: ['zip'] }] })
         if (choice.canceled || !choice.filePath) throw new Error('cancel')
         if (!choice.filePath.toLowerCase().endsWith('.zip')) throw new Error('extension')
         const zip = new ZipWriter()

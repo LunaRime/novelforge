@@ -19,6 +19,13 @@ import { exec } from 'node:child_process'
 // Rolldown CJS 输出中 __dirname 是 Node.js 原生全局变量
 // import.meta.url 在 CJS 中被错误转换为 {}.url，直接使用原生 __dirname 更可靠
 
+// 过桥期只切换应用显示名，保留安装器身份及 Electron 已解析的用户数据路径。
+const profilePath = app.getPath('userData')
+const sessionPath = app.getPath('sessionData')
+app.setName('Threadwren')
+app.setPath('userData', profilePath)
+app.setPath('sessionData', sessionPath)
+
 // 构建产物目录结构
 process.env.APP_ROOT = path.join(__dirname, '..')
 
@@ -103,7 +110,7 @@ function buildAppMenu() {
             dialog.showMessageBox({
               type: 'info',
               title: t('dialog.aboutTitle'),
-              message: `NovelForge v${app.getVersion()}`,
+              message: `Threadwren v${app.getVersion()}`,
               detail: t('dialog.aboutMessage'),
             })
           },

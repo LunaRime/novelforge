@@ -1,7 +1,7 @@
 /**
  * 写作自动化（D 档）类型与常量
  *
- * 参照 Denova `internal/automation/types.go`，按 NovelForge 的信息架构重做：
+ * 参照 Denova `internal/automation/types.go`，按 Threadwren 的信息架构重做：
  * - 执行目标两选一（workflow / agent），Denova 只有 agent 会话
  * - ActionPolicy 三态真做（Denova 的 EffectiveActionPolicy 恒为 auto_run，confirm/notify_only 是残缺兼容路径）
  * - 不移植 write_confirmation（Denova 只有消费方没有生产方）

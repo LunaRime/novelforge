@@ -4,7 +4,7 @@ import { EmptyState } from '../components/ui/EmptyState'
 import { FileText, FolderOpen, Search } from 'lucide-react'
 
 const meta = {
-  title: 'NovelForge UI/EmptyState',
+  title: 'Threadwren UI/EmptyState',
   component: EmptyState,
   tags: ['autodocs'],
   argTypes: {

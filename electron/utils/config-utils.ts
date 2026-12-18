@@ -90,12 +90,12 @@ export async function migrateLegacyDirs(): Promise<void> {
         fs.rmSync(newHome, { recursive: true, force: true })
       }
     } catch (e) {
-      console.error('[NovelForge] 清理 auto-created ~/.novelforge 失败，尝试直接迁移：', e)
+      console.error('[Threadwren] 清理 auto-created ~/.novelforge 失败，尝试直接迁移：', e)
     }
     try {
       fs.renameSync(oldHome, newHome)
     } catch (e) {
-      console.error('[NovelForge] 迁移 ~/.vela 失败，保留旧目录读取：', e)
+      console.error('[Threadwren] 迁移 ~/.vela 失败，保留旧目录读取：', e)
     }
   }
 }
@@ -112,7 +112,7 @@ export function getProjectDataDir(projectPath: string): string {
       fs.renameSync(oldDir, newDir)  // 惰性迁移：rename 成功后返回新路径
       return newDir
     } catch (e) {
-      console.error(`[NovelForge] 迁移 ${projectPath}/.vela 失败，保留旧目录读取：`, e)
+      console.error(`[Threadwren] 迁移 ${projectPath}/.vela 失败，保留旧目录读取：`, e)
       return oldDir  // 迁移失败：回退旧路径（双路径兜底，数据不丢）
     }
   }
@@ -171,7 +171,7 @@ export function readJsonFile<T>(filePath: string, fallback: T): T {
       }
     }
   } catch (error) {
-    console.warn(`[NovelForge] 读取 ${filePath} 失败:`, error)
+    console.warn(`[Threadwren] 读取 ${filePath} 失败:`, error)
   }
   return fallback
 }
@@ -190,7 +190,7 @@ export function writeJsonFile(filePath: string, data: unknown) {
   } catch (error) {
     // 清理临时文件
     try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath) } catch { /* ignore */ }
-    console.error(`[NovelForge] 写入配置文件失败: ${filePath}`, error)
+    console.error(`[Threadwren] 写入配置文件失败: ${filePath}`, error)
     throw error
   }
 }
@@ -240,7 +240,7 @@ export function backupFileOnce(filePath: string): BackupOutcome {
   } catch (error) {
     // 清理中转文件（复制到一半失败时它可能已经存在）
     try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath) } catch { /* ignore */ }
-    console.error(`[NovelForge] 备份 ${filePath} 失败:`, error)
+    console.error(`[Threadwren] 备份 ${filePath} 失败:`, error)
     return 'failed'
   }
 }

@@ -135,7 +135,7 @@ async function command(sender: number, scope: ArtScope, cmd: ArtCommand): Promis
     } else if (cmd.op === 'export' || cmd.op === 'chapter') {
       const single = cmd.op === 'export'
       const suffix = single ? '.png' : '.zip'
-      const choice = await dialog.showSaveDialog({ defaultPath: 'NovelForge' + suffix })
+      const choice = await dialog.showSaveDialog({ defaultPath: 'Threadwren' + suffix })
       if (!choice.filePath || choice.canceled) throw new Error('cancel')
       if (!choice.filePath.toLowerCase().endsWith(suffix)) throw new Error('invalid')
       source.scope()

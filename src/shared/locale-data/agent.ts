@@ -302,7 +302,7 @@ export const agentTexts = {
   'agent.confirmRewind': { 'zh-CN': '将截断此消息之后的全部对话（可恢复），确定？', 'en-US': 'This will truncate the conversation after this message (recoverable). Continue?', 'ru-RU': 'Диалог после этого сообщения будет обрезан (восстановимо). Продолжить?' },
   'agent.confirmRewindTitle': { 'zh-CN': '回退确认', 'en-US': 'Confirm rewind', 'ru-RU': 'Подтверждение отката' },
   'agent.mediaFile': { 'zh-CN': '媒体文件', 'en-US': 'Media file', 'ru-RU': 'Медиафайл' },
-  'agent.helpTitle': { 'zh-CN': '## NovelForge AI 助手 — 帮助', 'en-US': '## NovelForge AI Assistant — Help', 'ru-RU': '## Помощник NovelForge AI — Справка' },
+  'agent.helpTitle': { 'zh-CN': '## Threadwren AI 助手 — 帮助', 'en-US': '## Threadwren AI Assistant — Help', 'ru-RU': '## Помощник Threadwren AI — Справка' },
   'agent.helpCommands': { 'zh-CN': '### 可用命令', 'en-US': '### Available commands', 'ru-RU': '### Доступные команды' },
   'agent.helpMention': { 'zh-CN': '### @ 提及\n输入 `@` 可引用项目上下文：故事架构、角色卡、蓝图、知识库等。', 'en-US': '### @ Mentions\nType `@` to reference project context: story architecture, character cards, blueprints, knowledge base, etc.', 'ru-RU': '### @Упоминания\nВведите `@`, чтобы сослаться на контекст проекта: архитектуру, персонажей, планы, базу знаний.' },
   'agent.helpTools': { 'zh-CN': '### 可用工具', 'en-US': '### Available tools', 'ru-RU': '### Доступные инструменты' },

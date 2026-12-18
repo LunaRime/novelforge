@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="build/icon.png" width="88" height="88" alt="NovelForge 应用图标">
+<img src="build/icon.png" width="88" height="88" alt="Threadwren 应用图标">
 
-# NovelForge
+# Threadwren
+
+Threadwren 原名 NovelForge。为兼容已安装版本，过渡期沿用原下载文件名和更新地址。
 
 **为长篇小说作者打造的开源 AI 写作工作台。**
 
@@ -18,7 +20,7 @@
 
 </div>
 
-![NovelForge 工作台，左侧为项目结构，中间为稿件，右侧为写作搭档](site/assets/workbench.png)
+![Threadwren 工作台，左侧为项目结构，中间为稿件，右侧为写作搭档](site/assets/workbench.png)
 
 ## 快速上手
 
@@ -26,7 +28,7 @@
 
 ### 创建或打开小说项目
 
-[![视频教程封面，NovelForge 欢迎页与项目工作台](site/media/quickstart.webp)](https://lunarime.github.io/novelforge/media/quickstart.webm)
+[![视频教程封面，Threadwren 欢迎页与项目工作台](site/media/quickstart.webp)](https://lunarime.github.io/novelforge/media/quickstart.webm)
 
 在欢迎页选择 **新建项目**，填写作品名称并选择本地目录。也可以选择 **打开项目** 并定位到已有项目文件夹。进入工作台后，用侧栏在作品设定、章节蓝图、稿件和知识库之间切换。
 
@@ -106,4 +108,4 @@ pnpm run build
 
 ## 许可证与致谢
 
-NovelForge 以 [GPL-3.0](LICENSE) 开源，源自 heider-x 的 [Vela](https://github.com/heider-x/vela)，由 [LunaRime](https://github.com/LunaRime) 持续开发维护。欢迎通过 [GitHub Issues](https://github.com/LunaRime/novelforge/issues) 提交反馈。
+Threadwren 以 [GPL-3.0](LICENSE) 开源，源自 heider-x 的 [Vela](https://github.com/heider-x/vela)，由 [LunaRime](https://github.com/LunaRime) 持续开发维护。欢迎通过 [GitHub Issues](https://github.com/LunaRime/novelforge/issues) 提交反馈。

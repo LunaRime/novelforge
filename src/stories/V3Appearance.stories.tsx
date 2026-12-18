@@ -131,7 +131,7 @@ function V3Appearance() {
 }
 
 const meta = {
-  title: 'NovelForge Workbench/V3 Appearance',
+  title: 'Threadwren Workbench/V3 Appearance',
   component: V3Appearance,
   parameters: { layout: 'fullscreen' },
 } satisfies Meta<typeof V3Appearance>

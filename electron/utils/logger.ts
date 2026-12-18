@@ -1,5 +1,5 @@
 /**
- * NovelForge 日志模块 — 主进程使用
+ * Threadwren 日志模块 — 主进程使用
  *
  * 双环境日志流（2026-08-05 升级）：
  * - Dev 环境（npm run dev + 内测版 alpha）：DEBUG 全量 → logs/dev/vela-dev-YYYY-MM-DD.log，终端全等级彩色输出

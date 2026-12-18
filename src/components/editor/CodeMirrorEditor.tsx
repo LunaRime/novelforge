@@ -1040,7 +1040,7 @@ export default function CodeMirrorEditor({
       if (!selectedText.trim()) return
 
       const { ipc } = await import('../../services/ipc-client')
-      const outPath = await ipc.invoke('dialog:save-file', { defaultName: 'NovelForge-Share-Card.png' })
+      const outPath = await ipc.invoke('dialog:save-file', { defaultName: 'Threadwren-Share-Card.png' })
       if (!outPath) return
 
       const { useLLMStore } = await import('../../stores/llm-store')
@@ -1069,7 +1069,7 @@ export default function CodeMirrorEditor({
         ? filePath.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '')
         : ''
       const html = buildShareCardHTML({
-        title: fileName || 'NovelForge',
+        title: fileName || 'Threadwren',
         meta: '',
         summary: parsed.summary,
         quote: parsed.quote ?? '',

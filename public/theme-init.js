@@ -18,9 +18,9 @@
   }
 
   const titles = {
-    'zh-CN': 'NovelForge — AI 深度驱动的小说创作 IDE',
-    'en-US': 'NovelForge — AI-Powered Novel Writing IDE',
-    'ru-RU': 'NovelForge — IDE для написания романов с ИИ',
+    'zh-CN': 'Threadwren — AI 深度驱动的小说创作 IDE',
+    'en-US': 'Threadwren — AI-Powered Novel Writing IDE',
+    'ru-RU': 'Threadwren — IDE для написания романов с ИИ',
   }
   if (!Object.hasOwn(titles, locale)) locale = 'zh-CN'
   const themes = ['light', 'dark', 'galaxy', 'paper']

@@ -9,7 +9,7 @@ import { ipc } from './ipc-client'
 
 // ===== vela:// URI 协议常量 =====
 
-/** NovelForge 伪协议前缀常量 — 集中定义，消除 58+ 处硬编码 */
+/** Threadwren 伪协议前缀常量 — 集中定义，消除 58+ 处硬编码 */
 export const VELA = {
   DRAFT: 'vela://draft/',
   MANUSCRIPT: 'vela://manuscript/',

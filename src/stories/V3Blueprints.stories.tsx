@@ -159,7 +159,7 @@ function V3Blueprints() {
 }
 
 const meta = {
-  title: 'NovelForge Workbench/V3 Blueprints',
+  title: 'Threadwren Workbench/V3 Blueprints',
   component: V3Blueprints,
   parameters: { layout: 'fullscreen' },
 } satisfies Meta<typeof V3Blueprints>

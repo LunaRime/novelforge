@@ -35,10 +35,10 @@ export default function WorkbenchHeader() {
   return (
     <header className="nf-workbench-header" data-macos={navigator.userAgent.includes('Mac') || undefined}>
       <div className="nf-workbench-header-inner">
-        <div className="nf-workbench-project" title={projectName ?? 'NovelForge'}>
+        <div className="nf-workbench-project" title={projectName ?? 'Threadwren'}>
           <img src={appIcon} width={28} height={28} alt="" />
           <div className="nf-workbench-identity">
-            <span className="nf-workbench-wordmark">NovelForge</span>
+            <span className="nf-workbench-wordmark">Threadwren</span>
             {projectName && <span className="nf-workbench-project-name truncate">{projectName}</span>}
           </div>
         </div>

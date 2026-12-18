@@ -1,6 +1,6 @@
 /* eslint-disable react-refresh/only-export-components */
 /**
- * NovelForge 异步确认对话框
+ * Threadwren 异步确认对话框
  *
  * 替代所有 window.confirm() 调用，返回 Promise<boolean>
  * 使用 CSS 动画（dialog-enter / dialog-exit / backdrop-enter）统一进出场效果。
@@ -188,7 +188,7 @@ export function confirm(
  * 也可以不 await，fire-and-forget。
  *
  * @example
- * await alertError('不是有效的 NovelForge 项目目录', { title: '打开项目失败' })
+ * await alertError('不是有效的 Threadwren 项目目录', { title: '打开项目失败' })
  */
 export function alertError(
   message: string,
