@@ -3,7 +3,7 @@ import { cn } from '../../lib/utils'
 
 export type PopoverPlacement = 'above-start' | 'above-end' | 'below-start' | 'below-end'
 
-interface Props extends Pick<React.ComponentPropsWithoutRef<'div'>, 'id' | 'popover'> {
+interface Props extends Pick<React.ComponentPropsWithoutRef<'div'>, 'id' | 'popover' | 'role' | 'aria-label'> {
   children: React.ReactNode
   /**
    * JS 定位模式：直接接 `useFloatingPosition` 返回的回调 ref。

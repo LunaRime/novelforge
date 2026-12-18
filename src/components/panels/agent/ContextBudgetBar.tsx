@@ -138,9 +138,10 @@ export default function ContextBudgetBar({ usage, tokenEngineDegraded = false, o
       </div>
 
       {open && (
-        <PopoverSurface ref={menuRef} className="p-3" style={{ width: 264 }}>
-          {/* ① 标题行（DSH `.header`）：占比在左、数字在右，全部 tabular-nums */}
-          <div className="flex items-center gap-1.5 text-xs" role="dialog" aria-label={t('ccr.panelTitle').replace('{percent}', `${pct}%`)}>
+        <PopoverSurface ref={menuRef} className="overflow-auto p-3 leading-relaxed [overflow-wrap:anywhere]"
+          style={{ width: 'min(19rem, 94vw)', maxHeight: '80dvh' }} role="dialog" aria-label={t('ccr.panelTitle').replace('{percent}', `${pct}%`)}>
+          {/* 标题与用量可分行，读屏范围覆盖整个明细。 */}
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <span style={{ color: 'var(--color-text-muted)' }}>{t('ccr.contextUsage')}</span>
             <span className="font-medium tabular-nums" style={{ color: 'var(--color-text)' }}>{pct}%</span>
             <span
@@ -180,14 +181,14 @@ export default function ContextBudgetBar({ usage, tokenEngineDegraded = false, o
           {/* ③ 明细行（DSH `.rows` 的 dl 形态）：色块 + 段名左、token 数右 */}
           <dl className="space-y-0.5" data-budget-rows>
             {shownRows.map(row => (
-              <div key={row.key} data-budget-row={row.key} className="flex items-center justify-between gap-3 py-0.5 text-xs" title={row.title}>
+              <div key={row.key} data-budget-row={row.key} className="flex items-center flex-wrap justify-between gap-x-3 gap-y-1 py-1 text-xs" title={row.title}>
                 <dt className="flex items-center gap-1.5 min-w-0" style={{ color: 'var(--color-text-secondary)' }}>
                   <span
                     aria-hidden
                     className="flex-shrink-0 rounded-[2px]"
                     style={{ width: 8, height: 8, backgroundColor: row.tone ?? 'var(--color-text-muted)' }}
                   />
-                  <span className="truncate">{row.label}</span>
+                  <span className="min-w-0">{row.label}</span>
                   {row.mark && (
                     <span className="text-[var(--color-warning)]"><SemanticIcon name={row.mark} size={11} /></span>
                   )}

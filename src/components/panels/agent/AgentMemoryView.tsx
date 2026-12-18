@@ -141,13 +141,13 @@ export default function AgentMemoryView() {
       )}
 
       {/* 内容区 */}
-      <div className="flex-1 overflow-y-auto px-3 py-2">
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2 [overflow-wrap:anywhere]">
         {!projectPath ? (
           <div className="flex items-center justify-center h-24 text-xs" style={{ color: 'var(--color-text-muted)' }}>
             {t('memory.openProjectHint')}
           </div>
         ) : files.length === 0 ? (
-          <div className="text-micro py-1 opacity-40" style={{ color: 'var(--color-text-muted)' }}>
+          <div className="text-xs py-1" style={{ color: 'var(--color-text-muted)' }}>
             {t('memory.empty')}
           </div>
         ) : (

@@ -123,18 +123,18 @@ export default function WorkflowProgressEntry() {
                     useTaskNavigation.setState({ workflow: { scope, id: run.id } })
                     openBottomTab('tasks')
                   }}
-                  className="flex items-center gap-1.5 text-left rounded cursor-pointer hover:bg-[var(--color-hover)]"
-                  style={{ padding: '2px 4px', height: 24, color: 'var(--color-text-secondary)' }}
+                  className="flex min-w-0 flex-wrap items-center gap-1.5 text-left rounded cursor-pointer hover:bg-[var(--color-hover)]"
+                  style={{ padding: '0.25rem var(--space-row)', minHeight: '2rem', color: 'var(--color-text-secondary)' }}
                   title={t('panel.tasks')}
                 >
                   <StateDot state={runDotState(run)} />
-                  <span style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 13 }}>
+                  <span style={{ flex: '1 1 7rem', minWidth: 0, overflowWrap: 'anywhere', fontSize: 'var(--text-sm)' }}>
                     {run.title}
                   </span>
-                  <span style={{ flex: 'none', fontSize: 11, color: 'var(--color-text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+                  <span style={{ flex: 'none', fontSize: 'var(--text-micro)', color: 'var(--color-text-muted)', fontVariantNumeric: 'tabular-nums' }}>
                     {done}/{run.steps.length}
                   </span>
-                  <span style={{ flex: 'none', fontSize: 11, color: 'var(--color-text-muted)' }}>
+                  <span style={{ overflowWrap: 'anywhere', fontSize: 'var(--text-micro)', color: 'var(--color-text-muted)' }}>
                     {runStatusLabel(run, t)}
                   </span>
                 </button>
