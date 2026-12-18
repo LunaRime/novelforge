@@ -38,25 +38,26 @@ export default function DevPerformanceTab({ active }: { active: boolean }) {
   const [snapshot, setSnapshot] = useState<DevPerfSnapshot | null>(null)
   const [error, setError] = useState('')
 
-  const sequence = useRef(0)
+  const sequence = useRef({ currentId: 0 })
   const load = useCallback(async (force = false) => {
-    const id = ++sequence.current
+    const id = ++sequence.current.currentId
     try {
       const next = await ipc.invoke('dev:perf', force)
-      if (id !== sequence.current) return
+      if (id !== sequence.current.currentId) return
       setSnapshot(next)
       setError('')
     } catch (e) {
-      if (id !== sequence.current) return
+      if (id !== sequence.current.currentId) return
       setError(e instanceof Error ? e.message : String(e))
     }
   }, [])
 
   useEffect(() => {
     if (!active) return
+    const session = sequence.current
     const kickoff = setTimeout(() => { void load() }, 0)
     const timer = setInterval(() => { void load() }, 2000)
-    return () => { sequence.current++; clearTimeout(kickoff); clearInterval(timer) }
+    return () => { session.currentId++; clearTimeout(kickoff); clearInterval(timer) }
   }, [active, load])
 
   const rendererMemory = (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory?.usedJSHeapSize
