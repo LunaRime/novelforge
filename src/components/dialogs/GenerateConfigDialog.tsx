@@ -253,7 +253,7 @@ export default function GenerateConfigDialog({ isOpen, onClose, config, isConfig
             >
               {t('genConfig.prompt')}
             </label>
-            <MarkdownField startInEdit
+            <MarkdownField compact startInEdit
               autoFocus
               rows={5}
               placeholder={defaultIdea || t('genConfig.promptPlaceholder')}

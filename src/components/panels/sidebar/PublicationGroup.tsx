@@ -258,7 +258,7 @@ function PublishImportDialog({ isOpen, onClose, existingNumbers }: {
             <Label className="text-xs font-semibold mb-1.5 block" style={{ color: 'var(--color-text)' }}>
               {t('pub.externalContent')}
             </Label>
-            <MarkdownField startInEdit
+            <MarkdownField compact startInEdit
               value={content}
               onChange={(e) => setContent(e.target.value)}
               rows={5}

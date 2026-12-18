@@ -289,7 +289,7 @@ export default function ArchitectureConfirmDialog({
                       <label className="text-micro font-medium mb-1 block" style={{ color: 'var(--color-text-muted)' }}>
                         {f.label}
                       </label>
-                      <MarkdownField startInEdit
+                      <MarkdownField compact startInEdit
                         value={stepGuidance[f.key] || ''}
                         onChange={e => setStepGuidance(prev => ({ ...prev, [f.key]: e.target.value }))}
                         placeholder={t('archConfirm.guidancePlaceholderFull').replace('{label}', f.label)}

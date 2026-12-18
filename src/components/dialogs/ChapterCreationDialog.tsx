@@ -298,7 +298,7 @@ export default function ChapterCreationDialog({ isOpen, onClose, prefill }: Prop
 
               <div>
                 <Label>{t('chapter.purpose')}</Label>
-                <MarkdownField startInEdit
+                <MarkdownField compact startInEdit
                   value={purpose}
                   onChange={(e) => setPurpose(e.target.value)}
                   placeholder={t('chapter.purposePlaceholder')}
@@ -308,7 +308,7 @@ export default function ChapterCreationDialog({ isOpen, onClose, prefill }: Prop
 
               <div>
                 <Label>{t('chapter.keyEvents')}</Label>
-                <MarkdownField startInEdit
+                <MarkdownField compact startInEdit
                   value={keyEvents}
                   onChange={(e) => setKeyEvents(e.target.value)}
                   placeholder={t('chapter.eventsPlaceholder')}
@@ -318,7 +318,7 @@ export default function ChapterCreationDialog({ isOpen, onClose, prefill }: Prop
 
               <div>
                 <Label>{t('chapter.authorGuidance')} <span className="text-micro opacity-50">{t('chapter.authorGuidanceHint').replace('{optional}', t('chapter.optional'))}</span></Label>
-                <MarkdownField startInEdit
+                <MarkdownField compact startInEdit
                   value={userGuidance}
                   onChange={(e) => setUserGuidance(e.target.value)}
                   placeholder={t('chapter.guidancePlaceholder')}

@@ -696,7 +696,7 @@ export function FileProjectEditorDialog({ showTrigger = true }: { showTrigger?: 
               {active && (
                 <form className="flex flex-col gap-2" onKeyDown={event => handleSaveShortcut(event, () => save(), !busy && dirty && !active.readOnly)}
                   onSubmit={event => { event.preventDefault(); void save() }}>
-                  <MarkdownField ref={paper} startInEdit aria-label={t('project.fileEditorBody')} rows={14} value={text} readOnly={active.readOnly || (busy && !savingBody)}
+                  <MarkdownField key={JSON.stringify([workspace.token, active.locator])} ref={paper} startInEdit aria-label={t('project.fileEditorBody')} rows={14} value={text} readOnly={active.readOnly || (busy && !savingBody)}
                     onChange={event => {
                       if (inferenceRun.current || inferencePreview || blueprintPreview) clearInference()
                       setText(event.target.value)

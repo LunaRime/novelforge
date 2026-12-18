@@ -157,7 +157,7 @@ export default memo(function AIActionDialog({
               {t(refinePromptLabelKey)}
             </label>
             {/* 描边/正文色/焦点环/禁用态走 ui/MarkdownField；只覆盖底色（对话框用 elevated 层）与最小高度 */}
-            <MarkdownField startInEdit
+            <MarkdownField compact startInEdit
               className="px-3 py-2 text-sm"
               style={{ background: 'var(--color-bg-elevated)', minHeight: 72 }}
               placeholder={t(refinePromptPlaceholderKey)}

@@ -383,6 +383,16 @@ describe('正文与工具调用交错渲染（contentOffset，2026-10-17）', ()
 })
 
 describe('ToolCallBlock 文件摘要', () => {
+  it('历史工具记录可从右键菜单展开，失败摘要保持可见', () => {
+    const call = { ...toolCall('old', 'read_file'), status: 'failed' as const, arguments: { offset: 17 }, error: '读取失败' }
+    const { container, root } = render(<ToolCallBlock toolCall={call} />)
+    expect(container.textContent).toContain(call.error)
+    act(() => { container.querySelector('[data-tool]')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })) })
+    act(() => { document.querySelector<HTMLButtonElement>('[role=menuitem]')!.click() })
+    expect(container.textContent).toContain('17')
+    expect(document.querySelector('[role=menu]')).toBeNull()
+    act(() => root.unmount())
+  })
   it('read_file 调用显示文件名摘要（单行，工具类型由图标分族表达，不再用 emoji 前缀）', () => {
     const tc = { id: '1', toolName: 'read_file', arguments: { file_path: 'C:\\proj\\note.md' }, status: 'completed' as const }
     const { container, root } = render(<ToolCallBlock toolCall={tc} />)

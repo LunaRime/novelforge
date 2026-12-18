@@ -176,7 +176,7 @@ export default function VolumeDialog({ isOpen, onClose, editing, existingNumbers
             <Label className="text-xs font-semibold mb-1.5 block" style={{ color: 'var(--color-text)' }}>
               {t('volume.description')}
             </Label>
-            <MarkdownField startInEdit
+            <MarkdownField compact startInEdit
               value={description}
               onChange={e => setDescription(e.target.value)}
               rows={3}

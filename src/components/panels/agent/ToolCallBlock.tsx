@@ -14,6 +14,8 @@
  */
 import { useMemo, useState } from 'react'
 import { Wrench, FileText, Search, Terminal, GitCompare } from 'lucide-react'
+import { ContextMenu } from '../../ui/ContextMenu'
+import { toast } from '../../ui/Toast'
 import { DisclosureRow } from '../../ui/DisclosureRow'
 import { TextShimmer } from '../../ui/TextShimmer'
 import type { ToolCallInfo } from '../../../services/agent/agent-engine'
@@ -63,6 +65,7 @@ function fileSummary(toolName: string, args: Record<string, unknown>, t: (key: T
 
 export default function ToolCallBlock({ toolCall }: Props) {
   const { t } = useTranslation()
+  const [menu, setMenu] = useState<{ x: number; y: number; id: string }>()
   const [expanded, setExpanded] = useState(false)
   const { toolName, arguments: args, status, result, error, duration_ms } = toolCall
 
@@ -112,7 +115,21 @@ export default function ToolCallBlock({ toolCall }: Props) {
   ) : null
 
   return (
-    <div data-tool={toolName} data-state={status}>
+    <div data-tool={toolName} data-state={status} onContextMenu={event => {
+      // 选中的原文仍交给系统菜单。工具卡的快捷操作不替代审批和恢复入口。
+      if (!hasBody || window.getSelection()?.toString()) return
+      event.preventDefault()
+      event.stopPropagation()
+      setMenu({ x: event.clientX, y: event.clientY, id: toolCall.id })
+    }}>
+      {menu?.id === toolCall.id && <ContextMenu position={menu} onClose={() => setMenu(undefined)}
+        label={toolName} items={[
+          { key: 'details', label: t('action.details'), onClick: () => setExpanded(true) },
+          { key: 'copy', label: t('action.copy'), onClick: async () => {
+            try { await navigator.clipboard.writeText(error || result || JSON.stringify(args, null, 2)) }
+            catch { toast.error(t('editor.clipboardFailed')) }
+          } },
+        ]} />}
       <DisclosureRow
         icon={<ToolIcon toolName={toolName} />}
         title={toolName}

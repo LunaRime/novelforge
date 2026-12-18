@@ -64,7 +64,7 @@ export function FileChapterContinuation({ token, number, source, disabled, onPub
         </label>
         <div className="flex flex-col gap-1">
           <label htmlFor="nf-file-continuation-guidance">{t('project.fileEditorContinuationGuidance')}</label>
-          <MarkdownField startInEdit id="nf-file-continuation-guidance" value={guidance} maxLength={4000} readOnly={status === 'running' || Boolean(proposal)}
+          <MarkdownField compact startInEdit id="nf-file-continuation-guidance" value={guidance} maxLength={4000} readOnly={status === 'running' || Boolean(proposal)}
             onChange={event => setGuidance(event.target.value)} />
         </div>
         <div className="flex flex-wrap gap-2">

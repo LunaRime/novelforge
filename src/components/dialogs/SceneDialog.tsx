@@ -133,7 +133,7 @@ export default function SceneDialog({ isOpen, onClose, chapterNumber, editing, n
             <Label className="text-xs font-semibold mb-1.5 block" style={{ color: 'var(--color-text)' }}>
               {t('scene.summary')}
             </Label>
-            <MarkdownField startInEdit
+            <MarkdownField compact startInEdit
               value={summary}
               onChange={e => setSummary(e.target.value)}
               rows={4}
