@@ -1562,7 +1562,7 @@ export interface DevPerfSnapshot {
   }
   app: Array<{ type: string; pid: number; cpuPercent: number; memoryKB: number }>
   db: { projectPath: string | null; size: number; walSize: number }
-  logs: { dir: string; files: number; bytes: number }
+  logs: { dir: string; files: number; bytes: number; sampledAt: number }
 }
 
 export interface DevChannels {
@@ -1633,7 +1633,7 @@ export interface DevChannels {
   }
   /** 开发者控制台：主进程/DB/日志性能快照 */
   'dev:perf': {
-    args: []
+    args: [refreshLogs?: boolean]
     return: DevPerfSnapshot
   }
 }

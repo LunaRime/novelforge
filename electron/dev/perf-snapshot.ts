@@ -12,38 +12,79 @@ import { getProjectDataDir, NOVELFORGE_HOME } from '../utils/config-utils'
 import type { DevPerfSnapshot } from '../../src/shared/ipc-channels'
 
 const loopDelay = monitorEventLoopDelay({ resolution: 20 })
-loopDelay.enable()
+let release: NodeJS.Timeout | undefined
+let cached: DevPerfSnapshot['logs'] | undefined
+let scanning: Promise<DevPerfSnapshot['logs']> | undefined
+let collecting: Promise<DevPerfSnapshot> | undefined
 
-function safeStat(file: string): number {
-  try { return fs.statSync(file).size } catch { return 0 }
+/** 多个窗口共用采样周期。没有续订的窗口（包括异常退出）不会留下常驻计时器。 */
+function sampleDelay() {
+  if (release) clearTimeout(release)
+  else loopDelay.enable()
+  release = setTimeout(() => {
+    loopDelay.disable()
+    loopDelay.reset()
+    release = undefined
+  }, 5000)
+  release.unref()
+  const delay = loopDelay.mean / 1e6
+  loopDelay.reset()
+  return Number.isFinite(delay) ? delay : 0
 }
 
-function walkLogs(dir: string): { files: number; bytes: number } {
+async function safeStat(file: string) {
+  try { return (await fs.promises.stat(file)).size } catch { return 0 }
+}
+
+/** 仅遍历固定日志根目录下的普通文件。限制同时提交的文件系统请求，留出前台读写机会。 */
+async function scanLogs(dir: string) {
   let files = 0
   let bytes = 0
-  try {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const target = path.join(dir, entry.name)
-      if (entry.isDirectory()) {
-        const sub = walkLogs(target)
-        files += sub.files
-        bytes += sub.bytes
-      } else if (entry.name.endsWith('.log')) {
-        files += 1
-        bytes += safeStat(target)
+  const pending = [dir]
+  while (pending.length) {
+    const folder = pending.pop()!
+    try {
+      const entries = await fs.promises.readdir(folder, { withFileTypes: true })
+      for (let i = 0; i < entries.length; i += 16) {
+        await Promise.all(entries.slice(i, i + 16).map(async entry => {
+          const target = path.join(folder, entry.name)
+          if (entry.isDirectory()) pending.push(target)
+          else if (entry.isFile() && entry.name.endsWith('.log')) {
+            files++
+            // 等待读取后再累加，避免并发回调覆盖彼此的计数。
+            const size = await safeStat(target)
+            bytes += size
+          }
+        }))
       }
-    }
-  } catch {
-    // 日志目录不存在 / 无权限：返回已统计部分
+    } catch { /* 日志轮转或目录不可读时保留其余统计。 */ }
   }
-  return { files, bytes }
+  return { dir, files, bytes, sampledAt: Date.now() }
 }
 
-export function getPerfSnapshot(): DevPerfSnapshot {
+function readLogs(force: boolean) {
+  if (scanning) return scanning
+  if (!force && cached && Date.now() - cached.sampledAt < 30_000) return cached
+  scanning = scanLogs(path.join(NOVELFORGE_HOME, 'logs'))
+    .then(result => { cached = result; return result })
+    .finally(() => { scanning = undefined })
+  return scanning
+}
+
+export function getPerfSnapshot(force = false): Promise<DevPerfSnapshot> {
+  // 手动刷新可跳过日志缓存，已有磁盘扫描仍共享。
+  if (force) return collect(true)
+  collecting ??= collect(false).finally(() => { collecting = undefined })
+  return collecting
+}
+
+async function collect(force: boolean): Promise<DevPerfSnapshot> {
   const memory = process.memoryUsage()
   const projectPath = getCurrentProjectPath()
   const dbFile = projectPath ? path.join(getProjectDataDir(projectPath), 'vela.db') : ''
-  const logDir = path.join(NOVELFORGE_HOME, 'logs')
+  const [logs, size, walSize] = await Promise.all([
+    readLogs(force), dbFile ? safeStat(dbFile) : 0, dbFile ? safeStat(dbFile + '-wal') : 0,
+  ])
 
   let appMetrics: DevPerfSnapshot['app'] = []
   try {
@@ -57,8 +98,6 @@ export function getPerfSnapshot(): DevPerfSnapshot {
     appMetrics = []
   }
 
-  const eventLoopDelayMs = loopDelay.mean / 1e6
-  loopDelay.reset()
 
   return {
     main: {
@@ -68,14 +107,10 @@ export function getPerfSnapshot(): DevPerfSnapshot {
       heapTotal: memory.heapTotal,
       external: memory.external,
       uptimeSec: process.uptime(),
-      eventLoopDelayMs: Number.isFinite(eventLoopDelayMs) ? eventLoopDelayMs : 0,
+      eventLoopDelayMs: sampleDelay(),
     },
     app: appMetrics,
-    db: {
-      projectPath,
-      size: dbFile ? safeStat(dbFile) : 0,
-      walSize: dbFile ? safeStat(`${dbFile}-wal`) : 0,
-    },
-    logs: { dir: logDir, ...walkLogs(logDir) },
+    db: { projectPath, size, walSize },
+    logs,
   }
 }
