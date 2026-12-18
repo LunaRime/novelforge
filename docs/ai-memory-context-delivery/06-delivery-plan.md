@@ -978,3 +978,6 @@ Logo 采用深墨绿圆角底、暖白书页与抬头飞鸟，雾青翻页形成
 
 - [x] 12.6 欢迎页保留一个主按钮，精简封面。窄窗分区切换保留编辑器节点，优化顶栏、设置与记忆台账排版。实测 1280×800、390×760 及俄语 150% 缩放与 28 px 字号，覆盖 Esc 和旧配置恢复。移动尺寸使用 Electron 模拟，未做手机真机验收。
 - [x] 12.7 本地类型、核心类型、lint、边界、三语检查、生产构建和构建契约通过。全量 4561 通过、3 跳过，存储契约 122 通过。
+
+- [x] 12.8 [PR #91](https://github.com/LunaRime/novelforge/pull/91) 已合并。× [PR 检查](https://github.com/LunaRime/novelforge/actions/runs/50320865599)仅 macOS 1/2 排队取消，按授权例外合并。[PR CodeQL](https://github.com/LunaRime/novelforge/actions/runs/50320860431) 通过，PR 开放告警 0。
+- [x] 12.9 主目录已同步至 `237b2212`，文件树与 PR 一致。[主线检查](https://github.com/LunaRime/novelforge/actions/runs/50321585649) Windows 三片、Ubuntu、macOS 两片、静态检查、存储契约和构建均通过。[主线 CodeQL](https://github.com/LunaRime/novelforge/actions/runs/50321584747) 通过，合并前后 83 个历史告警编号一致。
