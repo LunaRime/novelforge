@@ -418,10 +418,16 @@ export async function addChunks(
 
     if (tableNames.includes(TABLE_NAME)) {
       const table = await db.openTable(TABLE_NAME)
-      const existingSchema = await table.schema()
+      let existingSchema = await table.schema()
+      // Arrow 可能省略整批未提供的可选标题。原位补列保留旧数据文件，让在途查询读完原快照。
+      if (!existingSchema.fields.some(f => f.name === 'chapterTitle')) {
+        await addNullableColumn(table, 'chapterTitle', 'string')
+        existingSchema = await table.schema()
+      }
       const existingFieldNames = existingSchema.fields.map(f => f.name)
       // 检查旧表 schema 是否包含所有必要字段
-      const requiredFields = ['id', 'docId', 'fileName', 'text', 'chunkIndex', 'totalChunks', 'importedAt', 'chapterNumber', 'chapterTitle', 'tokens', 'vector']
+      const requiredFields = ['id', 'docId', 'fileName', 'text', 'chunkIndex', 'totalChunks', 'importedAt', 'chapterNumber', 'chapterTitle', 'tokens']
+      if (VECTOR_DIM > 0) requiredFields.push('vector')
       const hasAllFields = requiredFields.every(f => existingFieldNames.includes(f))
 
       if (hasAllFields) {
@@ -569,8 +575,9 @@ async function ensureVectorIndex(projectPath: string): Promise<void> {
 
     // 检查是否有 vector 列（纯 FTS 模式则跳过）
     const schema = await table.schema()
-    const hasVectorCol = schema.fields.some(f => f.name === 'vector')
-    if (!hasVectorCol) return
+    // 当前 IVF_PQ 配置要求向量维度可被 64 整除，其余维度保持精确扫描。
+    const dimensions = detectVectorDimFromSchema(schema.fields)
+    if (!dimensions || dimensions % 64 !== 0) return
 
     // 检查是否已有向量索引
     const existingIndices = await table.listIndices()
