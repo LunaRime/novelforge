@@ -786,6 +786,8 @@ flowchart LR
 
 - [x] M5 [记录 14 个入口的分组、交互证据和按页回退方法](14-markdown-tool-placement.md#m1m4-实施记录)。× 实体触屏与系统输入法候选窗未实机验证。
 
+- [x] M 与 F 同批通过 [PR #89](https://github.com/LunaRime/novelforge/pull/89) 合入 `master`，合并和同步证据见下方 F 记录。
+
 ### F：桌面资源占用与功能等价验收（6–10 人日）
 
 F1 可从现有打包版开始采集；F2 按占用与用户等待选两项热点。F3 在 A 的聊天续行、M 的界面改动及 P3 的检索接入时复用同一混合负载，独立验收资源、公平性和输出等价。新增画册和站点能力在对应模块可用后加入回归。[桌面优化与验收矩阵](15-desktop-resource-performance.md)
@@ -825,6 +827,8 @@ F1 可从现有打包版开始采集；F2 按占用与用户等待选两项热�
 - [x] F3.12 基线 `434e64e0` 和最终代码 `66687f8b` 各 30 分钟、30 次切换，SQLite 两稿与文件原章全部一致。末次私有内存均约 233 MiB，稳定段斜率分别 +0.42、+0.50 MiB/次，未证明内存改善。
 
 - [x] F3.13 `88160f93` 与 `91eeb302` 各运行两小时，间隔 4 分钟各 30 次切换，稿件核对均通过。[记录斜率、句柄和未测项](15-desktop-resource-performance.md#f3-切换耐久性与未测项)。× 两轮 GPU 进程句柄均净增 48，实体低内存设备、显存、真实模型和长测内恢复导出等未覆盖。
+
+- [x] M/F 合并与主目录同步。[PR #89](https://github.com/LunaRime/novelforge/pull/89) 的 `91557d9e` 通过 [CI](https://github.com/LunaRime/novelforge/actions/runs/50242160776) 和 [CodeQL](https://github.com/LunaRime/novelforge/actions/runs/50242158478)，PR 开放告警 0。合并 `00941458` 的 [push CI](https://github.com/LunaRime/novelforge/actions/runs/50242733876) 和 [CodeQL](https://github.com/LunaRime/novelforge/actions/runs/50242733702) 通过。两次 macOS 各分片正常运行并通过，发布任务按条件跳过。主目录快进同步 41 个文件，合并树与 PR 树均为 `5d146d8f`，工作区干净。主线开放告警 83 条，本批变更文件命中 0 条。
 
 ## 6. 迁移、兼容与回退
 
