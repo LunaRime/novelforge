@@ -146,9 +146,13 @@ export type WritingFont = FontId
 
 // ─── 缩放常量 ─────────────────────────────────────────────────────────────
 
-const ZOOM_STEP = 0.05
-const ZOOM_MIN = 0.7
-const ZOOM_MAX = 1.5
+export const ZOOM_STEP = 0.05
+export const ZOOM_MIN = 0.7
+export const ZOOM_MAX = 1.5
+export const clampZoom = (value: number) => Number.isFinite(value)
+  ? +Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, value)).toFixed(2)
+  : 1
+
 /** 基准 font-size（未缩放时 html 的字号，px） */
 const BASE_FONT_SIZE = 14 as const
 
@@ -203,6 +207,8 @@ export const useThemeStore = create<ThemeState>()(
 
       setTheme: (theme: Theme) => {
         const resolved = resolveTheme(theme)
+        // 新选择的深色主题无需再执行旧版深蓝主题迁移。
+        if (theme === 'dark') localStorage.setItem('vela-theme-migrated', '1')
         set({ theme, resolvedTheme: resolved })
         applyTheme(resolved, get().customColors)
       },
@@ -240,25 +246,11 @@ export const useThemeStore = create<ThemeState>()(
         applyUiFont(uiFont)
       },
 
-      zoomIn: () => {
-        const next = Math.min(ZOOM_MAX, +(get().zoom + ZOOM_STEP).toFixed(2))
-        set({ zoom: next })
-        applyZoom(next)
-      },
-
-      zoomOut: () => {
-        const next = Math.max(ZOOM_MIN, +(get().zoom - ZOOM_STEP).toFixed(2))
-        set({ zoom: next })
-        applyZoom(next)
-      },
-
-      zoomReset: () => {
-        set({ zoom: 1.0 })
-        applyZoom(1.0)
-      },
-
-      setZoom: (zoom: number) => {
-        const clamped = +Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, zoom)).toFixed(2)
+      zoomIn: () => get().setZoom(get().zoom + ZOOM_STEP),
+      zoomOut: () => get().setZoom(get().zoom - ZOOM_STEP),
+      zoomReset: () => get().setZoom(1),
+      setZoom: zoom => {
+        const clamped = clampZoom(zoom)
         set({ zoom: clamped })
         applyZoom(clamped)
       },
@@ -275,6 +267,12 @@ export const useThemeStore = create<ThemeState>()(
     }),
     {
       name: 'vela-theme',
+      // 旧版 Electron 用对数级别保存缩放，优先使用新版比例。
+      merge: (saved, current) => {
+        const state = saved as Partial<ThemeState> | undefined
+        const legacy = state?.zoom == null ? Number(localStorage.getItem('vela-zoom-level')) : 0
+        return { ...current, ...state, zoom: clampZoom(state?.zoom ?? 1.2 ** legacy) }
+      },
       partialize: (state) => ({
         theme: state.theme,
         customColors: state.customColors,

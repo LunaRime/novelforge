@@ -3,7 +3,8 @@
   z-index: var(--z-dropdown);
   width: min(18rem, calc(100vw - 16px));
   max-height: calc(100dvh - 16px);
-  padding: 0.375rem;
+  padding: var(--space-row);
+  overflow-wrap: anywhere;
   overflow: auto;
   overscroll-behavior: contain;
   border: 1px solid var(--color-border);

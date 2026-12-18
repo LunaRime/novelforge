@@ -964,3 +964,8 @@ Logo 采用深墨绿圆角底、暖白书页与抬头飞鸟，雾青翻页形成
 - [x] 11.5 PR 首轮 Ubuntu 断言通过后，学习设置的独立 Toast 根在 jsdom 退出后仍调度渲染。隔离 Toast 并显式断言保存成功且无错误反馈，定向 2 项和 lint 通过。首轮 macOS 排队已取消，未计为通过。
 
 - [x] 11.6 [PR 检查](https://github.com/LunaRime/novelforge/actions/runs/50274733080)和[主线检查](https://github.com/LunaRime/novelforge/actions/runs/50275422362)的 Windows、Ubuntu、构建和契约通过。× PR 的 macOS 1/2 通过、2/2 排队取消，经确认按例外合并。主线两片排队取消，两次工作流总状态均为取消。[PR CodeQL](https://github.com/LunaRime/novelforge/actions/runs/50274726306) 和[主线 CodeQL](https://github.com/LunaRime/novelforge/actions/runs/50275421986)通过，PR 开放告警 0，主线合并前后历史告警 83 条，本批文件涉及的 10 个历史编号无变化。
+
+## 12. 前端打磨与首次启动
+
+- [x] 12.1 延用主题色、字阶、圆角和阴影 Token，统一控件及浮层时长、面板与行间距。按钮、输入框、弹窗、菜单、表格和 Toast 分别处理交互反馈、可用宽度和读屏语义。
+- [x] 12.2 正文 14–28 px，界面 70%–150%。保留 17/18 px 和快捷键，校验历史配置、直接设置和首次恢复。界面缩放即时生效，设置页正文沿用预览后应用。组件与边界测试通过 118 项。

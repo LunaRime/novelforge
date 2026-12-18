@@ -5,6 +5,7 @@ import { useTranslation } from '../../hooks/useTranslation'
 import { DEFAULT_WRITING_APPEARANCE, type WritingAppearance } from '../../stores/editor-prefs-store'
 import { Button } from '../ui/Button'
 import { OptionCards } from '../ui/ChoiceControls'
+import { AppearanceScale } from './AppearanceScale'
 import './writing-appearance.css'
 
 interface Props {
@@ -31,6 +32,9 @@ export default function WritingAppearanceSection({ appearance, dirty, onChange, 
       {/* 允许预览草稿设置，应用操作才会更新作者的正文和导航。 */}
       <div className="nf-writing-settings-layout">
         <div className="nf-writing-settings-fields">
+          <div className="p-3">
+            <AppearanceScale size={appearance.proseFontSize} onSize={proseFontSize => onChange({ proseFontSize })} />
+          </div>
           <div className="nf-writing-setting-row" role="group" aria-label={t('settings.fontSize')}>
             <span>{t('settings.fontSize')}</span>
             <OptionCards size="sm" value={appearance.proseFontSize}

@@ -8,7 +8,7 @@ import { cn } from '../../lib/utils'
 
 export const buttonVariants = cva(
   /* 基础：加入顺滑过渡和点击缩小回弹效果，提升交互手感 */
-  'inline-flex items-center justify-center gap-1.5 whitespace-nowrap text-xs font-medium transition-all duration-200 ease-out active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--color-bg)] focus-visible:ring-[var(--color-accent)] disabled:pointer-events-none disabled:opacity-50 cursor-pointer',
+  'inline-flex items-center justify-center gap-1.5 whitespace-nowrap text-xs font-medium transition-all duration-(--duration-control) ease-out active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--color-bg)] focus-visible:ring-[var(--color-accent)] disabled:pointer-events-none disabled:opacity-50 cursor-pointer',
   {
     variants: {
       variant: {
@@ -17,13 +17,13 @@ export const buttonVariants = cva(
         ai:
           'btn-ai',
         destructive:
-          'bg-[var(--color-error)] text-white shadow-[var(--shadow-sm)] hover:shadow-[0_4px_12px_rgba(var(--color-error-rgb),0.3)] transition-all duration-200 hover:brightness-110 active:scale-[0.96]',
+          'bg-[var(--color-error)] text-white shadow-[var(--shadow-sm)] hover:shadow-[0_4px_12px_rgba(var(--color-error-rgb),0.3)] transition-all duration-(--duration-control) hover:brightness-110 active:scale-[0.96]',
         outline:
-          'border border-[var(--color-border)] bg-transparent text-[var(--color-text)] hover:bg-[var(--color-hover)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition-all duration-200',
+          'border border-[var(--color-border)] bg-transparent text-[var(--color-text)] hover:bg-[var(--color-hover)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition-all duration-(--duration-control)',
         ghost:
-          'text-[var(--color-text-secondary)] hover:bg-[var(--color-hover)] hover:text-[var(--color-text)] active:scale-[0.98] transition-all duration-200',
+          'text-[var(--color-text-secondary)] hover:bg-[var(--color-hover)] hover:text-[var(--color-text)] active:scale-[0.98] transition-all duration-(--duration-control)',
         success:
-          'bg-[var(--color-success)] text-white shadow-[var(--shadow-sm)] hover:shadow-[0_4px_12px_rgba(var(--color-success-rgb),0.3)] transition-all duration-200 hover:brightness-110 active:scale-[0.96]',
+          'bg-[var(--color-success)] text-white shadow-[var(--shadow-sm)] hover:shadow-[0_4px_12px_rgba(var(--color-success-rgb),0.3)] transition-all duration-(--duration-control) hover:brightness-110 active:scale-[0.96]',
       },
       size: {
         default: 'h-7 px-3 py-1 rounded-md',    /* 28px 高 */

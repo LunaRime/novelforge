@@ -142,10 +142,6 @@ export default function App() {
     // 初始化 MCP Store
     useMCPStore.getState().init().catch(e => console.warn('[MCP] 初始化失败:', e))
     // 工作流检查点在作品打开并完成数据初始化后恢复；此时尚无项目库，不能提前读取。
-    if (ipc.isElectron) {
-      const savedZoom = localStorage.getItem('vela-zoom-level')
-      if (savedZoom) ipc.setZoomLevel(parseFloat(savedZoom))
-    }
     // 渲染层门禁：未启用时隐藏命令面板/设置页入口
     if (__DEV_CONSOLE__) void useDevConsoleStore.getState().refresh()
 

@@ -34,7 +34,7 @@ export function Table({
 }: Props) {
   return (
     <div
-      className={cn('overflow-x-auto rounded-md', className)}
+      className={cn('min-w-0 max-w-full overflow-x-auto rounded-md', className)}
       style={{ border: '1px solid var(--color-border)' }}
     >
       <table className="w-full text-xs" style={{ borderCollapse: 'collapse' }}>
@@ -43,6 +43,7 @@ export function Table({
             {headers.map((h, hi) => (
               /* 用下标而非表头文本作 key：同名列（如两个「字数」）会撞 key */
               <th
+                scope="col"
                 key={hi}
                 className="px-3 py-1.5 text-left font-semibold"
                 style={{

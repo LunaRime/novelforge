@@ -56,7 +56,7 @@ export function MenuItem({
       onClick={!disabled ? onClick : undefined}
       disabled={disabled}
       className={cn(
-        'w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]',
+        'w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors duration-(--duration-control) rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]',
         className,
       )}
       style={{

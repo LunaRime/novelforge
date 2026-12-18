@@ -90,30 +90,25 @@ function ToastContainer() {
 // ===== 单条 Toast =====
 
 /** 类型 → 视觉映射（左边框颜色 + 图标 + 背景渐变） */
-const TOAST_STYLE: Record<ToastType, { border: string; bg: string; icon: React.ReactNode }> = {
+const TOAST_STYLE: Record<ToastType, { border: string; icon: React.ReactNode }> = {
   success: {
     border: 'var(--color-success)',
-    bg: 'linear-gradient(135deg, rgba(var(--color-success-rgb), 0.12), rgba(var(--color-success-rgb), 0.04))',
     icon: <CheckCircle2 size={14} style={{ color: 'var(--color-success)', flexShrink: 0 }} />
   },
   error: {
     border: 'var(--color-error)',
-    bg: 'linear-gradient(135deg, rgba(var(--color-error-rgb), 0.12), rgba(var(--color-error-rgb), 0.04))',
     icon: <AlertTriangle size={14} style={{ color: 'var(--color-error)', flexShrink: 0 }} />
   },
   warning: {
     border: 'var(--color-warning)',
-    bg: 'linear-gradient(135deg, rgba(var(--color-warning-rgb), 0.12), rgba(var(--color-warning-rgb), 0.04))',
     icon: <AlertTriangle size={14} style={{ color: 'var(--color-warning)', flexShrink: 0 }} />
   },
   info: {
     border: 'var(--color-accent)',
-    bg: 'linear-gradient(135deg, rgba(var(--color-accent-rgb), 0.12), rgba(var(--color-accent-rgb), 0.04))',
     icon: <Info size={14} style={{ color: 'var(--color-accent)', flexShrink: 0 }} />
   },
   ai: {
     border: 'var(--color-accent)',
-    bg: 'linear-gradient(135deg, rgba(var(--color-accent-rgb), 0.12), rgba(var(--color-accent-rgb), 0.04))',
     icon: <Sparkles size={14} style={{ color: 'var(--color-accent)', flexShrink: 0 }} />
   },
 }
@@ -143,7 +138,7 @@ function ToastItemView({ item, onRemove }: { item: ToastItem; onRemove: (id: num
     dismiss()
   }
 
-  const { border, bg, icon } = TOAST_STYLE[item.type]
+  const { border, icon } = TOAST_STYLE[item.type]
 
   return (
     <div
@@ -153,21 +148,20 @@ function ToastItemView({ item, onRemove }: { item: ToastItem; onRemove: (id: num
         ${isExiting ? 'animate-toast-exit' : 'animate-toast-enter'}
       `}
       style={{
-        background: bg,
-        backgroundColor: 'color-mix(in srgb, var(--color-sidebar) 92%, transparent)',
-        backdropFilter: 'blur(24px)',
+        backgroundColor: 'var(--color-editor-bg)',
         border: `1px solid var(--color-border)`,
         borderLeft: `3px solid ${border}`,
         boxShadow: 'var(--shadow-popover)',
-        maxWidth: 380,
-        minWidth: 260,
+        maxWidth: 'min(380px, 90vw)',
+        minWidth: 'min(260px, 90vw)',
       }}
     >
       {/* 第一行：图标 + 消息 + 关闭 */}
       <div className="flex items-start gap-3">
         <div className="flex-shrink-0 mt-0.5">{icon}</div>
         <span
-          className="flex-1 text-xs leading-relaxed"
+          role={item.type === 'error' ? 'alert' : 'status'}
+          className="min-w-0 flex-1 text-xs leading-relaxed"
           style={{
             color: 'var(--color-text)',
             whiteSpace: 'pre-wrap',
@@ -177,8 +171,8 @@ function ToastItemView({ item, onRemove }: { item: ToastItem; onRemove: (id: num
           {item.message}
         </span>
         <button
-          onClick={dismiss}
-          className="flex-shrink-0 p-0.5 rounded transition-all duration-150 hover:bg-[var(--color-hover)]"
+          aria-label={t('action.close')} onClick={dismiss}
+          className="flex-shrink-0 p-0.5 rounded transition-all duration-(--duration-control) hover:bg-[var(--color-hover)]"
           style={{
             background: 'none',
             border: 'none',
@@ -193,7 +187,7 @@ function ToastItemView({ item, onRemove }: { item: ToastItem; onRemove: (id: num
 
       {/* 第二行：操作按钮 */}
       {item.actions && item.actions.length > 0 && (
-        <div className="flex justify-end gap-1.5">
+        <div className="flex flex-wrap justify-end gap-1.5">
           {item.actions.map((action, i) => (
             <button
               key={i}
