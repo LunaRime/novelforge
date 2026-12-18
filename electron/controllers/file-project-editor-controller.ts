@@ -190,7 +190,18 @@ export function registerFileProjectEditorController() {
     }
     // Agent 使用相同的定位符与历史映射，只读取现有文件，不刷新编辑器索引。
     const documentPort = await createFileEditorOpenPort({ ...portOptions, repo: {
-      byId: async id => (await repo.readByIds([id])).get(id) ?? null,
+      byId: async id => {
+        // 章号只用于定位，每次从磁盘核验身份并读取最新正文。换号或新增章节时重新查找。
+        const locator = `doc://chapter/${id}`
+        const number = numbers.get(locator)
+        if (number !== undefined) {
+          const stored = await repo.readCurrentChapterAt(number)
+          if (stored?.chapter.id === id) return stored
+        }
+        const found = (await repo.readByIds([id])).get(id)
+        if (found) numbers.set(locator, found.chapter.number)
+        return found ?? null
+      },
     } })
     await assertCandidate()
     if (requests.get(sender.id) !== token) throw new Error('File editor session changed')
@@ -529,7 +540,7 @@ export function registerFileProjectEditorController() {
       const snapshot = await loadImportSource(session, assertCurrent, firstNumber, chapters)
       const path = await checkedImportIndexPath(session)
       assertCurrent()
-      return indexImportedChapters(path, snapshot.chapters)
+      return indexImportedChapters(path, snapshot.chapters, assertCurrent)
     })
   })
 
@@ -545,7 +556,7 @@ export function registerFileProjectEditorController() {
       }))
       const path = await checkedImportIndexPath(session)
       assertCurrent()
-      return rebuildFileImportIndex(path, chapters)
+      return rebuildFileImportIndex(path, chapters, assertCurrent)
     })
   })
 

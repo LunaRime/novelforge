@@ -386,7 +386,10 @@ test('saves with the displayed revision and restores the selected read-only docu
   expect(invoke).toHaveBeenCalledWith('project:file-editor-save', 'session', current, 'revision', 'saved draft')
   const select = document.querySelector('select')!
   await act(async () => { select.value = history; select.dispatchEvent(new Event('change', { bubbles: true })) })
-  expect(body.readOnly && body.value === 'old draft').toBe(true)
+  // 切换文档须隔离原稿的撤销栈与未关闭的菜单，重新定位当前宿主。
+  const historyBody = document.querySelector('textarea')!
+  expect(historyBody).not.toBe(body)
+  expect(historyBody.readOnly && historyBody.value === 'old draft').toBe(true)
   await act(async () => root.unmount())
   host.remove()
   await render()

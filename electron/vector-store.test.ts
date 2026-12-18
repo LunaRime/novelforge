@@ -183,6 +183,25 @@ describe('LanceDB 端到端：tokens 写入 + 回填（L3 T2）', () => {
       Array<{ id: string; text: string; tokens?: string | null }>
   }
 
+  it.each([true, false])('无标题追加不删除读者正在使用的快照，向量模式 %s', async withVector => {
+    const projectPath = makeTempProject()
+    try {
+      const vectors = withVector ? [[1, 0]] : undefined
+      const write = (n: number) => addChunks(projectPath, randomUUID(), n + '.txt', ['正文' + n], vectors, undefined, { chapterNumber: n })
+      expect((await write(1)).success).toBe(true)
+      const db = await getConnection(projectPath)
+      const reader = await db.openTable('chunks')
+      const version = await reader.version()
+      await reader.checkout(version)
+      expect((await write(2)).success).toBe(true)
+      expect((await write(3)).success).toBe(true)
+      expect((await reader.query().toArray()).map(row => row.text)).toEqual(['正文1'])
+      expect((await readChunks(projectPath)).map(row => row.text).sort()).toEqual(['正文1', '正文2', '正文3'])
+    } finally {
+      await cleanupProject(projectPath)
+    }
+  })
+
   it('addChunks 写入 tokens → 缺失行回填 → 重复回填零动作（幂等）', async () => {
     const projectPath = makeTempProject()
     try {

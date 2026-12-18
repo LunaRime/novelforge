@@ -305,7 +305,7 @@ function NovelConfigContent({ source }: { source: NovelConfigScope }) {
             generatingField={generatingField}
             onAIGenerate={handleFieldGenerate}
           >
-            <MarkdownField value={config.coreOutline} onChange={(e) => update('coreOutline', e.target.value)} placeholder={t('novelConfig.coreOutlinePlaceholder')} rows={4} />
+            <MarkdownField compact value={config.coreOutline} onChange={(e) => update('coreOutline', e.target.value)} placeholder={t('novelConfig.coreOutlinePlaceholder')} rows={4} />
           </Section>
 
           {/* 世界观设定 */}
@@ -316,7 +316,7 @@ function NovelConfigContent({ source }: { source: NovelConfigScope }) {
             generatingField={generatingField}
             onAIGenerate={handleFieldGenerate}
           >
-            <MarkdownField value={config.worldSetting} onChange={(e) => update('worldSetting', e.target.value)} placeholder={t('novelConfig.worldSettingPlaceholder')} rows={4} />
+            <MarkdownField compact value={config.worldSetting} onChange={(e) => update('worldSetting', e.target.value)} placeholder={t('novelConfig.worldSettingPlaceholder')} rows={4} />
           </Section>
 
           {/* 金手指 */}
@@ -327,7 +327,7 @@ function NovelConfigContent({ source }: { source: NovelConfigScope }) {
             generatingField={generatingField}
             onAIGenerate={handleFieldGenerate}
           >
-            <MarkdownField value={config.goldenFinger} onChange={(e) => update('goldenFinger', e.target.value)} placeholder={t('novelConfig.cheatPlaceholder')} rows={3} />
+            <MarkdownField compact value={config.goldenFinger} onChange={(e) => update('goldenFinger', e.target.value)} placeholder={t('novelConfig.cheatPlaceholder')} rows={3} />
           </Section>
 
           {/* 主角人设 */}
@@ -338,7 +338,7 @@ function NovelConfigContent({ source }: { source: NovelConfigScope }) {
             generatingField={generatingField}
             onAIGenerate={handleFieldGenerate}
           >
-            <MarkdownField value={config.protagonistProfile} onChange={(e) => update('protagonistProfile', e.target.value)} placeholder={t('novelConfig.protagonistPlaceholder')} rows={4} />
+            <MarkdownField compact value={config.protagonistProfile} onChange={(e) => update('protagonistProfile', e.target.value)} placeholder={t('novelConfig.protagonistPlaceholder')} rows={4} />
           </Section>
 
           {/* 全局写作要求 */}
@@ -349,7 +349,7 @@ function NovelConfigContent({ source }: { source: NovelConfigScope }) {
             generatingField={generatingField}
             onAIGenerate={handleFieldGenerate}
           >
-            <MarkdownField
+            <MarkdownField compact
               value={config.globalGuidance}
               onChange={(e) => update('globalGuidance', e.target.value)}
               placeholder={t('novelConfig.globalWritingPlaceholder')}
@@ -365,7 +365,7 @@ function NovelConfigContent({ source }: { source: NovelConfigScope }) {
             generatingField={generatingField}
             onAIGenerate={handleFieldGenerate}
           >
-            <MarkdownField
+            <MarkdownField compact
               value={config.writingStyle || ''}
               onChange={(e) => update('writingStyle', e.target.value)}
               placeholder={t('novelConfig.stylePlaceholder')}
@@ -375,7 +375,7 @@ function NovelConfigContent({ source }: { source: NovelConfigScope }) {
 
           {/* 参考作品 */}
           <Section hidden={section !== 7} title={t('novelConfig.referenceWorks')} desc={t('novelConfig.referenceWorksDesc')}>
-            <MarkdownField value={config.referenceWorks || ''} onChange={(e) => update('referenceWorks', e.target.value)} placeholder={t('novelConfig.referenceWorksPlaceholder')} rows={2} />
+            <MarkdownField compact value={config.referenceWorks || ''} onChange={(e) => update('referenceWorks', e.target.value)} placeholder={t('novelConfig.referenceWorksPlaceholder')} rows={2} />
           </Section>
           <Section hidden={section !== 8} title={t('characterPlanning.title')} desc={t('characterPlanning.description')}>
             {section === 8 && <CharacterPlanningFields

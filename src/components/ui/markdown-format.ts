@@ -44,6 +44,13 @@ export function formatTextarea(field: HTMLTextAreaElement, format: MarkdownForma
   const { from, to, insert, anchor, head } = markdownFormatChange(field.value, field.selectionStart, field.selectionEnd, format)
   const next = field.value.slice(0, from) + insert + field.value.slice(to)
   if (field.maxLength >= 0 && next.length > field.maxLength) return
+  // Chromium 的原生编辑事务保留撤销栈。无此能力的宿主仍走受控输入事件。
+  field.focus({ preventScroll: true })
+  field.setSelectionRange(from, to)
+  if (document.execCommand?.('insertText', false, insert)) {
+    field.setSelectionRange(anchor, head)
+    return
+  }
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
   setter?.call(field, next)
   field.dispatchEvent(new Event('input', { bubbles: true }))

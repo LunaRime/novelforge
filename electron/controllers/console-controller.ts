@@ -63,9 +63,9 @@ export function registerConsoleController() {
   })
 
   /** 开发者控制台：性能快照 */
-  guardedHandle('dev:perf', async () => {
+  guardedHandle('dev:perf', async (_event, refreshLogs?: boolean) => {
     assertDevConsoleEnabled()
-    return getPerfSnapshot()
+    return getPerfSnapshot(refreshLogs === true)
   })
 
 }

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Button } from '../ui/Button'
 import { Spinner } from '../ui/Spinner'
 import { useTranslation } from '../../hooks/useTranslation'
 import { ipc } from '../../services/ipc-client'
@@ -37,26 +38,33 @@ export default function DevPerformanceTab({ active }: { active: boolean }) {
   const [snapshot, setSnapshot] = useState<DevPerfSnapshot | null>(null)
   const [error, setError] = useState('')
 
-  const load = useCallback(async () => {
+  const sequence = useRef({ currentId: 0 })
+  const load = useCallback(async (force = false) => {
+    const id = ++sequence.current.currentId
     try {
-      setSnapshot(await ipc.invoke('dev:perf'))
+      const next = await ipc.invoke('dev:perf', force)
+      if (id !== sequence.current.currentId) return
+      setSnapshot(next)
       setError('')
     } catch (e) {
+      if (id !== sequence.current.currentId) return
       setError(e instanceof Error ? e.message : String(e))
     }
   }, [])
 
   useEffect(() => {
     if (!active) return
+    const session = sequence.current
     const kickoff = setTimeout(() => { void load() }, 0)
     const timer = setInterval(() => { void load() }, 2000)
-    return () => { clearTimeout(kickoff); clearInterval(timer) }
+    return () => { session.currentId++; clearTimeout(kickoff); clearInterval(timer) }
   }, [active, load])
 
   const rendererMemory = (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory?.usedJSHeapSize
 
   return (
     <div className="h-full overflow-y-auto px-6 py-3">
+      <Button variant="ghost" size="sm" onClick={() => void load(true)}>{t('action.refresh')}</Button>
       {error && (
         <div className="mb-3 rounded-lg px-3 py-2 text-xs" style={{ backgroundColor: 'color-mix(in srgb, var(--color-error) 8%, transparent)', color: 'var(--color-error)' }}>
           {error}
@@ -78,7 +86,7 @@ export default function DevPerformanceTab({ active }: { active: boolean }) {
           <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
             <Card label={t('dev.perfDb')} value={formatBytes(snapshot.db.size)} hint={snapshot.db.projectPath ?? '—'} />
             <Card label={t('dev.perfWal')} value={formatBytes(snapshot.db.walSize)} />
-            <Card label={t('dev.perfLogs')} value={formatBytes(snapshot.logs.bytes)} hint={`${snapshot.logs.files} ${t('dev.perfFiles')}`} />
+            <Card label={t('dev.perfLogs')} value={formatBytes(snapshot.logs.bytes)} hint={`${snapshot.logs.files} ${t('dev.perfFiles')} · ${new Date(snapshot.logs.sampledAt).toLocaleTimeString()}`} />
             {rendererMemory !== undefined && <Card label={t('dev.perfRenderer')} value={formatBytes(rendererMemory)} />}
           </div>
 

@@ -82,7 +82,18 @@ test('restores candidate operations and verifies import snapshots against receip
     expect(await prepareFileProjectForUpdate()).toBe(false)
     await writeFile(candidatePath, candidateBytes)
     expect(await invoke('agent-list', opened.token, 0, 1)).toEqual({ chapters: [{ locator, number: 1, title: 'chapter', status: 'draft' }], nextOffset: null })
-    expect(await invoke('agent-read', opened.token, locator, 0, 1)).toMatchObject({ locator, content: '2', nextOffset: null, totalChars: 1 })
+    // 已知章号不再全书扫描。章号失效时必须按 ID 复核，不能返回其他章节。
+    const scan = vi.spyOn(FileChapterStore.prototype, 'readByIds')
+    try {
+      expect(await invoke('agent-read', opened.token, locator, 0, 1)).toMatchObject({ locator, content: '2', nextOffset: null, totalChars: 1 })
+      expect(scan).not.toHaveBeenCalled()
+      const path = join(project, 'chapters/0001.md')
+      const original = await readFile(path, 'utf8')
+      await writeFile(path, original.replace(chapterId, archivedId))
+      await expect(invoke('agent-read', opened.token, locator, 0, 1)).rejects.toThrow('unavailable')
+      expect(scan).toHaveBeenCalledWith([chapterId])
+      await writeFile(path, original)
+    } finally { scan.mockRestore() }
     expect(await invoke('agent-read', opened.token, 'vela://draft/1', 0, 1)).toMatchObject({ locator: 'doc://history/1', content: '1', readOnly: true })
     const historyBytes = await readFile(join(project, history), 'utf8')
     await writeFile(join(project, history), `${historyBytes}tampered`)
@@ -94,6 +105,7 @@ test('restores candidate operations and verifies import snapshots against receip
     await expect(invoke('save', opened.token, 'doc://history/1', revision, 'bad')).rejects.toThrow()
     await expect(handlers.get('project:file-editor-save')!({ sender: { id: 2 } }, opened.token, locator, revision, 'bad')).rejects.toThrow()
     expect(await invoke('save', opened.token, locator, revision, 'updated')).toMatchObject({ indexed: true })
+    expect(await invoke('agent-read', opened.token, locator, 0, 7)).toMatchObject({ content: 'updated' })
     await expect(invoke('save', opened.token, locator, revision, 'stale')).rejects.toThrow()
     registerFileProjectEditorController()
     const restored = await invoke('open', project, opened.tabs.map(tab => tab.locator)) as ProjectChannels['project:file-editor-open']['return']

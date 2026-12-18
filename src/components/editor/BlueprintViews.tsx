@@ -184,7 +184,7 @@ export function BlueprintDetail({ selected, canWrite, saving, deleting, updateFi
 
             <div>
               <Label>{t('blueprint.mcGoal')}</Label>
-              <MarkdownField startInEdit
+              <MarkdownField compact startInEdit
                 value={selected.purpose}
                 onChange={e => updateField('purpose', e.target.value)}
                 placeholder={t('chapter.placeholderConflict')}
@@ -194,7 +194,7 @@ export function BlueprintDetail({ selected, canWrite, saving, deleting, updateFi
 
             <div>
               <Label>{t('blueprint.conflict')}</Label>
-              <MarkdownField startInEdit
+              <MarkdownField compact startInEdit
                 value={selected.keyEvents}
                 onChange={e => updateField('keyEvents', e.target.value)}
                 placeholder={t('chapter.placeholderActions')}
@@ -204,7 +204,7 @@ export function BlueprintDetail({ selected, canWrite, saving, deleting, updateFi
 
             <div>
               <Label>{t('blueprint.cliffhanger')}</Label>
-              <MarkdownField startInEdit
+              <MarkdownField compact startInEdit
                 value={selected.suspenseHook}
                 onChange={e => updateField('suspenseHook', e.target.value)}
                 placeholder={t('chapter.placeholderSuspense')}
@@ -229,7 +229,7 @@ export function BlueprintDetail({ selected, canWrite, saving, deleting, updateFi
                   {t('chapter.guidanceHint')}
                 </span>
               </Label>
-              <MarkdownField startInEdit
+              <MarkdownField compact startInEdit
                 value={selected.userGuidance}
                 onChange={e => updateField('userGuidance', e.target.value)}
                 placeholder={t('chapter.placeholderGuidance')}
@@ -257,7 +257,7 @@ export function BlueprintDetail({ selected, canWrite, saving, deleting, updateFi
                   }
                 </span>
               </Label>
-              <MarkdownField startInEdit
+              <MarkdownField compact startInEdit
                 value={selected.notes || ''}
                 onChange={e => updateField('notes', e.target.value)}
                 placeholder={t('chapter.placeholderNotes')}

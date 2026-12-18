@@ -299,7 +299,7 @@ export default function DirectoryConfigDialog({ isOpen, onClose, existingCount, 
             <Label className="text-xs font-semibold mb-2 block" style={{ color: 'var(--color-text)' }}>
               {t('blueprintGen.styleGuide')}
             </Label>
-            <MarkdownField startInEdit
+            <MarkdownField compact startInEdit
               value={pacingGuidance}
               onChange={e => setPacingGuidance(e.target.value)}
               placeholder={t('blueprintGen.stylePlaceholder')}
