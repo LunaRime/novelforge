@@ -90,6 +90,32 @@ it('右键沿用浏览器命中的选区，缺少粘贴能力时保留系统菜�
   } finally { Reflect.deleteProperty(document, 'queryCommandSupported') }
 })
 
+it('异步粘贴完成时已切换字段，不得将旧文本写回', async () => {
+  let finish!: (value: string) => void
+  const readText = vi.fn(() => new Promise<string>(resolve => { finish = resolve }))
+  const insert = vi.fn(() => false)
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText } })
+  Object.defineProperty(document, 'execCommand', { configurable: true, value: insert })
+  try {
+    act(() => root.render(<Form />))
+    const [first, second] = document.querySelectorAll('textarea')
+    open(first)
+    act(() => {
+      const items = document.querySelectorAll<HTMLButtonElement>('[role=menuitem]')
+      ;[...items].find(item => item.textContent?.includes(t('editor.textPaste')))!.click()
+    })
+    expect(readText).toHaveBeenCalledOnce()
+    act(() => second.focus())
+    await act(async () => finish('迟到的文字'))
+    expect(document.activeElement).toBe(second)
+    expect(insert).not.toHaveBeenCalledWith('insertText', false, '迟到的文字')
+    expect(first.value).toBe('林澈与雨')
+  } finally {
+    Reflect.deleteProperty(navigator, 'clipboard')
+    Reflect.deleteProperty(document, 'execCommand')
+  }
+})
+
 it('只读报告仅挂载可选择的正文', () => {
   act(() => root.render(<MarkdownField readOnly value="**报告**" />))
   expect(document.querySelector('strong')?.textContent).toBe('报告')

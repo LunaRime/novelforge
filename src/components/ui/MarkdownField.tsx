@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type ComponentProps } from 'react'
 import { Eye, Pencil } from 'lucide-react'
 import { useTranslation } from '../../hooks/useTranslation'
+import { toast } from './Toast'
 import { Button } from './Button'
 import MarkdownContent from './MarkdownContent'
 import { Textarea } from './Textarea'
@@ -46,6 +47,18 @@ export default function MarkdownField({ value, startInEdit, compact = false, cla
     node.setSelectionRange(selection.from, selection.to)
     action(node)
   }
+  const paste = async (node: HTMLTextAreaElement) => {
+    if (document.execCommand?.('paste')) return
+    try {
+      const text = await navigator.clipboard.readText()
+      // 系统剪贴板异步返回前可能切换选区、焦点、文档或权限。
+      if (!text || !selection || document.activeElement !== node || field.current !== node || !node.isConnected
+        || node.value !== selection.source || node.selectionStart !== selection.from || node.selectionEnd !== selection.to
+        || node.readOnly || node.matches(':disabled') || composing.current) return
+      if (node.maxLength >= 0 && node.value.length - selection.to + selection.from + text.length > node.maxLength) return
+      if (!document.execCommand('insertText', false, text)) toast.error(t('editor.clipboardFailed'))
+    } catch { toast.error(t('editor.clipboardFailed')) }
+  }
   const switchView = () => {
     setEdit(!editing)
     requestAnimationFrame(() => {
@@ -63,10 +76,10 @@ export default function MarkdownField({ value, startInEdit, compact = false, cla
         { key: 'divider', type: 'divider' },
         { key: 'preview', label: t('editor.markdownPreview'), onClick: () => apply(switchView) },
         { key: 'undo', label: t('action.undoShort'), onClick: () => apply(() => document.execCommand?.('undo')) },
-        { key: 'cut', label: t('editor.cut'), onClick: () => apply(() => document.execCommand?.('cut')) },
+        { key: 'cut', label: t('editor.textCut'), onClick: () => apply(() => document.execCommand?.('cut')) },
         { key: 'copy', label: t('action.copy'), onClick: () => apply(() => document.execCommand?.('copy')) },
-        { key: 'paste', label: t('editor.paste'), disabled: !document.queryCommandSupported?.('paste'), onClick: () => apply(() => document.execCommand?.('paste')) },
-        { key: 'all', label: t('find.selectAll'), onClick: () => apply(node => node.select()) },
+        { key: 'paste', label: t('editor.textPaste'), disabled: !navigator.clipboard?.readText && !document.queryCommandSupported?.('paste'), onClick: () => apply(paste) },
+        { key: 'all', label: t('editor.textSelectAll'), onClick: () => apply(node => node.select()) },
       ],
     }} />
   return (
@@ -107,9 +120,16 @@ export default function MarkdownField({ value, startInEdit, compact = false, cla
           }} onContextMenu={event => {
             props.onContextMenu?.(event)
             // 浏览器不允许粘贴时留给系统菜单，格式命令仍可用按钮和键盘访问。
-            if (event.defaultPrevented || !writable || composing.current || !document.queryCommandSupported?.('paste')) return
+            if (event.defaultPrevented || !writable || composing.current
+              || (!navigator.clipboard?.readText && !document.queryCommandSupported?.('paste'))) return
             event.preventDefault()
-            event.currentTarget.focus({ preventScroll: true })
+            const node = event.currentTarget
+            node.focus({ preventScroll: true })
+            // 选区外的右键命令使用指针落点，选区内保持整段选中。
+            const caret = document.caretPositionFromPoint?.(event.clientX, event.clientY)
+            if (caret?.offsetNode === node && (caret.offset < node.selectionStart || caret.offset >= node.selectionEnd)) {
+              node.setSelectionRange(caret.offset, caret.offset)
+            }
             open({ x: event.clientX, y: event.clientY })
           }} className={cn('rounded-none border-0 focus:ring-inset', className, compact && writable && 'pr-10')} />
         </div>}

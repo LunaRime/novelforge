@@ -7,8 +7,6 @@
  */
 export const editorTexts = {
   'editor.moreMarkdown': { 'zh-CN': '更多 Markdown 操作', 'en-US': 'More Markdown actions', 'ru-RU': 'Ещё действия Markdown' },
-  'editor.cut': { 'zh-CN': '剪切', 'en-US': 'Cut', 'ru-RU': 'Вырезать' },
-  'editor.paste': { 'zh-CN': '粘贴', 'en-US': 'Paste', 'ru-RU': 'Вставить' },
   'editor.markdownTools': { 'zh-CN': "Markdown 格式工具", 'en-US': "Markdown formatting", 'ru-RU': "Форматирование Markdown" },
   'editor.markdownHeading': { 'zh-CN': "标题", 'en-US': "Heading", 'ru-RU': "Заголовок" },
   'editor.markdownItalic': { 'zh-CN': "斜体", 'en-US': "Italic", 'ru-RU': "Курсив" },
