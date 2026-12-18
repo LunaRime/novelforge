@@ -56,42 +56,49 @@ export interface EmbeddingResult {
   source: 'embedding_api' | 'llm' | 'local'
 }
 
-// ===== 简单 LRU 缓存 =====
+// 只估算向量数值载荷，条目数另设上限以约束索引和对象开销。
+interface CachedVector {
+  vector: number[]
+  source: EmbeddingResult['source']
+  hits: number
+}
 
-class LRUCache<K, V> {
-  private map = new Map<K, V>()
-  private maxSize: number
+class VectorCache extends Map<string, CachedVector> {
+  bytes = 0
+  evictions = 0
+  constructor(private readonly capacity: number, private readonly budget: number) { super() }
 
-  constructor(maxSize = 10_000) {
-    this.maxSize = maxSize
-  }
-
-  get(key: K): V | undefined {
-    if (!this.map.has(key)) return undefined
-    // 移动到末尾（最近使用）
-    const value = this.map.get(key)!
-    this.map.delete(key)
-    this.map.set(key, value)
-    return value
-  }
-
-  set(key: K, value: V): void {
-    if (this.map.has(key)) {
-      this.map.delete(key)
-    } else if (this.map.size >= this.maxSize) {
-      // 删除最旧的条目
-      const firstKey = this.map.keys().next().value
-      if (firstKey !== undefined) this.map.delete(firstKey)
+  override get(key: string) {
+    const found = super.get(key)
+    if (found) {
+      super.delete(key)
+      super.set(key, found)
     }
-    this.map.set(key, value)
+    return found
   }
 
-  get size(): number {
-    return this.map.size
+  override set(key: string, item: CachedVector): this {
+    const previous = super.get(key)
+    if (previous) {
+      this.bytes -= previous.vector.length * 8
+      super.delete(key)
+    }
+    const cost = item.vector.length * 8
+    if (!cost || cost > this.budget) return this
+    while (this.size >= this.capacity || this.bytes + cost > this.budget) {
+      const oldest = this.entries().next().value
+      if (!oldest) break
+      this.bytes -= oldest[1].vector.length * 8
+      super.delete(oldest[0])
+      this.evictions++
+    }
+    this.bytes += cost
+    return super.set(key, item)
   }
 
-  clear(): void {
-    this.map.clear()
+  override clear() {
+    super.clear()
+    this.bytes = this.evictions = 0
   }
 }
 
@@ -121,14 +128,22 @@ export class EmbeddingService {
     optimizer: { ...DEFAULT_OPTIMIZER_CONFIG },
   }
   /** 语义去重缓存（content hash → vector） */
-  private dedupCache = new Map<string, { vector: number[]; hits: number }>()
-  private cache = new LRUCache<string, number[]>(10_000)
+  private dedupCache = new VectorCache(5000, 16 * 1024 * 1024)
+  private cache = new VectorCache(10_000, 64 * 1024 * 1024)
+  private pending = new Map<string, Promise<EmbeddingResult>>()
+  private generation = 0
+  private shared = 0
   private cacheHits = 0
   private cacheMisses = 0
 
   /** 配置嵌入服务（专用 Embedding API） */
   configure(config: EmbeddingConfig): void {
-    this.config = config
+    // 同维模型也可能处于不同空间。配置变化后，旧请求只能返回给原调用方。
+    const old = this.config
+    if (!old || old.modelId !== config.modelId || old.modelName !== config.modelName
+      || old.baseUrl !== config.baseUrl || old.protocol !== config.protocol
+      || old.dimensions !== config.dimensions || old.apiKey !== config.apiKey) this.clearCache()
+    this.config = { ...config }
     logger.info('Embedding', t('log.embedding.apiConfigured')
       .replace('{model}', config.modelName)
       .replace('{protocol}', config.protocol)
@@ -156,6 +171,7 @@ export class EmbeddingService {
 
   /** 配置 LLM 向量化 */
   configureLLMEmbedding(config: Partial<LLMEmbeddingConfig>): void {
+    this.clearCache()
     this.llmConfig = { ...this.llmConfig, ...config }
     const status = this.llmConfig.enabled && this.llmConfig.model
       ? t('log.embedding.llmEnabled')
@@ -195,6 +211,7 @@ export class EmbeddingService {
     }
 
     // ===== 层3：语义去重缓存 =====
+    const generation = this.generation
     const textHash = contentHash(text)
     const cached = this.dedupCache.get(textHash)
     if (cached) {
@@ -246,12 +263,7 @@ export class EmbeddingService {
       const vector = this.parseLLMVector(response.content, dims)
       if (vector.every(v => v === 0)) throw new Error(t('error.vectorAllZero').replace('{preview}', response.content.slice(0, 200)))
 
-      // 存入去重缓存
-      this.dedupCache.set(textHash, { vector, hits: 1 })
-      if (this.dedupCache.size > 5000) {
-        const first = this.dedupCache.keys().next().value
-        if (first) this.dedupCache.delete(first)
-      }
+      if (generation === this.generation) this.dedupCache.set(textHash, { vector, hits: 1, source: 'llm' })
 
       const tokens = response.usage?.totalTokens || Math.ceil(promptText.length * 0.75)
       return { vector, text, tokens, source: 'llm' }
@@ -476,12 +488,31 @@ export class EmbeddingService {
       const cached = this.cache.get(hash)
       if (cached) {
         this.cacheHits++
-        return { vector: cached, text, tokens: 0, source: 'embedding_api' }
+        return { vector: cached.vector.slice(), text, tokens: 0, source: cached.source }
       }
     }
 
+    if (options?.skipCache) {
+      this.cacheMisses++
+      return this.compute(text, hash, this.generation)
+    }
+    // 在途只按完整原文合并，结算后立即释放，不向复用者重复计费。
+    const existing = this.pending.get(text)
+    if (existing) {
+      this.shared++
+      const result = await existing
+      return { ...result, vector: result.vector.slice(), tokens: 0 }
+    }
     this.cacheMisses++
+    const task = this.compute(text, hash, this.generation)
+    this.pending.set(text, task)
+    try { return await task }
+    finally {
+      if (this.pending.get(text) === task) this.pending.delete(text)
+    }
+  }
 
+  private async compute(text: string, hash: string, generation: number): Promise<EmbeddingResult> {
     // 策略1：优先使用专用 Embedding API
     if (this.canUseEmbeddingAPI()) {
       const model = {
@@ -499,7 +530,7 @@ export class EmbeddingService {
       try {
         const vectors = await generateEmbeddings([text], this.config!.protocol, model)
         const vector = vectors[0] || []
-        this.cache.set(hash, vector)
+        if (generation === this.generation) this.cache.set(hash, { vector: vector.slice(), source: 'embedding_api', hits: 0 })
         const tokens = Math.ceil(text.length * 0.75)
         return { vector, text, tokens, source: 'embedding_api' }
       } catch (error) {
@@ -509,9 +540,9 @@ export class EmbeddingService {
     }
 
     // 策略2：LLM 向量化
-    if (this.canUseLLMEmbedding()) {
+    if (generation === this.generation && this.canUseLLMEmbedding()) {
       const result = await this.embedWithLLM(text)
-      this.cache.set(hash, result.vector)
+      if (generation === this.generation) this.cache.set(hash, { vector: result.vector.slice(), source: result.source, hits: 0 })
       return result
     }
 
@@ -530,6 +561,8 @@ export class EmbeddingService {
   ): Promise<EmbeddingResult[]> {
     if (texts.length === 0) return []
     if (!this.config) throw new Error(t('error.embeddingNoModel'))
+    const generation = this.generation
+    const protocol = this.config.protocol
 
     const results: EmbeddingResult[] = []
     const uncached: Array<{ text: string; index: number }> = []
@@ -542,7 +575,7 @@ export class EmbeddingService {
         const cached = this.cache.get(hash)
         if (cached) {
           this.cacheHits++
-          results[i] = { vector: cached, text, tokens: 0, source: 'embedding_api' as const }
+          results[i] = { vector: cached.vector.slice(), text, tokens: 0, source: cached.source }
           continue
         }
       }
@@ -571,7 +604,7 @@ export class EmbeddingService {
         const batch = uncached.slice(b, b + batchSize)
         const batchTexts = batch.map((item) => item.text)
 
-        const vectors = await generateEmbeddings(batchTexts, this.config.protocol, model)
+        const vectors = await generateEmbeddings(batchTexts, protocol, model)
 
         for (let j = 0; j < batch.length; j++) {
           const { text, index } = batch[j]
@@ -580,7 +613,7 @@ export class EmbeddingService {
 
           // 存入缓存
           const hash = this.hashText(text)
-          this.cache.set(hash, vector)
+          if (generation === this.generation) this.cache.set(hash, { vector: vector.slice(), source: 'embedding_api', hits: 0 })
 
           results[index] = { vector, text, tokens, source: 'embedding_api' as const }
         }
@@ -598,10 +631,14 @@ export class EmbeddingService {
   }
 
   /** 获取缓存统计 */
-  getCacheStats(): { size: number; hits: number; misses: number; hitRate: number } {
+  getCacheStats() {
     const total = this.cacheHits + this.cacheMisses
     return {
       size: this.cache.size,
+      vectorBytes: this.cache.bytes + this.dedupCache.bytes,
+      evictions: this.cache.evictions + this.dedupCache.evictions,
+      dimensions: this.config?.dimensions ?? this.llmConfig.dimensions,
+      shared: this.shared,
       hits: this.cacheHits,
       misses: this.cacheMisses,
       hitRate: total > 0 ? this.cacheHits / total : 0,
@@ -610,6 +647,10 @@ export class EmbeddingService {
 
   /** 清空缓存 */
   clearCache(): void {
+    this.generation++
+    this.pending.clear()
+    this.shared = 0
+    this.dedupCache.clear()
     this.cache.clear()
     this.cacheHits = 0
     this.cacheMisses = 0

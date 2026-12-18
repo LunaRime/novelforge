@@ -1212,7 +1212,7 @@ export interface EmbeddingChannels {
   }
   'embedding:cache-stats': {
     args: []
-    return: { size: number; hits: number; misses: number; hitRate: number }
+    return: { size: number; hits: number; misses: number; hitRate: number; vectorBytes: number; evictions: number; dimensions: number; shared: number }
   }
   'embedding:clear-cache': {
     args: []
