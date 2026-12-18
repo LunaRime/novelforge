@@ -349,7 +349,7 @@ function buildProjectSummary(
     "SELECT total_chapters FROM project_core WHERE id = 'main'"
   ).get() as { total_chapters: number } | undefined)?.total_chapters ?? 0
 
-  // 已定稿章节（drafts.status = 'finalized'，优先取蓝图标题；draft_id 供工作台用 vela://manuscript/{id} 打开）
+  // 已定稿章节（drafts.status = 'finalized'，优先取蓝图标题；draft_id 供工作台用 doc://manuscript/{id} 打开）
   const finalizedRows = db.prepare(`
     SELECT d.chapter_number, COALESCE(bp.title, '') as title, MAX(d.id) as draft_id
     FROM drafts d

@@ -270,7 +270,7 @@ export default function DraftEditor({ tabId, filePath, content }: Props) {
         id: `draft-${created.id}-translation`,
         name: `${t('translate.title')} · ${langLabel}`,
         type: 'chapter',
-        filePath: `vela://draft/${created.id}`,
+        filePath: `doc://draft/${created.id}`,
         content: translated,
       })
       toast.success(t('translate.success'))

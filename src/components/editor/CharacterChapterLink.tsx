@@ -18,7 +18,7 @@ export function CharacterChapterLink({ chapter, drafts }: { chapter: number; dra
         const project = useProjectStore.getState()
         const currentDrafts = useDraftStore.getState()
         if (project.loading || currentDrafts.draftsScope !== draftListScope(project) || currentDrafts.draftsByChapter !== drafts) return
-        if (draft.status === 'finalized') void openChapterFile(`vela://manuscript/${draft.id}`, title)
+        if (draft.status === 'finalized') void openChapterFile(`doc://manuscript/${draft.id}`, title)
         else void openDraftById(draft.id, title)
       }}>
       {title} <ArrowUpRight size={12} aria-hidden="true" />

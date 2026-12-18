@@ -98,13 +98,13 @@ describe('AgentMemoryView 记忆查看器（AI 面板入口）', () => {
     const st = useEditorStore.getState()
     expect(st.tabs).toHaveLength(1)
     expect(st.tabs[0]).toMatchObject({
-      id: 'vela://memory/book-state.md',
+      id: 'doc://memory/book-state.md',
       name: 'book-state.md',
       type: 'memory',
-      filePath: 'vela://memory/book-state.md',
+      filePath: 'doc://memory/book-state.md',
     })
     expect(st.tabs[0].content).toBe(MEMORY_CONTENT)
-    expect(st.activeTabId).toBe('vela://memory/book-state.md')
+    expect(st.activeTabId).toBe('doc://memory/book-state.md')
     // 面板内不再渲染记忆正文（无行内查看器）
     expect(container.querySelector('pre')).toBeNull()
     expect(container.textContent).not.toContain('记忆内容测试')

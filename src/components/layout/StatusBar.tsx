@@ -155,7 +155,7 @@ function BranchStatusSegment() {
   useEffect(() => {
     let cancelled = false
     const run = async () => {
-      const match = /^vela:\/\/draft\/(\d+)$/.exec(activeFilePath)
+      const match = /^(?:vela|doc):\/\/draft\/(\d+)$/.exec(activeFilePath)
       if (!match) { if (!cancelled) setBranchName(null); return }
       try {
         const meta = await ipc.invoke('db:draft-get-meta', Number(match[1]))

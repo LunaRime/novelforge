@@ -198,7 +198,7 @@ return buildRuntimeAgentTool(configuredPorts, {
       return { success: true, content: composeWindowedRead(String(res.content ?? ''), res, offset, limit) }
     }
 
-    // vela:// 伪协议（DB 草稿/修稿/架构/记忆）——这些不是物理文件，validatePath 不适用
+    // doc:// 伪协议（DB 草稿/修稿/架构/记忆）——这些不是物理文件，validatePath 不适用
     if (isDocumentUri(resolvedPath)) {
       if (!windowed) {
         const state = readState.get(resolvedPath)

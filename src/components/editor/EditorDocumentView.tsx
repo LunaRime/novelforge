@@ -76,7 +76,7 @@ function ProseEditorWrapper({
     setRefreshing(true)
     try {
       let text = ''
-      if (tab.filePath.startsWith('vela://')) {
+      if (tab.filePath.startsWith('doc://')) {
         text = await readDocumentContent(tab.filePath)
       } else {
         const res = await ipc.invoke('fs:read-file', tab.filePath)

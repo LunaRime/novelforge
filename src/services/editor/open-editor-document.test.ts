@@ -74,8 +74,8 @@ describe('renderer document opening adapter', () => {
     await openRendererEditorDocument({ kind: 'draft', draftId: 8, name: 'Chapter 2 v3' })
     expect(invoke.mock.calls).toEqual([['db:draft-get-full', 7], ['db:draft-get-full', 8]])
     expect(useEditorStore.getState().tabs).toMatchObject([
-      { id: 'doc:7', docId: 7, filePath: 'vela://draft/7', content: '' },
-      { id: 'doc:8', docId: 8, filePath: 'vela://draft/8', content: 'branch text' },
+      { id: 'doc:7', docId: 7, filePath: 'doc://draft/7', content: '' },
+      { id: 'doc:8', docId: 8, filePath: 'doc://draft/8', content: 'branch text' },
     ])
   })
 
@@ -112,7 +112,7 @@ describe('renderer document opening adapter', () => {
   it('keeps manuscript locators separate from editable draft identities', async () => {
     invoke.mockResolvedValue({ content: 'final' })
     await openRendererEditorDocument({ kind: 'path', locator: 'vela://manuscript/7', name: 'Final', documentKind: 'chapter' })
-    expect(useEditorStore.getState().tabs[0]).toMatchObject({ id: 'vela://manuscript/7', filePath: 'vela://manuscript/7' })
+    expect(useEditorStore.getState().tabs[0]).toMatchObject({ id: 'doc://manuscript/7', filePath: 'doc://manuscript/7' })
     expect(useEditorStore.getState().tabs[0].docId).toBeUndefined()
   })
 
@@ -122,7 +122,7 @@ describe('renderer document opening adapter', () => {
       draftPath: 'vela://draft/41', draftContent: 'Finalized branch' })
     await workflow.onComplete?.openResult?.()
     expect(invoke.mock.calls).toEqual([['db:blueprint-get', 3], ['db:draft-get-full', 41]])
-    expect(useEditorStore.getState().tabs[0]).toMatchObject({ filePath: 'vela://manuscript/41', content: 'Finalized branch' })
+    expect(useEditorStore.getState().tabs[0]).toMatchObject({ filePath: 'doc://manuscript/41', content: 'Finalized branch' })
   })
 
   it('discards a finalization projection from a previous same-path session', async () => {
@@ -160,7 +160,7 @@ describe('renderer document opening adapter', () => {
 
   it('rejects project-scoped URI reads without an active project', async () => {
     state.currentProject = null
-    await expect(openRendererEditorDocument({ kind: 'path', locator: 'vela://draft/7', name: 'Draft', documentKind: 'chapter' })).rejects.toThrow()
+    await expect(openRendererEditorDocument({ kind: 'path', locator: 'doc://draft/7', name: 'Draft', documentKind: 'chapter' })).rejects.toThrow()
     expect(invoke).not.toHaveBeenCalled()
   })
 })

@@ -31,8 +31,8 @@ describe('editor-store openFile', () => {
     const store = useEditorStore.getState()
     store.openFile({ id: 'draft', docId: 42, name: 'Draft', type: 'chapter', filePath: 'vela://draft/42' })
     store.openFile({ id: 'vela://manuscript/42', docId: 42, name: 'Manuscript', type: 'chapter', filePath: 'vela://manuscript/42' })
-    expect(useEditorStore.getState().tabs.map(tab => tab.id)).toEqual(['doc:42', 'vela://manuscript/42'])
-    expect(useEditorStore.getState().tabs[1].filePath).toBe('vela://manuscript/42')
+    expect(useEditorStore.getState().tabs.map(tab => tab.id)).toEqual(['doc:42', 'doc://manuscript/42'])
+    expect(useEditorStore.getState().tabs[1].filePath).toBe('doc://manuscript/42')
   })
 
   it('重复打开同 id：激活 + 更新名称 + 非 dirty 刷新内容', () => {
@@ -42,7 +42,7 @@ describe('editor-store openFile', () => {
     s.openFile({ id: 'vela://manuscript/5', name: '第三章', type: 'chapter', filePath: 'vela://manuscript/5', content: '定稿 v2' })
     const st = useEditorStore.getState()
     expect(st.tabs.length).toBe(1) // 去重，不重复开
-    expect(st.activeTabId).toBe('vela://manuscript/5')
+    expect(st.activeTabId).toBe('doc://manuscript/5')
     expect(st.tabs[0].content).toBe('定稿 v2') // 内容已刷新
   })
 
@@ -67,7 +67,7 @@ describe('editor-store openFile', () => {
     s.openFile({ id: 'alias-3', name: 'B', type: 'chapter', filePath: 'vela://manuscript/3', content: '2' })
     const st = useEditorStore.getState()
     expect(st.tabs.length).toBe(1)
-    expect(st.tabs[0].id).toBe('vela://manuscript/3') // 保留首次 id
+    expect(st.tabs[0].id).toBe('doc://manuscript/3') // 保留首次 id
     expect(st.tabs[0].content).toBe('2')
   })
 

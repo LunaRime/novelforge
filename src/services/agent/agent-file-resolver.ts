@@ -1,13 +1,14 @@
+import { canonicalDocumentLocator } from '../../shared/document-locator'
 import { defaultAgentRuntimePorts, type AgentRuntimePorts } from './runtime-ports'
 /**
  * Agent 文件路径解析：模型常把「当前 Tab 名」当 file_path（例如「第1章 冒烟章节 v1」），
- * 而不是 vela://draft/1。这里把 Tab 名/id 统一映射到真实 filePath，工具与确认卡共用。
+ * 而不是 doc://draft/1。这里把 Tab 名/id 统一映射到真实 filePath，工具与确认卡共用。
  */
 
 export function resolveAgentFilePath(input: string, ports: Pick<AgentRuntimePorts, 'editor'> = defaultAgentRuntimePorts): string {
-  const raw = (input || '').trim()
+  const raw = canonicalDocumentLocator((input || '').trim())
   if (!raw) return raw
-  if (raw.startsWith('vela://')) return raw
+  if (raw.startsWith('doc://')) return raw
   const editor = ports.editor.snapshot()
   const tabs = editor.tabs
   const tab = tabs.find(t => t.name === raw)

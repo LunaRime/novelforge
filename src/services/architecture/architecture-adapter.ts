@@ -1,3 +1,4 @@
+import { canonicalDocumentLocator } from '../../shared/document-locator'
 import { ArchitectureRequestCancelled, createArchitectureDocumentApplication, createArchitectureOverviewApplication, openEditorDocument, type ArchitectureDocumentPorts, type ArchitectureFieldRead, type ArchitectureStep } from '../../core'
 import { useProjectStore } from '../../stores/project-store'
 import { useEditorStore } from '../../stores/editor-store'
@@ -14,8 +15,9 @@ const currentScope: ArchitectureDocumentPorts['scope'] = () => {
 }
 const readFailure = () => new Error(t('tool.readFileFailed'))
 function coreField(locator: string): string | null {
-  if (!locator.startsWith('vela://')) return null
-  const match = /^vela:\/\/core\/(premise|characters|worldbuilding|synopsis)$/.exec(locator)
+  locator = canonicalDocumentLocator(locator)
+  if (!locator.startsWith('doc://')) return null
+  const match = /^(?:vela|doc):\/\/core\/(premise|characters|worldbuilding|synopsis)$/.exec(locator)
   if (!match) throw readFailure()
   return CORE_FIELD_MAP[match[1]]
 }
@@ -93,7 +95,7 @@ export function createRendererArchitectureOverviewApplication(source = currentSc
       return run.allCriticalPassed
     },
   }, source)
-  const commands = createRendererArchitectureDocumentApplication('vela://core/premise', source)
+  const commands = createRendererArchitectureDocumentApplication('doc://core/premise', source)
   return {
     load: app.load,
     assertCurrent: app.assertCurrent,
@@ -103,7 +105,7 @@ export function createRendererArchitectureOverviewApplication(source = currentSc
     ownsRun: commands.ownsRun,
     async open(step: ArchitectureStep, name: string) {
       app.assertCurrent()
-      const locator = `vela://core/${step}`
+      const locator = `doc://core/${step}`
       const protectedTab = () => useEditorStore.getState().tabs.find(tab =>
         tab.type === 'arch-file' && tab.filePath === locator && (tab.dirty || tab.inlineSession))
       let localTabId: string | undefined

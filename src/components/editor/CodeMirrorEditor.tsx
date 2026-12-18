@@ -252,13 +252,13 @@ function getAIActions(t: (key: string) => string) {
 /* eslint-disable react-refresh/only-export-components */
 /**
  * A 收尾落库（Task 5，设计 §4.5 A 来源；白盒导出供 CodeMirrorEditor.inline.test 断言调用序列）。
- * 语义：会话「完成」（浮条 onFinish）→ 仅 vela://draft 且会话有 accepted 时创建 refine revision：
+ * 语义：会话「完成」（浮条 onFinish）→ 仅 doc://draft 且会话有 accepted 时创建 refine revision：
  *   1. R9 修复（现状气泡无 pending 清理 → 反复累积缺陷）：先按 refine-draft.command.ts:88-92
  *      语义清理该草稿既有 pending refine revision，保证同一草稿只留最新一条；
  *   2. db:revision-create（content = 会话最终 doc 实况、userPrompt 带动作标签）——
  *      已接受内容以 doc 为准（doc 是唯一真相，undo 后的 doc 即最终采纳文本，决策表不参与正文合成）；
  *   3. 正文落库不在此处（Ctrl+S/自动保存走 DraftEditor.doSave 现状链路 :102-145）。
- * 无 accepted / 非 vela://draft 宿主 → 仅关会话（不落 revision）。任何 ipc 失败不阻塞会话结束。
+ * 无 accepted / 非 doc://draft 宿主 → 仅关会话（不落 revision）。任何 ipc 失败不阻塞会话结束。
  *
  * 重入防护（Task 5 评审 I-1）：双击「完成」/重复调用不得产生第二条并行收尾链——
  * ① per-session in-flight flag（selectionFinishInFlight）：async 链入口（首个 await 前）
@@ -293,8 +293,8 @@ export async function finishSelectionSession(
     useEditorStore.getState().endInlineSession(tab.id)
   }
   if (!filePath || !tab || !session || !sessionId) return
-  // 非 vela://draft 宿主：完成 = 关会话（Task 4 语义保留；revision 侧链仅 A 入口草稿走）
-  if (!filePath.startsWith('vela://draft/')) {
+  // 非 doc://draft 宿主：完成 = 关会话（Task 4 语义保留；revision 侧链仅 A 入口草稿走）
+  if (!filePath.startsWith('doc://draft/')) {
     endSessionIfSame()
     return
   }
@@ -303,9 +303,9 @@ export async function finishSelectionSession(
     endSessionIfSame() // 全部拒绝/未决：不落 revision
     return
   }
-  const draftIdRaw = filePath.slice('vela://draft/'.length)
+  const draftIdRaw = filePath.slice('doc://draft/'.length)
   if (!/^\d+$/.test(draftIdRaw)) {
-    // legacy vela://draft/ch{n}（对齐 DraftEditor.doSave:111 防 NaN 入参）→ 无法定位 DB 草稿：
+    // legacy doc://draft/ch{n}（对齐 DraftEditor.doSave:111 防 NaN 入参）→ 无法定位 DB 草稿：
     // 仅关会话不落 revision（正文仍在 doc，Ctrl+S 保存链兜底）
     endSessionIfSame()
     return
@@ -491,7 +491,7 @@ export default function CodeMirrorEditor({
     }
   }, [])
 
-  /** 完成：会话收尾——vela://draft 且有 accepted → finishSelectionSession 落 refine revision
+  /** 完成：会话收尾——doc://draft 且有 accepted → finishSelectionSession 落 refine revision
    *  （Task 5，验收 4）；非草稿宿主仅关会话。doc 实况经 cmViewRef 取（渲染期不访问 ref）。
    *  动作标签直接读 activeAIAction state（A 入口会话由某次 AI 动作进入，标签至完成保持不变；
    *  v1 后动作标签定格进会话元数据留给 v1.1）。 */
@@ -1064,7 +1064,7 @@ export default function CodeMirrorEditor({
 
       const { buildShareCardHTML } = await import('../../services/share-card')
       const { toast } = await import('../ui/Toast')
-      // 卡片标题：物理文件取文件名（去扩展名）；vela:// 伪协议用品牌名
+      // 卡片标题：物理文件取文件名（去扩展名）；doc:// 伪协议用品牌名
       const fileName = filePath && !filePath.startsWith('vela:')
         ? filePath.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '')
         : ''
@@ -1330,7 +1330,7 @@ export default function CodeMirrorEditor({
                 </>
               )}
               {editable && <MarkdownFormatMenu compact onFormat={formatMarkdown} />}
-              {filePath?.startsWith('vela://draft/') && <button type="button" className="grid size-8 place-items-center rounded hover:bg-[var(--color-hover)]"
+              {filePath?.startsWith('doc://draft/') && <button type="button" className="grid size-8 place-items-center rounded hover:bg-[var(--color-hover)]"
                 aria-label={t('art.select')} data-tooltip={t('art.select')} onMouseDown={e => e.preventDefault()}
                 onClick={async () => {
                   const view = editorRef.current?.view

@@ -60,7 +60,7 @@ async function readChapterTitle(filePath: string, fallback: string, chapterNumbe
 
   // fallback: 读取正文首行
   let fileContent = ''
-  if (filePath.startsWith('vela://')) {
+  if ((filePath.startsWith('doc://') || filePath.startsWith('vela://'))) {
     const { readDocumentContent } = await import('../../../services/document-uri')
     fileContent = await readDocumentContent(filePath)
   } else {

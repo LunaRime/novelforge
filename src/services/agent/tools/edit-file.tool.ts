@@ -72,7 +72,7 @@ return buildRuntimeAgentTool(configuredPorts, {
     if (!project) {
       return { success: false, content: '', error: t('error.noProject') }
     }
-    // 模型可能把 Tab 名当 file_path；先映射到真实 filePath（vela://draft/{id} 等）
+    // 模型可能把 Tab 名当 file_path；先映射到真实 filePath（doc://draft/{id} 等）
     const resolvedPath = resolveAgentFilePath(filePath, ports)
 
     if (isChapterWritePath(resolvedPath)) {

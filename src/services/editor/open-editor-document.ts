@@ -1,3 +1,4 @@
+import { canonicalDocumentLocator } from '../../shared/document-locator'
 import { openEditorDocument, type EditorOpenPort, type EditorOpenRequest, type OpenedEditorDocument } from '../../core'
 import { useProjectStore } from '../../stores/project-store'
 import { useEditorStore } from '../../stores/editor-store'
@@ -55,11 +56,12 @@ export function createRendererEditorOpenPort(): EditorOpenPort {
 
 export async function readDocument(locator: string, assertCurrent: () => void): Promise<string> {
   assertCurrent()
-  if (locator.startsWith('vela://')) {
+  locator = canonicalDocumentLocator(locator)
+  if (locator.startsWith('doc://') || locator.startsWith('vela://')) {
     const { currentProject, loading } = useProjectStore.getState()
     if (!currentProject || loading) throw new Error(t('error.noProject'))
   }
-  const match = /^vela:\/\/(draft|manuscript|revision|review)\/([1-9]\d*)$/.exec(locator)
+  const match = /^(?:vela|doc):\/\/(draft|manuscript|revision|review)\/([1-9]\d*)$/.exec(locator)
   if (match) {
     const id = Number(match[2])
     if (!Number.isSafeInteger(id)) throw readFailure()
@@ -88,7 +90,7 @@ export async function readDocument(locator: string, assertCurrent: () => void): 
     if (typeof content !== 'string') throw readFailure()
     return content
   }
-  if (locator.startsWith('vela://')) throw readFailure()
+  if (locator.startsWith('doc://') || locator.startsWith('vela://')) throw readFailure()
   const result = await ipc.invoke('fs:read-file', locator)
   assertCurrent()
   if (!result.success || typeof result.content !== 'string') throw new Error(result.error ?? t('tool.readFileFailed'))

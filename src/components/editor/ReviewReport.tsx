@@ -131,7 +131,7 @@ export default function ReviewReport({ reportText, draftPath, chapterNumber }: R
   }
 
   // 是否可以触发修稿（有草稿路径和章节信息时）
-  const canRefine = !!(draftPath && /^vela:\/\/(?:draft|manuscript)\/[1-9]\d*$/.test(draftPath))
+  const canRefine = !!(draftPath && /^(?:vela|doc):\/\/(?:draft|manuscript)\/[1-9]\d*$/.test(draftPath))
 
   return (
     <div className="h-full overflow-y-auto">

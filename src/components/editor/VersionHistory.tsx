@@ -93,7 +93,7 @@ export default function VersionHistory() {
     const chapter = chapters.find((c) => c.id === selectedChapter)
     if (!chapter) return
 
-    // 必须用真实 draft id 构造 vela://draft/{id}：`ch{n}` 解析不出 id，合并「完成」会静默不写库
+    // 必须用真实 draft id 构造 doc://draft/{id}：`ch{n}` 解析不出 id，合并「完成」会静默不写库
     const latest = await getChapterLatestDraft(chapter.chapter_number)
     if (!latest) {
       toast.error(t('version.noDraft'))
@@ -107,7 +107,7 @@ export default function VersionHistory() {
       type: 'diff',
       originalContent: oldContent,
       content: currentContent,
-      filePath: `vela://draft/${latest.id}`,
+      filePath: `doc://draft/${latest.id}`,
       chapterNumber: chapter.chapter_number,
     })
   }
@@ -170,7 +170,7 @@ export default function VersionHistory() {
       type: 'diff',
       originalContent: oldContent,
       content: current,
-      filePath: `vela://draft/ch${chapter.chapter_number}`,
+      filePath: `doc://draft/ch${chapter.chapter_number}`,
     })
   }
 
@@ -178,10 +178,10 @@ export default function VersionHistory() {
     const full = await getDraftFullById(draftId)
     if (!full) return
     useEditorStore.getState().openFile({
-      id: 'vela://draft/' + draftId,
+      id: 'doc://draft/' + draftId,
       name,
       type: 'chapter',
-      filePath: 'vela://draft/' + draftId,
+      filePath: 'doc://draft/' + draftId,
       content: full.content,
     })
   }

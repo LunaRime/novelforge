@@ -273,7 +273,7 @@ describe('workflow-starter', () => {
     expect(mockInvoke).toHaveBeenCalledWith('db:draft-get-full', 41)
     expect(mockInvoke).not.toHaveBeenCalledWith('db:draft-get-full', 42)
     expect(startWorkflowMock).toHaveBeenCalledWith(expect.objectContaining({
-      rehydrateParams: expect.objectContaining({ draftPath: 'vela://draft/41', draftContent: 'Eligible draft' }),
+      rehydrateParams: expect.objectContaining({ draftPath: 'doc://draft/41', draftContent: 'Eligible draft' }),
     }), false, expect.anything())
   })
 

@@ -84,7 +84,7 @@ export async function getChapterLatestContent(chapterNumber: number): Promise<st
 
 /**
  * 获取章节最新草稿（id + 内容）
- * 供工作台等场景用真实草稿 id 构造 vela://draft/{id} 路径打开
+ * 供工作台等场景用真实草稿 id 构造 doc://draft/{id} 路径打开
  * （parseDraftMeta 依赖纯数字 id 解析，ch{n} 格式无法解析导致保存/定稿失效）
  */
 export async function getChapterLatestDraft(

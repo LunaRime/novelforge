@@ -25,8 +25,8 @@ async function documentFor(sender: number, scope: ArtScope, locator: string, cha
     return { branch: 'main', chapter, text: result.content }
   }
   currentSiteProject(scope)
-  if (!/^vela:\/\/draft\/[1-9]\d*$/.test(locator)) throw new Error('invalid')
-  const draft = DraftRepository.getFull(Number(locator.slice('vela://draft/'.length)))
+  if (!/^(?:vela|doc):\/\/draft\/[1-9]\d*$/.test(locator)) throw new Error('invalid')
+  const draft = DraftRepository.getFull(Number(locator.slice(locator.lastIndexOf('/') + 1)))
   if (!draft) throw new Error('invalid')
   return { branch: draft.branchId == null ? 'main' : String(draft.branchId), chapter: draft.chapterNumber, text: draft.content }
 }

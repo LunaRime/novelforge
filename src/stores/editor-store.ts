@@ -1,3 +1,4 @@
+import { canonicalDocumentLocator } from '../shared/document-locator'
 import { create } from 'zustand'
 import { aggregateDecision } from '../services/diff/hunk-model'
 import type { DiffSession } from '../services/diff/hunk-model'
@@ -55,11 +56,12 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
   activeCharCount: 0,
 
   openFile: (tab) => {
+    if (tab.filePath) tab = { ...tab, id: canonicalDocumentLocator(tab.id), filePath: canonicalDocumentLocator(tab.filePath) }
     if (tab.type === 'chapter') {
-      const match = /^vela:\/\/draft\/([1-9]\d*)$/.exec(tab.filePath ?? '')
+      const match = /^(?:vela|doc):\/\/draft\/([1-9]\d*)$/.exec(tab.filePath ?? '')
       const docId = match ? Number(match[1]) : tab.docId
       if ((match || !tab.filePath) && docId !== undefined && Number.isSafeInteger(docId) && docId > 0) {
-        tab = { ...tab, docId, id: `doc:${docId}`, filePath: `vela://draft/${docId}` }
+        tab = { ...tab, docId, id: `doc:${docId}`, filePath: `doc://draft/${docId}` }
       }
     }
     // diff 类型每次内容不同，只按 id 精确匹配（不走 filePath 去重）
@@ -101,6 +103,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
   },
 
   closeTab: (tabId) => {
+    tabId = canonicalDocumentLocator(tabId)
     const { tabs, activeTabId } = get()
     // pinned Tab 不可关闭
     const target = tabs.find((t) => t.id === tabId)
@@ -115,6 +118,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
   },
 
   setActiveTab: (tabId) => {
+    tabId = canonicalDocumentLocator(tabId)
     set({ activeTabId: tabId })
   },
 
@@ -124,6 +128,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
   },
 
   updateTabContent: (tabId, content) => {
+    tabId = canonicalDocumentLocator(tabId)
     set((s) => ({
       tabs: s.tabs.map((t) => t.id === tabId ? { ...t, content, dirty: true } : t),
     }))
@@ -131,6 +136,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
 
   // 静默刷新内容（不改变 dirty 标记，用于 AI 生成后刷新、打开文件同步等场景）
   syncTabContent: (tabId, content) => {
+    tabId = canonicalDocumentLocator(tabId)
     set((s) => ({
       tabs: s.tabs.map((t) => t.id === tabId ? { ...t, content } : t),
     }))
@@ -138,6 +144,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
 
   // 标记 Tab 已保存 —— 清除 dirty 标记，使标题栏警示灯和 Tab 圆点消失
   markTabSaved: (tabId) => {
+    tabId = canonicalDocumentLocator(tabId)
     set((s) => ({
       tabs: s.tabs.map((t) => t.id === tabId ? { ...t, dirty: false } : t),
     }))
@@ -146,6 +153,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
   // ===== L1 inline 会话（决策态随 tab 持久；doc 文本不进决策表，正文走 content）=====
 
   beginInlineSession: (tabId, session) => {
+    tabId = canonicalDocumentLocator(tabId)
     set((s) => ({
       tabs: s.tabs.map((t) => t.id === tabId ? { ...t, inlineSession: session } : t),
     }))
@@ -153,6 +161,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
 
   // 决策表 + 组级 decision 聚合的单写路径（hunk-model aggregateDecision 唯一调用方）
   updateHunkDecision: (tabId, subHunkId, decision) => {
+    tabId = canonicalDocumentLocator(tabId)
     set((s) => ({
       tabs: s.tabs.map((t) => {
         if (t.id !== tabId || !t.inlineSession) return t
@@ -174,6 +183,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
   },
 
   resetHunkDecision: (tabId, subHunkId) => {
+    tabId = canonicalDocumentLocator(tabId)
     set((s) => ({
       tabs: s.tabs.map((t) => {
         if (t.id !== tabId || !t.inlineSession) return t
@@ -199,6 +209,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
 
   // discard 语义：清 inlineSession（未决建议丢弃）；不清 dirty/content——已接受文本保留走既有保存链路
   endInlineSession: (tabId) => {
+    tabId = canonicalDocumentLocator(tabId)
     set((s) => ({
       tabs: s.tabs.map((t) => t.id === tabId ? { ...t, inlineSession: undefined } : t),
     }))

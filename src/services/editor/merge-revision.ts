@@ -28,7 +28,7 @@ export async function mergeRendererRevision(request: RendererRevisionMerge): Pro
   let input: RevisionMergeInput
   try {
     if (!source) throw new Error(t('error.noProject'))
-    const revision = /^(?:vela:\/\/revision\/)?([1-9]\d*)$/.exec(request.revisionPath)
+    const revision = /^(?:(?:vela|doc):\/\/revision\/)?([1-9]\d*)$/.exec(request.revisionPath)
     const revisionId = revision ? Number(revision[1]) : NaN
     if (!Number.isSafeInteger(revisionId) || typeof request.expectedContent !== 'string') throw new Error(t('error.noBaseDraft'))
     input = { draftId: draftIdFromPath(request.draftPath), revisionId, chapterNumber: request.chapterNumber,

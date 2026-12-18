@@ -7,7 +7,7 @@ import {
   type RevisionMergePort, type WorkflowStartPort,
 } from '../index'
 
-const draftPath = 'vela://draft/41'
+const draftPath = 'doc://draft/41'
 const project = { path: '/book', session: 1 }
 const manuscript = { id: 41, chapterNumber: 3, version: 2, branchId: 1, status: 'draft',
   content: 'Initial body', contentHash: 'Initial body', updatedAt: 1, wordCount: 2 }
@@ -110,7 +110,7 @@ function fixture() {
     async resolve(request) {
       if (request.kind !== 'draft') return null
       const draft = drafts.get(request.draftId)
-      return draft ? { id: `doc:${draft.id}`, docId: draft.id, locator: `vela://draft/${draft.id}`,
+      return draft ? { id: `doc:${draft.id}`, docId: draft.id, locator: `doc://draft/${draft.id}`,
         kind: 'chapter', name: request.name, content: draft.content } : null
     },
     publish: document => { opened.push(document) },
@@ -124,8 +124,8 @@ function fixture() {
     reviewCount: async id => [...reviews.values()].filter(row => row.baseDraftId === id).length,
     read: async path => {
       const id = draftId(path)
-      if (path.startsWith('vela://review/')) return reviews.get(id)!.content
-      if (path.startsWith('vela://revision/')) return revisions.get(id)!.content
+      if (path.startsWith('doc://review/')) return reviews.get(id)!.content
+      if (path.startsWith('doc://revision/')) return revisions.get(id)!.content
       return drafts.get(id)!.content
     },
     write: async (path, content) => {
@@ -157,7 +157,7 @@ it('opens, edits, saves, refines, merges, reviews and finalizes the same saved d
   await f.editor.save(draftPath, 'Edited body')
   await f.workflow('refine')
   expect(f.draft(41).content).toBe('Edited body')
-  const proposal = await f.editor.revision(draftPath, 'vela://revision/51')
+  const proposal = await f.editor.revision(draftPath, 'doc://revision/51')
   expect(proposal).toMatchObject({ originalContent: 'Edited body', modifiedContent: 'Edited body refined' })
   await expect(f.editor.merge(manuscript, draftPath, proposal.revisionPath, proposal.modifiedContent, proposal.originalContent))
     .resolves.toMatchObject({ success: true, pending: [] })
@@ -178,7 +178,7 @@ it('opens, edits, saves, refines, merges, reviews and finalizes the same saved d
 it('protects newer text and rolls back a merge rejected after replacing the body', async () => {
   const f = fixture()
   await f.workflow('refine')
-  const preview = await f.editor.revision(draftPath, 'vela://revision/51')
+  const preview = await f.editor.revision(draftPath, 'doc://revision/51')
   await f.editor.save(draftPath, 'Newer text')
   await expect(f.editor.merge(manuscript, draftPath, preview.revisionPath, preview.modifiedContent, preview.originalContent))
     .resolves.toMatchObject({ success: false, conflict: true })

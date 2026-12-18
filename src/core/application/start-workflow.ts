@@ -114,7 +114,7 @@ export async function startWorkflow<Definition>(request: WorkflowStartRequest, p
         prepared = await port.write(chapter)
       } else if ('draft' in request && request.draft !== undefined) {
         const draft = request.draft
-        if (!draft || !/^vela:\/\/(?:draft|manuscript)\/[1-9]\d*$/.test(draft.draftPath)
+        if (!draft || !/^(?:vela|doc):\/\/(?:draft|manuscript)\/[1-9]\d*$/.test(draft.draftPath)
           || typeof draft.draftContent !== 'string' || typeof draft.chapterTitle !== 'string') throw new WorkflowValidationError('draft')
         prepared = await port.chapter(request.workflow, request.chapterNumber, draft)
       } else prepared = await port.chapter(request.workflow, request.chapterNumber)

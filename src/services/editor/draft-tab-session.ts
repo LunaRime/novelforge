@@ -1,3 +1,4 @@
+import { canonicalDocumentLocator } from '../../shared/document-locator'
 import { openEditorDocument, type EditorOpenRequest } from '../../core'
 import { useEditorStore, type EditorTab } from '../../stores/editor-store'
 import { renderLog } from '../render-logger'
@@ -17,8 +18,9 @@ interface SavedTabSession {
   activeLocator: string | null
 }
 
-const storageKey = (path: string) => `novelforge:sqlite-draft-tabs:${path}`
-const sqliteDraftLocator = /^vela:\/\/(draft|manuscript)\/([1-9]\d*)$/
+const legacyKey = (path: string) => `novelforge:sqlite-draft-tabs:${path}`
+const storageKey = (path: string) => `editor:v2:sqlite-draft-tabs:${path}`
+const sqliteDraftLocator = /^(?:vela|doc):\/\/(draft|manuscript)\/([1-9]\d*)$/
 
 function isSqliteDraftLocator(locator: unknown): locator is string {
   if (typeof locator !== 'string') return false
@@ -34,12 +36,15 @@ function isSavedTab(value: unknown): value is SavedTab {
 
 function readTabSession(path: string): SavedTabSession | undefined {
   try {
-    const raw = globalThis.localStorage?.getItem(storageKey(path))
+    const raw = globalThis.localStorage?.getItem(storageKey(path)) ?? globalThis.localStorage?.getItem(legacyKey(path))
     if (!raw) return
     const saved = JSON.parse(raw) as Partial<SavedTabSession> | null
     if (!Array.isArray(saved?.tabs)) return
-    const tabs = [...new Map(saved.tabs.filter(isSavedTab).map(tab => [tab.locator, tab])).values()]
-    return { tabs, activeLocator: isSqliteDraftLocator(saved.activeLocator) ? saved.activeLocator : null }
+    const tabs = [...new Map(saved.tabs.filter(isSavedTab).map(tab => {
+      const locator = canonicalDocumentLocator(tab.locator)
+      return [locator, { ...tab, locator }] as const
+    })).values()]
+    return { tabs, activeLocator: isSqliteDraftLocator(saved.activeLocator) ? canonicalDocumentLocator(saved.activeLocator) : null }
   } catch {
     // 旧记录损坏或本地存储不可用时，用户仍可正常打开作品和正文。
     return undefined
@@ -47,7 +52,7 @@ function readTabSession(path: string): SavedTabSession | undefined {
 }
 
 function getTabLocator(tab: EditorTab): string | undefined {
-  if (tab.type === 'chapter' && isSqliteDraftLocator(tab.filePath)) return tab.filePath
+  if (tab.type === 'chapter' && isSqliteDraftLocator(tab.filePath)) return canonicalDocumentLocator(tab.filePath)
 }
 
 export function rememberDraftTabs(path: string, next: EditorTabs, previous: EditorTabs) {
@@ -67,7 +72,8 @@ export function rememberDraftTabs(path: string, next: EditorTabs, previous: Edit
   try {
     const key = storageKey(path)
     if (!tabs.length) {
-      if (previous.tabs.some(getTabLocator)) globalThis.localStorage?.removeItem(key)
+      // 空记录遮蔽旧键，避免已关闭的标签在下一次启动时又从旧会话恢复。
+      if (previous.tabs.some(getTabLocator)) globalThis.localStorage?.setItem(key, JSON.stringify({ tabs: [], activeLocator: null }))
       return
     }
     // 切到历史等临时视图时，保留最后选中的正文。
@@ -82,6 +88,7 @@ export function rememberDraftTabs(path: string, next: EditorTabs, previous: Edit
 
 export function forgetDraftTabs(path: string) {
   try {
+    globalThis.localStorage?.removeItem(legacyKey(path))
     globalThis.localStorage?.removeItem(storageKey(path))
   } catch {
     // 本地存储不可用时，删除作品仍按文件删除结果处理。

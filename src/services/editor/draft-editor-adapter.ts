@@ -1,3 +1,4 @@
+import { canonicalDocumentLocator } from '../../shared/document-locator'
 import { createDraftEditorApplication } from '../../core'
 import { useProjectStore } from '../../stores/project-store'
 import { readDraftBody } from '../../stores/draft-store'
@@ -32,6 +33,7 @@ export function createRendererDraftEditorApplication(project: { path: string } |
     reviewCount: async (id, version) => (await getReviewsForVersion(id, version)).length,
     read: readDraftBody,
     write: async (path, text) => {
+      path = canonicalDocumentLocator(path)
       const project = useProjectStore.getState().currentProject
       if (!project) throw new Error(localize('error.noProject'))
       if (path.startsWith(DOCUMENT_URI.DRAFT) || path.startsWith(DOCUMENT_URI.MANUSCRIPT)) await saveDraftContent(path, text, project.path)

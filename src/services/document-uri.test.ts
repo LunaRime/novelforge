@@ -23,7 +23,7 @@ describe('vela://memory/ 伪协议路由', () => {
   })
 
   it('DOCUMENT_URI.MEMORY 前缀常量存在（编辑器读写据此分流）', () => {
-    expect(DOCUMENT_URI.MEMORY).toBe('vela://memory/')
+    expect(DOCUMENT_URI.MEMORY).toBe('doc://memory/')
   })
 
   it('readDocumentContent：vela://memory/<file> → memory:read(file)，文件名原样透传', async () => {

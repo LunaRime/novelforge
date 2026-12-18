@@ -340,7 +340,7 @@ describe('codemirror-inline-accept 模块（Task 4）', () => {
 
 describe('inline 会话接线（store 注入）', () => {
   it('会话激活：pending 区装饰生效、浮条出现；会话外零装饰（默认关闭回归）', async () => {
-    const filePath = 'vela://draft/9'
+    const filePath = 'doc://draft/9'
     seedSession(filePath)
     const { container } = renderEditor(ORIG, undefined, filePath)
     const view = getView(container)
@@ -359,7 +359,7 @@ describe('inline 会话接线（store 注入）', () => {
   })
 
   it('pending 区间渲染 nf-ia-pending 装饰 span；接受后剩余区间仍装饰（decoration 驱动）', async () => {
-    const filePath = 'vela://draft/9b'
+    const filePath = 'doc://draft/9b'
     seedSession(filePath)
     const { container } = renderEditor(ORIG, undefined, filePath)
     const view = getView(container)
@@ -381,7 +381,7 @@ describe('inline 会话接线（store 注入）', () => {
   })
 
   it('拒绝 = 纯决策态：doc 不变、无新 undo 事件（undo 后仍是原状）、区间决策变 rejected', () => {
-    const filePath = 'vela://draft/10'
+    const filePath = 'doc://draft/10'
     seedSession(filePath)
     const { container } = renderEditor(ORIG, undefined, filePath)
     const view = getView(container)
@@ -396,7 +396,7 @@ describe('inline 会话接线（store 注入）', () => {
   })
 
   it('手动编辑 pending 区被 changeFilter 拦截（冻结，R6）', () => {
-    const filePath = 'vela://draft/11'
+    const filePath = 'doc://draft/11'
     seedSession(filePath)
     const { container } = renderEditor(ORIG, undefined, filePath)
     const view = getView(container)
@@ -411,7 +411,7 @@ describe('inline 会话接线（store 注入）', () => {
   })
 
   it('手动编辑 pending 区之外 → 自动退出会话并清空（R6 简化策略）', async () => {
-    const filePath = 'vela://draft/12'
+    const filePath = 'doc://draft/12'
     seedSession(filePath)
     const { container } = renderEditor(ORIG, undefined, filePath)
     const view = getView(container)
@@ -432,7 +432,7 @@ describe('inline 会话接线（store 注入）', () => {
   })
 
   it('程序化改动触碰 pending 区（无 userEvent：Bold/缩进/气泡替换类）→ 退出会话并清空（评审 I1）', async () => {
-    const filePath = 'vela://draft/12b'
+    const filePath = 'doc://draft/12b'
     seedSession(filePath)
     const { container } = renderEditor(ORIG, undefined, filePath)
     const view = getView(container)
@@ -453,7 +453,7 @@ describe('inline 会话接线（store 注入）', () => {
   })
 
   it('程序化改动在 pending 区之外（无 userEvent）→ 不退出（区间触碰判定只关心 pending 内容）', async () => {
-    const filePath = 'vela://draft/12c'
+    const filePath = 'doc://draft/12c'
     seedSession(filePath)
     const { container } = renderEditor(ORIG, undefined, filePath)
     const view = getView(container)
@@ -470,7 +470,7 @@ describe('inline 会话接线（store 注入）', () => {
   })
 
   it('撤销自身接受不退出会话（undo/redo 无输入 userEvent，不触发手动编辑退出）', async () => {
-    const filePath = 'vela://draft/13'
+    const filePath = 'doc://draft/13'
     seedSession(filePath)
     const { container } = renderEditor(ORIG, undefined, filePath)
     const view = getView(container)
@@ -504,7 +504,7 @@ describe('inline 接受浮层与浮条交互', () => {
   })
 
   it('点击 pending 区段 → 浮层出现（进度 + 改前/改后预览 + 句级 checkbox）；点击非 pending 区关闭', async () => {
-    const filePath = 'vela://draft/20'
+    const filePath = 'doc://draft/20'
     seedSession(filePath)
     const { container } = renderEditor(ORIG, undefined, filePath)
     const view = getView(container)
@@ -531,7 +531,7 @@ describe('inline 接受浮层与浮条交互', () => {
   })
 
   it('浮层默认勾选点击的子句 → 接受选中 → doc/决策更新、浮层关闭、剩余 pending 装饰与进度更新', async () => {
-    const filePath = 'vela://draft/21'
+    const filePath = 'doc://draft/21'
     seedSession(filePath)
     const { container } = renderEditor(ORIG, undefined, filePath)
     const view = getView(container)
@@ -569,7 +569,7 @@ describe('inline 接受浮层与浮条交互', () => {
   })
 
   it('浮条 全部接受 → 逐句独立事务（3 步 undo 还原）；完成 → 会话清空', async () => {
-    const filePath = 'vela://draft/22'
+    const filePath = 'doc://draft/22'
     seedSession(filePath)
     const { container } = renderEditor(ORIG, undefined, filePath)
     const view = getView(container)
@@ -602,7 +602,7 @@ describe('inline 接受浮层与浮条交互', () => {
   // ===== final fix wave：误拒恢复（I-1）/ 漂移清浮层（M-1）/ 批量动作清浮层（M-2） =====
 
   it('误拒可逆（final I-1）：拒绝后 rejected 区可点开浮层 → 恢复为待定 → 区间回 pending 可再接受', async () => {
-    const filePath = 'vela://draft/40'
+    const filePath = 'doc://draft/40'
     seedSession(filePath)
     const { container } = renderEditor(ORIG, undefined, filePath)
     const view = getView(container)
@@ -644,7 +644,7 @@ describe('inline 接受浮层与浮条交互', () => {
   })
 
   it('漂移退出清浮层（final M-1）：旧浮层不会在新会话 begin 时无点击复活', async () => {
-    const filePath = 'vela://draft/41'
+    const filePath = 'doc://draft/41'
     seedSession(filePath)
     const { container } = renderEditor(ORIG, undefined, filePath)
     const view = getView(container)
@@ -672,7 +672,7 @@ describe('inline 接受浮层与浮条交互', () => {
   })
 
   it('浮条 accept-all / reject-all 先清浮层（final M-2）：批量动作后无残留空浮层', async () => {
-    const filePath = 'vela://draft/42'
+    const filePath = 'doc://draft/42'
     seedSession(filePath)
     const { container } = renderEditor(ORIG, undefined, filePath)
     const view = getView(container)
@@ -687,7 +687,7 @@ describe('inline 接受浮层与浮条交互', () => {
     expect(view.state.doc.toString()).toBe('AAA1 BBB2 CCC3')
 
     // 再来一轮：reject-all 时浮层开着 → 动作后浮层关闭 + doc 不变（纯决策）
-    const filePath2 = 'vela://draft/42b'
+    const filePath2 = 'doc://draft/42b'
     seedSession(filePath2)
     const { container: c2 } = renderEditor(ORIG, undefined, filePath2)
     const view2 = getView(c2)
@@ -723,7 +723,7 @@ describe('A 收尾落库链 finishSelectionSession（Task 5）', () => {
   beforeEach(resetInvoke)
 
   it('chapter inline completion ignores an earlier diff tab sharing its locator', async () => {
-    const filePath = 'vela://draft/42'
+    const filePath = 'doc://draft/42'
     const store = useEditorStore.getState()
     seedSession(filePath)
     store.openFile({ id: 'diff-42', type: 'diff', name: 'Diff', filePath, content: ORIG })
@@ -736,7 +736,7 @@ describe('A 收尾落库链 finishSelectionSession（Task 5）', () => {
   })
 
   it('project switching during inline completion prevents subsequent revision mutations', async () => {
-    const filePath = 'vela://draft/43'
+    const filePath = 'doc://draft/43'
     seedSession(filePath)
     useEditorStore.getState().updateHunkDecision('doc:43', 'h0.s0', 'accepted')
     vi.mocked(ipc.invoke).mockImplementation(async (...args: unknown[]) => {
@@ -764,7 +764,7 @@ describe('A 收尾落库链 finishSelectionSession（Task 5）', () => {
       if (ch === 'db:revision-create') return { success: true, id: 9 }
       return {}
     })
-    const filePath = 'vela://draft/12'
+    const filePath = 'doc://draft/12'
     const doc = '雨下了一整夜。\n天亮了。\n她推开窗。'
     useEditorStore.setState({ tabs: [], activeTabId: null })
     useEditorStore.getState().openFile({ id: filePath, name: 'd', type: 'chapter', filePath, content: doc })
@@ -787,7 +787,7 @@ describe('A 收尾落库链 finishSelectionSession（Task 5）', () => {
 
   it('无接受（全部 pending/拒绝）→ 不落 revision、会话结束（拒绝无 revision）', async () => {
     const invoke = vi.mocked(ipc.invoke)
-    const filePath = 'vela://draft/13'
+    const filePath = 'doc://draft/13'
     const doc = '雨下了一整夜。\n天亮了。'
     useEditorStore.setState({ tabs: [], activeTabId: null })
     useEditorStore.getState().openFile({ id: filePath, name: 'd', type: 'chapter', filePath, content: doc })
@@ -802,7 +802,7 @@ describe('A 收尾落库链 finishSelectionSession（Task 5）', () => {
     expect(useEditorStore.getState().tabs.find(t => t.filePath === filePath)!.inlineSession).toBeUndefined()
   })
 
-  it('非 vela://draft 宿主完成 → 仅关会话，零 db:revision 侧链', async () => {
+  it('非 doc://draft 宿主完成 → 仅关会话，零 db:revision 侧链', async () => {
     const invoke = vi.mocked(ipc.invoke)
     const filePath = '/mnt/notes/raw.md'
     useEditorStore.setState({ tabs: [], activeTabId: null })
@@ -827,7 +827,7 @@ describe('A 收尾落库链 finishSelectionSession（Task 5）', () => {
       if (ch === 'db:revision-create') return { success: true, id: 9 }
       return {}
     })
-    const filePath = 'vela://draft/31'
+    const filePath = 'doc://draft/31'
     const doc = '雨下了一整夜。\n天亮了。\n她推开窗。'
     useEditorStore.setState({ tabs: [], activeTabId: null })
     useEditorStore.getState().openFile({ id: filePath, name: 'd', type: 'chapter', filePath, content: doc })
@@ -849,7 +849,7 @@ describe('A 收尾落库链 finishSelectionSession（Task 5）', () => {
   })
 
   it('浮条双击「完成」→ 仅一条收尾链（I-1 UI 路径：按钮重复点击不产生第二链）', async () => {
-    const filePath = 'vela://draft/33'
+    const filePath = 'doc://draft/33'
     seedSession(filePath)
     const { container } = renderEditor(ORIG, undefined, filePath)
     const view = getView(container)
@@ -885,7 +885,7 @@ describe('A 收尾落库链 finishSelectionSession（Task 5）', () => {
       if (ch === 'db:revision-create') return { success: true, id: 1 }
       return {}
     })
-    const filePath = 'vela://draft/32'
+    const filePath = 'doc://draft/32'
     const doc = '雨下了一整夜。\n天亮了。'
     useEditorStore.setState({ tabs: [], activeTabId: null })
     useEditorStore.getState().openFile({ id: filePath, name: 'd', type: 'chapter', filePath, content: doc })
@@ -904,9 +904,9 @@ describe('A 收尾落库链 finishSelectionSession（Task 5）', () => {
     expect(useEditorStore.getState().tabs.find(t => t.filePath === filePath)!.inlineSession?.sessionId).toBe('s2')
   })
 
-  it('legacy vela://draft/ch{n}（非数字 id）→ 不建 revision、仅关会话（M-1 防 NaN 入参）', async () => {
+  it('legacy doc://draft/ch{n}（非数字 id）→ 不建 revision、仅关会话（M-1 防 NaN 入参）', async () => {
     const invoke = vi.mocked(ipc.invoke)
-    const filePath = 'vela://draft/ch5'
+    const filePath = 'doc://draft/ch5'
     const doc = 'AAA BBB CCC'
     useEditorStore.setState({ tabs: [], activeTabId: null })
     useEditorStore.getState().openFile({ id: filePath, name: 'd', type: 'chapter', filePath, content: doc })
