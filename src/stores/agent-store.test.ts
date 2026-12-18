@@ -208,7 +208,7 @@ beforeEach(() => {
       updatedAt: 0,
     },
   })
-  Object.defineProperty(window, 'novelforgeAPI', { value: { invoke: mockInvoke }, configurable: true })
+  Object.defineProperty(window, 'desktopAPI', { value: { invoke: mockInvoke }, configurable: true })
 })
 
 describe('会话账本试点', () => {

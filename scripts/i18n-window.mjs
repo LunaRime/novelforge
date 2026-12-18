@@ -53,7 +53,7 @@ try {
       await option.click()
       await page.getByText(empty, { exact: true }).first().waitFor({ state: 'attached' })
       await modal.getByRole('combobox', { name: language, exact: true }).waitFor()
-      await page.evaluate(() => window.novelforgeAPI.invoke('dialog:select-skill-file'))
+      await page.evaluate(() => window.desktopAPI.invoke('dialog:select-skill-file'))
       assert.equal(await app.evaluate(() => globalThis.fixtureTitle), file)
       const menu = await app.evaluate(({ Menu }) => Menu.getApplicationMenu()?.items.map(item => item.label) ?? [])
       if (process.platform === 'darwin') {

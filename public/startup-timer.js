@@ -36,7 +36,7 @@
 
   function invoke(channel, ...args) {
     try {
-      window.novelforgeAPI?.invoke(channel, ...args).catch(() => {})
+      window.desktopAPI?.invoke(channel, ...args).catch(() => {})
     } catch {
       // 早期 preload 不可用时，仍允许显示首屏并重试。
     }

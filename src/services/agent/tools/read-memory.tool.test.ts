@@ -22,7 +22,7 @@ const BODIES: Record<string, string> = {
 }
 
 beforeEach(() => {
-  Object.defineProperty(window, 'novelforgeAPI', {
+  Object.defineProperty(window, 'desktopAPI', {
     value: {
       invoke: vi.fn(async (ch: string, file?: string) => {
         if (ch === 'memory:list') return LIST
@@ -78,7 +78,7 @@ describe('read_memory 工具', () => {
   })
 
   it('无记忆文件 → 明确空态提示（不是失败）', async () => {
-    const invokeMock = window.novelforgeAPI.invoke as ReturnType<typeof vi.fn>
+    const invokeMock = window.desktopAPI.invoke as ReturnType<typeof vi.fn>
     invokeMock.mockImplementation(async (ch: string) => (ch === 'memory:list' ? [] : null))
     const res = await readMemoryTool.execute({})
     expect(res.success).toBe(true)

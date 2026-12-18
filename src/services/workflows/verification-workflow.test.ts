@@ -28,7 +28,7 @@ const createRequest = () => ({
 
 beforeEach(() => {
   useProjectStore.setState({ currentProject: structuredClone(project), projectSession: 1 })
-  Object.defineProperty(window, 'novelforgeAPI', { value: { invoke }, configurable: true })
+  Object.defineProperty(window, 'desktopAPI', { value: { invoke }, configurable: true })
   invoke.mockReset()
   invoke.mockImplementation(async channel => {
     if (channel === 'db:project-core-get') return null

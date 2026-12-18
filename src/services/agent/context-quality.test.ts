@@ -43,7 +43,7 @@ const memoryList = (): MemoryFileMeta[] => [
 ]
 
 const setupIpc = (): void => {
-  Object.defineProperty(window, 'novelforgeAPI', {
+  Object.defineProperty(window, 'desktopAPI', {
     value: {
       invoke: vi.fn(async (ch: string, file?: string) => {
         if (ch === 'memory:list') return memoryList()

@@ -1921,7 +1921,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
             const cost = usage && model
               ? calculateCost(model, usage.promptTokens, usage.completionTokens, (usage.cachedTokens ?? 0) > 0).totalCost
               : 0
-            await (window as unknown as { novelforgeAPI: { invoke: (ch: string, ...args: unknown[]) => Promise<unknown> } }).novelforgeAPI.invoke('db:log-llm-call', {
+            await (window as unknown as { desktopAPI: { invoke: (ch: string, ...args: unknown[]) => Promise<unknown> } }).desktopAPI.invoke('db:log-llm-call', {
               model_id: mid,
               model_name: model?.name ?? model?.modelName ?? '',
               purpose: 'agent',
@@ -1943,7 +1943,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
           // 记录失败日志
           const model = llmStore.models.find(m => m.id === mid)
           try {
-            await (window as unknown as { novelforgeAPI: { invoke: (ch: string, ...args: unknown[]) => Promise<unknown> } }).novelforgeAPI.invoke('db:log-llm-call', {
+            await (window as unknown as { desktopAPI: { invoke: (ch: string, ...args: unknown[]) => Promise<unknown> } }).desktopAPI.invoke('db:log-llm-call', {
               model_id: mid,
               model_name: model?.name ?? model?.modelName ?? '',
               purpose: 'agent',
@@ -1970,7 +1970,7 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
       set({ activeRequestId: assistantMsg.id })
 
       // 引擎依赖注入（P0-1 写盘引用）：真实 IPC 实现；失败回退由引擎降级（截断注入）。
-      // 走 ipc.invoke（带 30s 超时，同 fs:agent-archive-* 调用惯例）——裸 window.novelforgeAPI.invoke
+      // 走 ipc.invoke（带 30s 超时，同 fs:agent-archive-* 调用惯例）——裸 window.desktopAPI.invoke
       // 无超时保护，写盘挂起会让 ReAct 循环该轮永卡；超时 reject → catch → {success:false} → 引擎降级
       const agentDeps: AgentEngineDeps = {
         runtime: { ...runtime, resultConversationId: convId, workflowTurnId: `${convId}:${userMsg.id}` },

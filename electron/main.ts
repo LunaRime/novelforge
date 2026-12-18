@@ -268,7 +268,7 @@ function createWindow() {
     try {
       // 查询渲染进程是否有脏 tab
       const hasDirty = await win?.webContents.executeJavaScript(
-        'window.__vela_hasDirtyTabs ? window.__vela_hasDirtyTabs() : false',
+        'window.__editorHasDirtyTabs ? window.__editorHasDirtyTabs() : false',
       ).catch(() => false)
 
       if (hasDirty) {

@@ -13,7 +13,7 @@ describe('更新安装期间的 IPC 写入屏障', () => {
     const invoke = vi.fn((channel: string) => channel === 'config:set'
       ? new Promise<{ success: boolean }>(resolve => { complete = resolve })
       : Promise.resolve({ success: true }))
-    vi.stubGlobal('window', { novelforgeAPI: { invoke } })
+    vi.stubGlobal('window', { desktopAPI: { invoke } })
     const writing = ipc.invoke('config:set', { theme: 'dark' })
     expect(ipc.pendingUpdateWrites).toBe(1)
     expect(ipc.freezeUpdateWrites()).toBe(false)
@@ -31,7 +31,7 @@ describe('更新安装期间的 IPC 写入屏障', () => {
   it('调用方超时后仍等待主进程写入的真实结束', async () => {
     vi.useFakeTimers()
     let complete: (value: { success: boolean }) => void = () => {}
-    vi.stubGlobal('window', { novelforgeAPI: { invoke: () =>
+    vi.stubGlobal('window', { desktopAPI: { invoke: () =>
       new Promise<{ success: boolean }>(resolve => { complete = resolve }) } })
     const writing = ipc.invoke('config:set', { theme: 'dark' })
     const failed = expect(writing).rejects.toThrow()

@@ -18,7 +18,7 @@ let tailCalls: number
 beforeEach(() => {
   tailResponses = []
   tailCalls = 0
-  Object.defineProperty(window, 'novelforgeAPI', {
+  Object.defineProperty(window, 'desktopAPI', {
     value: {
       invoke: async (channel: string) => {
         if (channel === 'fs:workflow-output-tail') {

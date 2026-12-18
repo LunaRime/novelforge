@@ -18,7 +18,7 @@ function setup(locale = 'en-US', theme = 'paper') {
     removeEventListener: window.removeEventListener.bind(window),
     matchMedia: () => ({ matches: false }),
     location: { reload },
-    novelforgeAPI: { invoke },
+    desktopAPI: { invoke },
     __APP_HTML_READY: undefined as number | undefined,
   }
   const bindings = { window: browser, document, localStorage, MutationObserver, HTMLScriptElement, ErrorEvent,
