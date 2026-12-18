@@ -98,10 +98,16 @@ async function writeIndex(path: string, chapters: ImportSource['chapters'], scop
       let chunks = 0
       for (const chapter of chapters) {
         remove?.run(chapter.chapterId)
+        // 同章标题固定，只复用正文完全一致的分词结果。限制临时引用，换章即释放。
+        const tokenized = new Map<string, string>()
         for (const [ordinal, content] of chunkText(chapter.content, 500, 50).entries()) {
           const searchable = `${chapter.title}\n${content}`
-          insert.run(chapter.chapterId, chapter.number, chapter.revision, chapter.title, ordinal, content,
-            tokenizeToSpaceSeparated(searchable) || searchable)
+          let tokens = tokenized.get(content)
+          if (tokens === undefined) {
+            tokens = tokenizeToSpaceSeparated(searchable)
+            if (tokens && tokenized.size < 64 && tokens.length <= 4096) tokenized.set(content, tokens)
+          }
+          insert.run(chapter.chapterId, chapter.number, chapter.revision, chapter.title, ordinal, content, tokens || searchable)
           chunks++
           if (performance.now() >= deadline) await pause()
         }

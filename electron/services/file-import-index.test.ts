@@ -3,12 +3,14 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
+import { chunkText } from '../embedding'
+import { tokenizeToSpaceSeparated } from '../chinese-tokenizer'
 import { rebuildFileImportIndex } from './file-import-index'
 
 vi.mock('electron', () => ({}))
 vi.mock('better-sqlite3', () => ({ default: DatabaseSync }))
-vi.mock('../embedding', () => ({ chunkText: (text: string) => [text] }))
-vi.mock('../chinese-tokenizer', () => ({ tokenizeToSpaceSeparated: (text: string) => text }))
+vi.mock('../embedding', () => ({ chunkText: vi.fn((text: string) => [text]) }))
+vi.mock('../chinese-tokenizer', () => ({ tokenizeToSpaceSeparated: vi.fn((text: string) => text) }))
 
 it('重建让出主线程时旧索引仍可读，切换会话后撤回整个批次', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'nf-index-'))
@@ -68,5 +70,23 @@ it('大批次写入溢出页缓存后，另一连接仍能检索旧词', async (
       })
       expect(checks).toBeGreaterThanOrEqual(3)
     } finally { clock.mockRestore() }
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+it('同章重复分块只分词一次，保留各自序号和跨章标题', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nf-index-tokens-'))
+  const path = join(dir, 'index.db')
+  const chapter = { chapterId: 'a', number: 1, title: '开篇', content: '相遇', revision: 'r1' }
+  try {
+    vi.mocked(chunkText).mockReturnValueOnce(['相遇', '相遇'])
+    vi.mocked(tokenizeToSpaceSeparated).mockClear()
+    await rebuildFileImportIndex(path, [chapter, { ...chapter, chapterId: 'b', number: 2, title: '重逢' }], () => {})
+    expect(tokenizeToSpaceSeparated).toHaveBeenCalledTimes(2)
+    const db = new DatabaseSync(path, { readOnly: true })
+    try {
+      expect(db.prepare('SELECT ordinal, tokens FROM import_chunks ORDER BY id').all()).toEqual([
+        { ordinal: 0, tokens: '开篇\n相遇' }, { ordinal: 1, tokens: '开篇\n相遇' }, { ordinal: 0, tokens: '重逢\n相遇' },
+      ])
+    } finally { db.close() }
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
