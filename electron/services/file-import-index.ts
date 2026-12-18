@@ -61,6 +61,9 @@ async function writeIndex(path: string, chapters: ImportSource['chapters'], scop
   const db = new Database(path)
   try {
     // 派生库的分块与全文索引用同一事务提交。失败时保留上一版可检索的数据。
+    // 回滚日志模式下，大批次刷出脏页会占用排他锁，阻塞同一线程上的前台检索。
+    // 仅派生索引使用 WAL，辅助文件由 checkedImportIndexPath 一并核验。
+    db.exec('PRAGMA journal_mode = WAL')
     db.exec('BEGIN IMMEDIATE')
     try {
       db.exec(`

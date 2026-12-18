@@ -46,3 +46,27 @@ it('重建让出主线程时旧索引仍可读，切换会话后撤回整个批�
     expect(read()).toEqual([])
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
+
+it('大批次写入溢出页缓存后，另一连接仍能检索旧词', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nf-index-large-'))
+  const path = join(dir, 'index.db')
+  const chapter = { chapterId: 'c', number: 1, title: '开篇', content: 'before', revision: 'r1' }
+  try {
+    await rebuildFileImportIndex(path, [chapter], () => {})
+    // 第二次让出事件循环时，新分块已经写入，事务尚未提交。
+    let now = 0
+    let checks = 0
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now += 10)
+    try {
+      const next = { ...chapter, revision: 'r2', content: 'after'.padEnd(4 * 1024 * 1024) }
+      await rebuildFileImportIndex(path, [next], () => {
+        if (++checks !== 2) return
+        const reader = new DatabaseSync(path, { readOnly: true })
+        try {
+          expect(reader.prepare("SELECT rowid FROM import_fts WHERE import_fts MATCH 'before'").all()).toHaveLength(1)
+        } finally { reader.close() }
+      })
+      expect(checks).toBeGreaterThanOrEqual(3)
+    } finally { clock.mockRestore() }
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
