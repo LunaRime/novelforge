@@ -14,7 +14,7 @@ import { getAgentRuntimePorts } from './runtime-ports'
 import { ipc } from '../ipc-client'
 import { toolRegistry } from './tool-registry'
 import { t, type TextKey } from '../../shared/locale'
-import { DIR_VELA_INTERNAL } from '../../shared/project-paths'
+import { DIR_PROJECT_DATA } from '../../shared/project-paths'
 
 // ===== 类型定义 =====
 
@@ -186,7 +186,7 @@ class SkillRegistryImpl {
     // 加载项目 Skill（项目/.novelforge/skills/）
     const project = getAgentRuntimePorts().project.current()
     if (project) {
-      const projectSkillsDir = `${project.path}/${DIR_VELA_INTERNAL}/skills`
+      const projectSkillsDir = `${project.path}/${DIR_PROJECT_DATA}/skills`
       const projectCount = await this.loadFromDirectory(projectSkillsDir, 'project')
       if (projectCount > 0) {
         console.log(`[Skills] 加载了 ${projectCount} 个项目 Skill`)

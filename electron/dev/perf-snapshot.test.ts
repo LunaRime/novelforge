@@ -7,7 +7,7 @@ import { getPerfSnapshot } from './perf-snapshot'
 const fixture = vi.hoisted(() => ({ dir: '', metrics: vi.fn(() => []) }))
 vi.mock('electron', () => ({ app: { getAppMetrics: fixture.metrics } }))
 vi.mock('../database', () => ({ getCurrentProjectPath: () => null }))
-vi.mock('../utils/config-utils', () => ({ get NOVELFORGE_HOME() { return fixture.dir } }))
+vi.mock('../utils/config-utils', () => ({ get APP_CONFIG_HOME() { return fixture.dir } }))
 
 it('并发窗口共享统计，自动刷新仅复用日志，手动可见轮转后的文件', async () => {
   fixture.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nf-perf-'))

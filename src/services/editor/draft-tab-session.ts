@@ -1,7 +1,7 @@
 import { openEditorDocument, type EditorOpenRequest } from '../../core'
 import { useEditorStore, type EditorTab } from '../../stores/editor-store'
 import { renderLog } from '../render-logger'
-import { VELA } from '../vela-protocol'
+import { DOCUMENT_URI } from '../document-uri'
 import { createRendererEditorOpenPort } from './open-editor-document'
 
 type EditorTabs = Pick<ReturnType<typeof useEditorStore.getState>, 'tabs' | 'activeTabId'>
@@ -104,8 +104,8 @@ export async function restoreDraftTabs(path: string, projectSession: number) {
   // 先通过打开用例读库，再一次性发布，避免还原中途切换活跃标签。
   const readPort = { ...openPort, publish: () => {} }
   const results = await Promise.allSettled(saved.tabs.map(async (tab): Promise<EditorTab | null> => {
-    const request: EditorOpenRequest = tab.locator.startsWith(VELA.DRAFT)
-      ? { kind: 'draft', draftId: Number(tab.locator.slice(VELA.DRAFT.length)), name: tab.name }
+    const request: EditorOpenRequest = tab.locator.startsWith(DOCUMENT_URI.DRAFT)
+      ? { kind: 'draft', draftId: Number(tab.locator.slice(DOCUMENT_URI.DRAFT.length)), name: tab.name }
       : { kind: 'path', locator: tab.locator, name: tab.name, documentKind: 'chapter' }
     const result = await openEditorDocument(request, readPort)
     if (result.status === 'missing') return null

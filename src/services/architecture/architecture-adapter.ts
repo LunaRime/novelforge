@@ -2,7 +2,7 @@ import { ArchitectureRequestCancelled, createArchitectureDocumentApplication, cr
 import { useProjectStore } from '../../stores/project-store'
 import { useEditorStore } from '../../stores/editor-store'
 import { ipc } from '../ipc-client'
-import { CORE_FIELD_MAP } from '../vela-protocol'
+import { CORE_FIELD_MAP } from '../document-uri'
 import { startWorkflow } from '../workflows/start-workflow'
 import { t } from '../../shared/locale'
 import { belongsToWorkflowSource } from '../workflows/workflow-source'

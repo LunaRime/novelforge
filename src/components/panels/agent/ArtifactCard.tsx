@@ -16,7 +16,7 @@ import type { RuntimeEvent } from '../../../core'
 import { useEditorStore } from '../../../stores/editor-store'
 import { useLayoutStore } from '../../../stores/layout-store'
 import { ipc } from '../../../services/ipc-client'
-import { isVelaProtocol, readVelaContent } from '../../../services/vela-protocol'
+import { isDocumentUri, readDocumentContent } from '../../../services/document-uri'
 import { t } from '../../../shared/locale'
 
 interface Props {
@@ -50,8 +50,8 @@ export default function ArtifactCard({ artifact }: Props) {
     if (!path) return
     let content = ''
     try {
-      if (isVelaProtocol(path)) {
-        content = await readVelaContent(path)
+      if (isDocumentUri(path)) {
+        content = await readDocumentContent(path)
       } else {
         const result = await ipc.invoke('fs:read-file', path)
         if (result.success) content = result.content

@@ -13,7 +13,7 @@ import { t } from '../../../shared/locale'
 import { AGENT_RESULT_URI_PREFIX, getAgentResultHash } from '../../../shared/agent-result-reference'
 import { validatePath } from './safe-path'
 import type { ReadFileRangeOptions } from '../../../shared/ipc-channels'
-import { isVelaProtocol } from '../../vela-protocol'
+import { isDocumentUri } from '../../document-uri'
 import { resolveAgentFilePath } from '../agent-file-resolver'
 
 /** 绝对路径判定（Windows 盘符 / UNC，与 intent-router 一致） */
@@ -199,7 +199,7 @@ return buildRuntimeAgentTool(configuredPorts, {
     }
 
     // vela:// 伪协议（DB 草稿/修稿/架构/记忆）——这些不是物理文件，validatePath 不适用
-    if (isVelaProtocol(resolvedPath)) {
+    if (isDocumentUri(resolvedPath)) {
       if (!windowed) {
         const state = readState.get(resolvedPath)
         if (state) return { success: true, content: FILE_UNCHANGED_STUB(resolvedPath, state.length) }

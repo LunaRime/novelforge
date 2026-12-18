@@ -1,4 +1,4 @@
-import { draftUri } from '../vela-protocol'
+import { draftUri } from '../document-uri'
 /**
  * 整本流水线 — 逐章串行执行「写稿 → 自审/重写 → 定稿 → 知识库/记忆」。
  *

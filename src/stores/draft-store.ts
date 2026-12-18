@@ -4,7 +4,7 @@
  * 当前项目仍以 DB 为事实源，虚拟 URI 仅携带真实 draftId。
  */
 import { create } from 'zustand'
-import { readVelaContent } from '../services/vela-protocol'
+import { readDocumentContent } from '../services/document-uri'
 import { ipc } from '../services/ipc-client'
 import {
   type DraftMeta,
@@ -185,12 +185,12 @@ export const useDraftStore = create<DraftState>()((set, get) => ({
 // ===== 辅助工具导出 =====
 
 /**
- * 读取草稿文件正文（委托给 vela-protocol 统一路由）
- * @deprecated 建议直接使用 readVelaContent()
+ * 读取草稿文件正文（委托给 document-uri 统一路由）
+ * @deprecated 建议直接使用 readDocumentContent()
  */
 export async function readDraftBody(filePath: string): Promise<string> {
   const assertProject = captureDraftProject()
-  const content = await readVelaContent(filePath)
+  const content = await readDocumentContent(filePath)
   assertProject()
   return content
 }

@@ -7,7 +7,7 @@ const h = vi.hoisted(() => ({
   fs: { mkdir: vi.fn(), readdir: vi.fn(), readFile: vi.fn(), writeFile: vi.fn(), rename: vi.fn(), rm: vi.fn() },
 }))
 vi.mock('node:fs', () => ({ promises: h.fs }))
-vi.mock('../utils/config-utils', () => ({ NOVELFORGE_HOME: '/test-home' }))
+vi.mock('../utils/config-utils', () => ({ APP_CONFIG_HOME: '/test-home' }))
 vi.mock('../security/ipc-guard', () => ({
   guardedHandle: (channel: string, handler: (...args: unknown[]) => Promise<unknown>) => h.handlers.set(channel, handler),
 }))

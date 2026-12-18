@@ -1,16 +1,10 @@
-/**
- * vela-protocol — 统一管理 vela:// 伪协议路径解析
- *
- * 所有 vela:// 路径的常量映射和解析逻辑集中在此，
- * 新增架构字段或路径协议时只需修改此文件。
- */
-
+/** 数据库文档定位符。过桥版本继续识别已有会话和工具回执中的协议。 */
 import { ipc } from './ipc-client'
 
 // ===== vela:// URI 协议常量 =====
 
-/** Threadwren 伪协议前缀常量 — 集中定义，消除 58+ 处硬编码 */
-export const VELA = {
+/** 数据库文档前缀与文件项目的 doc://chapter/ 定位符分开处理。 */
+export const DOCUMENT_URI = {
   DRAFT: 'vela://draft/',
   MANUSCRIPT: 'vela://manuscript/',
   CORE: 'vela://core/',
@@ -22,7 +16,7 @@ export const VELA = {
 /** URI is a projection of database draft identity, never stored draft metadata. */
 export function draftUri(id: number): string {
     if (!Number.isSafeInteger(id) || id <= 0) throw new Error('Invalid draft identity')
-    return `${VELA.DRAFT}${id}`
+    return `${DOCUMENT_URI.DRAFT}${id}`
 }
 
 // ===== vela://core/ 架构字段映射 =====
@@ -36,15 +30,15 @@ export const CORE_FIELD_MAP: Record<string, string> = {
 }
 
 /** 从 vela://core/ 路径中解析出 DB 字段名 */
-export function parseCoreField(velaPath: string): string | null {
-    if (!velaPath.startsWith(VELA.CORE)) return null
-    const key = velaPath.replace(VELA.CORE, '')
+export function parseCoreField(documentPath: string): string | null {
+    if (!documentPath.startsWith(DOCUMENT_URI.CORE)) return null
+    const key = documentPath.replace(DOCUMENT_URI.CORE, '')
     return CORE_FIELD_MAP[key] ?? null
 }
 
 /** 从 DB 读取 vela://core/ 路径对应的内容 */
-export async function readCoreContent(velaPath: string): Promise<string> {
-    const key = velaPath.replace(VELA.CORE, '')
+export async function readCoreContent(documentPath: string): Promise<string> {
+    const key = documentPath.replace(DOCUMENT_URI.CORE, '')
     const dbField = CORE_FIELD_MAP[key]
     if (!dbField) return ''
     const core = await ipc.invoke('db:project-core-get')
@@ -53,8 +47,8 @@ export async function readCoreContent(velaPath: string): Promise<string> {
 }
 
 /** 将内容写入 vela://core/ 对应的 DB 字段 */
-export async function writeCoreContent(velaPath: string, content: string): Promise<boolean> {
-    const dbField = parseCoreField(velaPath)
+export async function writeCoreContent(documentPath: string, content: string): Promise<boolean> {
+    const dbField = parseCoreField(documentPath)
     if (!dbField) return false
     const res = await ipc.invoke('db:project-core-update', { [dbField]: content })
     return res.success !== false
@@ -68,8 +62,8 @@ export async function writeCoreContent(velaPath: string, content: string): Promi
  * 路径安全由主进程 safeFile（assertSafeMemoryFileName 白名单校验）兜底，
  * 渲染进程改写文件名只会读到/写到另一个文件。
  */
-export async function readMemoryContent(velaPath: string): Promise<string> {
-    const file = velaPath.slice(VELA.MEMORY.length)
+export async function readMemoryContent(documentPath: string): Promise<string> {
+    const file = documentPath.slice(DOCUMENT_URI.MEMORY.length)
     const raw = await ipc.invoke('memory:read', file)
     return raw ?? ''
 }
@@ -80,61 +74,60 @@ export async function readMemoryContent(velaPath: string): Promise<string> {
  * 从 vela:// 路径解析纯数字 id，非法（含旧 ch{n} 格式 / 空 / 非数字）返回 null
  * 防止 NaN 传入 IPC → better-sqlite3 查询异常
  */
-function parseVelaId(velaPath: string, prefix: string): number | null {
-    const raw = velaPath.replace(prefix, '')
+function parseDocumentId(documentPath: string, prefix: string): number | null {
+    const raw = documentPath.replace(prefix, '')
     if (!/^\d+$/.test(raw)) return null
     return parseInt(raw, 10)
 }
 
 /** 读取 vela:// 伪协议路径的内容（统一入口） */
-export async function readVelaContent(filePath: string): Promise<string> {
-    if (filePath.startsWith(VELA.DRAFT) || filePath.startsWith(VELA.MANUSCRIPT)) {
-        const prefix = filePath.startsWith(VELA.DRAFT) ? VELA.DRAFT : VELA.MANUSCRIPT
-        const draftId = parseVelaId(filePath, prefix)
+export async function readDocumentContent(filePath: string): Promise<string> {
+    if (filePath.startsWith(DOCUMENT_URI.DRAFT) || filePath.startsWith(DOCUMENT_URI.MANUSCRIPT)) {
+        const prefix = filePath.startsWith(DOCUMENT_URI.DRAFT) ? DOCUMENT_URI.DRAFT : DOCUMENT_URI.MANUSCRIPT
+        const draftId = parseDocumentId(filePath, prefix)
         if (draftId === null) {
-            console.warn('[readVelaContent] 草稿路径 id 非法:', filePath)
+            console.warn('[readDocumentContent] 草稿路径 id 非法:', filePath)
             return ''
         }
         const full = await ipc.invoke('db:draft-get-full', draftId)
         return full?.content ?? ''
     }
 
-    if (filePath.startsWith(VELA.REVISION)) {
-        const revId = parseVelaId(filePath, VELA.REVISION)
+    if (filePath.startsWith(DOCUMENT_URI.REVISION)) {
+        const revId = parseDocumentId(filePath, DOCUMENT_URI.REVISION)
         if (revId === null) {
-            console.warn('[readVelaContent] 修稿路径 id 非法:', filePath)
+            console.warn('[readDocumentContent] 修稿路径 id 非法:', filePath)
             return ''
         }
         const full = await ipc.invoke('db:revision-get-full', revId)
         return full?.content ?? ''
     }
 
-    if (filePath.startsWith(VELA.REVIEW)) {
-        const reviewId = parseVelaId(filePath, VELA.REVIEW)
+    if (filePath.startsWith(DOCUMENT_URI.REVIEW)) {
+        const reviewId = parseDocumentId(filePath, DOCUMENT_URI.REVIEW)
         if (reviewId === null) {
-            console.warn('[readVelaContent] 审稿路径 id 非法:', filePath)
+            console.warn('[readDocumentContent] 审稿路径 id 非法:', filePath)
             return ''
         }
         const full = await ipc.invoke('db:review-get-full', reviewId)
         return full?.content ?? ''
     }
 
-    if (filePath.startsWith(VELA.CORE)) {
+    if (filePath.startsWith(DOCUMENT_URI.CORE)) {
         return readCoreContent(filePath)
     }
 
-    if (filePath.startsWith(VELA.MEMORY)) {
+    if (filePath.startsWith(DOCUMENT_URI.MEMORY)) {
         return readMemoryContent(filePath)
     }
 
-    console.warn('[readVelaContent] 不支持的路径协议:', filePath)
+    console.warn('[readDocumentContent] 不支持的路径协议:', filePath)
     return ''
 }
 
-/** 判断路径是否为 vela:// 伪协议 */
 /** 所有 vela:// 协议前缀 */
-const VELA_PREFIX = 'vela://'
+const DOCUMENT_PREFIX = 'vela://'
 
-export function isVelaProtocol(path: string): boolean {
-    return path.startsWith(VELA_PREFIX)
+export function isDocumentUri(path: string): boolean {
+    return path.startsWith(DOCUMENT_PREFIX)
 }

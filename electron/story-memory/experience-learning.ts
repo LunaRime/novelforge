@@ -3,7 +3,7 @@ import type { GlobalConfig } from '../../src/shared/ipc-channels'
 import { resolveLearningExperimentSettings } from '../../src/shared/learning-experiments'
 import { EXPERIENCE_MERGE_MS, editProposalExperience, projectExperience, type ExperienceProjection } from '../agent-context/experience-observer'
 import { runPaidLearning } from '../learning/experiment-runtime'
-import { DEFAULT_GLOBAL_CONFIG, GLOBAL_CONFIG_PATH, NOVELFORGE_HOME, readJsonFile } from '../utils/config-utils'
+import { DEFAULT_GLOBAL_CONFIG, GLOBAL_CONFIG_PATH, APP_CONFIG_HOME, readJsonFile } from '../utils/config-utils'
 import { logger } from '../utils/logger'
 import { openProfileExperience } from './experience-profile'
 import { openProjectStoryMemory } from './project'
@@ -24,7 +24,7 @@ export function experienceSettings() {
 
 export function withExperience<T>(destination: Destination, create: boolean, action: (store: ExperienceStore) => T): T | null {
   if (destination.scope === 'profile') {
-    const repo = openProfileExperience(NOVELFORGE_HOME, create)
+    const repo = openProfileExperience(APP_CONFIG_HOME, create)
     if (!repo) return null
     try { return action(repo.store) }
     finally { repo.close() }

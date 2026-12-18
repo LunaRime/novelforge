@@ -28,7 +28,7 @@ vi.mock('../controllers/llm-controller', () => ({ getModelConfig: ports.resolve 
 vi.mock('../llm/llm-factory', () => ({ LLMFactory: { getProvider: () => ({ generateStream: ports.stream }) } }))
 vi.mock('../utils/concurrency-controller', () => ({ llmConcurrencyController: ports.window }))
 vi.mock('../utils/config-utils', () => ({
-  GLOBAL_CONFIG_PATH: 'unused-config', NOVELFORGE_HOME: 'unused-home', DEFAULT_GLOBAL_CONFIG: {},
+  GLOBAL_CONFIG_PATH: 'unused-config', APP_CONFIG_HOME: 'unused-home', DEFAULT_GLOBAL_CONFIG: {},
   readJsonFile: () => structuredClone(ports.config),
   writeJsonFile: (_path: string, data: Record<string, unknown>) => { ports.config = structuredClone(data) },
 }))

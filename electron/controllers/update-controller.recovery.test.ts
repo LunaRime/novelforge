@@ -64,7 +64,7 @@ vi.mock('../database', () => ({
   initProjectDatabase: initDatabaseMock,
 }))
 vi.mock('../utils/config-utils', () => ({
-  NOVELFORGE_HOME: 'test-home', GLOBAL_CONFIG_PATH: 'test-config.json', DEFAULT_GLOBAL_CONFIG: {},
+  APP_CONFIG_HOME: 'test-home', GLOBAL_CONFIG_PATH: 'test-config.json', DEFAULT_GLOBAL_CONFIG: {},
   readJsonFile: () => ({ updateChannel: 'stable' }), writeJsonFile: vi.fn(),
 }))
 vi.mock('../utils/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))

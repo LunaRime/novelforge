@@ -2,7 +2,7 @@ import { openEditorDocument, type EditorOpenPort, type EditorOpenRequest, type O
 import { useProjectStore } from '../../stores/project-store'
 import { useEditorStore } from '../../stores/editor-store'
 import { ipc } from '../ipc-client'
-import { CORE_FIELD_MAP, VELA, draftUri } from '../vela-protocol'
+import { CORE_FIELD_MAP, DOCUMENT_URI, draftUri } from '../document-uri'
 import { t } from '../../shared/locale'
 
 const readFailure = () => new Error(t('tool.readFileFailed'))
@@ -71,8 +71,8 @@ export async function readDocument(locator: string, assertCurrent: () => void): 
     if (!result || typeof result.content !== 'string') throw readFailure()
     return result.content
   }
-  if (locator.startsWith(VELA.CORE)) {
-    const field = CORE_FIELD_MAP[locator.slice(VELA.CORE.length)]
+  if (locator.startsWith(DOCUMENT_URI.CORE)) {
+    const field = CORE_FIELD_MAP[locator.slice(DOCUMENT_URI.CORE.length)]
     if (!field) throw readFailure()
     const data = await ipc.invoke('db:project-core-get')
     assertCurrent()
@@ -82,8 +82,8 @@ export async function readDocument(locator: string, assertCurrent: () => void): 
     if (typeof content !== 'string') throw readFailure()
     return content
   }
-  if (locator.startsWith(VELA.MEMORY)) {
-    const content = await ipc.invoke('memory:read', locator.slice(VELA.MEMORY.length))
+  if (locator.startsWith(DOCUMENT_URI.MEMORY)) {
+    const content = await ipc.invoke('memory:read', locator.slice(DOCUMENT_URI.MEMORY.length))
     assertCurrent()
     if (typeof content !== 'string') throw readFailure()
     return content

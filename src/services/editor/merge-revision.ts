@@ -4,7 +4,7 @@ import { useDraftStore } from '../../stores/draft-store'
 import { useProjectStore } from '../../stores/project-store'
 import { draftIdFromPath } from '../draft-index'
 import { ipc } from '../ipc-client'
-import { VELA } from '../vela-protocol'
+import { DOCUMENT_URI } from '../document-uri'
 import { computeTextStats } from '../text-stats'
 import { t } from '../../shared/locale'
 
@@ -58,7 +58,7 @@ export async function mergeRendererRevision(request: RendererRevisionMerge): Pro
     const editor = useEditorStore.getState()
     for (const tab of editor.tabs) {
       if (tab !== submittedTabs.get(tab.id) || tab.dirty || tab.inlineSession || tab.type === 'diff') continue
-      if (tab.filePath === VELA.DRAFT + input.draftId || tab.filePath === VELA.MANUSCRIPT + input.draftId) {
+      if (tab.filePath === DOCUMENT_URI.DRAFT + input.draftId || tab.filePath === DOCUMENT_URI.MANUSCRIPT + input.draftId) {
         editor.syncTabContent(tab.id, input.content)
         editor.markTabSaved(tab.id)
       }

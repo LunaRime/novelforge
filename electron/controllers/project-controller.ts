@@ -10,7 +10,7 @@ import { logger } from '../utils/logger'
 import { closeProjectDatabase, getProjectDb, getCurrentProjectPath, initProjectDatabase, isFileProjectDirectory } from '../database'
 import { grantDirectory, assertPathAllowedForIpc } from './fs-controller'
 import type { NovelConfig, ProjectConfigPatch, ProjectData, ProjectSummary } from '../../src/shared/ipc-channels'
-import { DIR_VELA_INTERNAL, DIR_PROMPTS } from '../../src/shared/project-paths'
+import { DIR_PROJECT_DATA, DIR_PROMPTS } from '../../src/shared/project-paths'
 import { ProjectCoreRepository, type ProjectCoreData } from '../repositories/project-core-repository'
 import { captureProjectWriteScope } from '../services/project-write-scope'
 import { guardedHandle } from '../security/ipc-guard'
@@ -92,7 +92,7 @@ export function registerProjectController() {
       const projectDir = path.join(config.path, config.name)
 
       // 仅创建必要的系统目录
-      fs.mkdirSync(path.join(projectDir, DIR_VELA_INTERNAL), { recursive: true })
+      fs.mkdirSync(path.join(projectDir, DIR_PROJECT_DATA), { recursive: true })
       fs.mkdirSync(path.join(projectDir, DIR_PROMPTS), { recursive: true })
 
       // 初始化 DB 底座

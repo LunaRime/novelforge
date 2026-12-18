@@ -8,11 +8,11 @@
 import { promises as fs } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
-import { NOVELFORGE_HOME } from '../utils/config-utils'
+import { APP_CONFIG_HOME } from '../utils/config-utils'
 import { validateCharacterTemplate } from '../../src/services/template-validator'
 import { guardedHandle } from '../security/ipc-guard'
 
-const TEMPLATES_DIR = path.join(NOVELFORGE_HOME, 'templates')
+const TEMPLATES_DIR = path.join(APP_CONFIG_HOME, 'templates')
 
 /** 模板元信息（列表返回，不含 data） */
 export interface TemplateInfo {

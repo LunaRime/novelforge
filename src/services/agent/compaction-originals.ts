@@ -6,7 +6,7 @@ import { decodeArchivedMessageEvents } from './archive-events'
  * - 原文会让 archive 无界增长（长对话可达数十 MB），而清理逻辑此前还有 bug（只清下标 0）
  * - 会话 JSON 只留引用，展开消息和重生成摘要时按需读原文。
  *
- * 文件：`<NOVELFORGE_HOME>/agent-archive/<convId>.originals.json`（与会话 JSON 同目录、不同后缀）。
+ * 文件：`<APP_CONFIG_HOME>/agent-archive/<convId>.originals.json`（与会话 JSON 同目录、不同后缀）。
  * 形状：`{ version: 1, batches: { [batchNumber]: AgentMessage[] } }`。
  * 展示层遇到不可读分卷时返回空结果，写入前则要求文件可读或已确认不存在。
  */

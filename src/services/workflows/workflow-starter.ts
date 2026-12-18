@@ -1,4 +1,4 @@
-import { draftUri } from '../vela-protocol'
+import { draftUri } from '../document-uri'
 import { registerWorkflowSource } from './workflow-source'
 import type { ArchitectureScope } from '../../core'
 /**
@@ -389,7 +389,7 @@ export function createWorkflowStartPort(options: WorkflowAdapterOptions): Workfl
   /** 获取章节的最新审稿报告 */
   async function getLatestReview(chapterNumber: number): Promise<string | null> {
     try {
-      const { VELA, readVelaContent } = await import('../vela-protocol')
+      const { DOCUMENT_URI, readDocumentContent } = await import('../document-uri')
       assertProject()
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const drafts = await ipc.invoke('db:draft-list', chapterNumber) as any[]
@@ -400,7 +400,7 @@ export function createWorkflowStartPort(options: WorkflowAdapterOptions): Workfl
       const latest = withReviews.sort((a, b) => (b.version as number) - (a.version as number))[0]
       const reviewId = (latest.reviewId as number) || (latest.id as number)
       try {
-        return await readVelaContent(`${VELA.REVIEW}${reviewId}`)
+        return await readDocumentContent(`${DOCUMENT_URI.REVIEW}${reviewId}`)
       } catch {
         return null
       }

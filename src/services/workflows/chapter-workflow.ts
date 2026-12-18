@@ -1,6 +1,6 @@
 import { captureDraftProject, captureDraftWorkflowSource, draftIdFromPath, getDraftMeta, updateDraftStatus as updateStatus } from '../draft-index'
 import { ipc } from '../ipc-client'
-import { VELA } from '../vela-protocol'
+import { DOCUMENT_URI } from '../document-uri'
 import type { WorkflowDefinition } from '../../stores/workflow-store'
 import type { DraftMeta } from '../draft-index'
 import { t } from '../../shared/locale'
@@ -249,7 +249,7 @@ export function createFinalizeWorkflow(params: FinalizeOnlyParams): WorkflowDefi
         const { openRendererEditorDocument } = await import('../editor/open-editor-document')
         assertSource()
         await openRendererEditorDocument({
-          kind: 'path', locator: `${VELA.MANUSCRIPT}${id}`, documentKind: 'chapter',
+          kind: 'path', locator: `${DOCUMENT_URI.MANUSCRIPT}${id}`, documentKind: 'chapter',
           name: t('workflow.chapterTitle').replace('{n}', String(params.chapterNumber)).replace('{title}', displayTitle),
         })
       }

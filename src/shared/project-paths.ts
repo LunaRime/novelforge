@@ -10,7 +10,7 @@
 
 
 /** 内部系统隐藏目录（数据库、提示词模板等） */
-export const DIR_VELA_INTERNAL = '.novelforge'
+export const DIR_PROJECT_DATA = '.novelforge'
 
 /** 自定义提示词模板目录（保留文件 IO 以便用户自定义修改） */
 export const DIR_PROMPTS = '.novelforge/prompts'

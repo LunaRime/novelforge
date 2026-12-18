@@ -21,7 +21,7 @@ import MenuRow from '../../ui/MenuRow'
 import { useMemoryStore } from '../../../stores/memory-store'
 import { useEditorStore } from '../../../stores/editor-store'
 import { ipc } from '../../../services/ipc-client'
-import { VELA, readVelaContent } from '../../../services/vela-protocol'
+import { DOCUMENT_URI, readDocumentContent } from '../../../services/document-uri'
 import { renderLog } from '../../../services/render-logger'
 import { toast } from '../../ui/Toast'
 import { confirm } from '../../ui/Confirm'
@@ -165,17 +165,17 @@ function MemoryRow({ meta, onRebuild, onSaved, showLoadMode, onLoadModeChange }:
 
   /**
    * 行点击 → 在编辑器标签页打开（编辑器是唯一查看/编辑面）：
-   * tab id / filePath = vela://memory/<file>，内容经 vela-protocol 的 memory 分支读主进程；
+   * tab id / filePath = vela://memory/<file>，内容经 document-uri 的 memory 分支读主进程；
    * 同一文件的重复点击由 editor-store 按 filePath 去重（dirty 时保留未保存编辑，仅激活）。
    */
   const openInEditor = async () => {
-    const filePath = `${VELA.MEMORY}${meta.file}`
+    const filePath = `${DOCUMENT_URI.MEMORY}${meta.file}`
     let content = ''
     try {
-      content = await readVelaContent(filePath)
+      content = await readDocumentContent(filePath)
     } catch (e) {
       // IPC 不可用/超时：仍打开标签页（内容空），失败只进控制台——不产生 unhandled rejection。
-      // 文件不存在由主进程 memory:read 返回 null 表达（readVelaContent 归零为空串），不走这里。
+      // 文件不存在由主进程 memory:read 返回 null 表达（readDocumentContent 归零为空串），不走这里。
       console.warn('[MemoryGroup] 读取记忆文件失败:', e)
     }
     useEditorStore.getState().openFile({

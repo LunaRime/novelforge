@@ -49,7 +49,7 @@ describe('boundary CLI', () => {
     const result = check(`import type { ChapterBlueprint } from '../../services/workflows/directory-workflow'`, 'components/editor', 0, 'ChapterCardEditor.tsx')
     expect(result.status, result.stderr).toBe(0)
   })
-  test.each(['../../services/ipc-client', '../../services/architecture-service', '../../services/vela-protocol', '../../services/workflows/architecture-workflow', '../../services/workflows/workflow-utils'])('keeps WorldBuildingEditor behind architecture use cases: %s', specifier => {
+  test.each(['../../services/ipc-client', '../../services/architecture-service', '../../services/document-uri', '../../services/workflows/architecture-workflow', '../../services/workflows/workflow-utils'])('keeps WorldBuildingEditor behind architecture use cases: %s', specifier => {
     const result = check(`import * as io from '${specifier}'`, 'components/editor', 0, 'WorldBuildingEditor.tsx')
     expect(result.status, result.stdout).toBe(1)
     expect(result.stderr).toContain('editor application')
@@ -73,7 +73,7 @@ describe('boundary CLI', () => {
       import { useWorkflowStore } from '../../stores/workflow-store'`, 'components/editor', 0, 'NovelConfigEditor.tsx')
     expect(result.status, result.stderr).toBe(0)
   })
-  test.each(['../../services/ipc-client', '../../services/vela-protocol', '../../services/workflows/start-workflow', '../../services/workflows/architecture-workflow'])('keeps ArchFileViewer behind architecture use cases: %s', specifier => {
+  test.each(['../../services/ipc-client', '../../services/document-uri', '../../services/workflows/start-workflow', '../../services/workflows/architecture-workflow'])('keeps ArchFileViewer behind architecture use cases: %s', specifier => {
     const result = check(`import * as io from '${specifier}'`, 'components/editor', 0, 'ArchFileViewer.tsx')
     expect(result.status, result.stdout).toBe(1)
     expect(result.stderr).toContain('editor application')

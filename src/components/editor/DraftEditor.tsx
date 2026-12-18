@@ -11,7 +11,7 @@ import { saveFinalizedUnderline } from './save-finalized-underline'
 import ThreeWayMerge from './ThreeWayMerge'
 import EditorToolbar from './EditorToolbar'
 import AIActionDialog, { getReviewDims } from './AIActionDialog'
-import { VELA } from '../../services/vela-protocol'
+import { DOCUMENT_URI } from '../../services/document-uri'
 import { useAutoSave } from '../../hooks/useAutoSave'
 import { useDirtyCheck } from '../../hooks/useDirtyCheck'
 import { toast } from '../ui/Toast'
@@ -199,7 +199,7 @@ export default function DraftEditor({ tabId, filePath, content }: Props) {
   const openPendingRevision = useCallback(async (rev: RevisionEntry) => {
     if (!meta || !currentProject) return
     const origin = document.activeElement as HTMLElement | null
-    const loaded = await application.revision(filePath, VELA.REVISION + rev.id)
+    const loaded = await application.revision(filePath, DOCUMENT_URI.REVISION + rev.id)
     if (loaded.originalContent || loaded.modifiedContent) {
       actionOrigin.current = origin
       setMergeError(null)

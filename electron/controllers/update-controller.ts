@@ -34,7 +34,7 @@ import { setLearningInstallPreparing } from '../learning/experiment-availability
 import { logger } from '../utils/logger'
 import { t } from '../../src/shared/locale'
 import {
-  NOVELFORGE_HOME,
+  APP_CONFIG_HOME,
   DEFAULT_GLOBAL_CONFIG,
   GLOBAL_CONFIG_PATH,
   readJsonFile,
@@ -48,7 +48,7 @@ import { safeErrorMessage } from '../utils/error-utils'
 import type { GlobalConfig, UpdateInfo, UpdateProgressInfo } from '../../src/shared/ipc-channels'
 
 const GITHUB_API_RELEASES = 'https://api.github.com/repos/LunaRime/novelforge/releases'
-const UPDATE_DIR = path.join(NOVELFORGE_HOME, 'updates')
+const UPDATE_DIR = path.join(APP_CONFIG_HOME, 'updates')
 const LAUNCH_INSTALLER_PATH = path.join(UPDATE_DIR, LAUNCH_INSTALLER_NAME)
 const UPDATER_NAME = 'NovelForgeUpdater.exe'
 const LAUNCH_UPDATER_PATH = path.join(UPDATE_DIR, UPDATER_NAME)
@@ -464,7 +464,7 @@ async function triggerUninstall(): Promise<{ success: boolean; error?: string }>
 function cleanUserData(): { success: boolean; error?: string } {
   try {
     const legacyHome = path.join(os.homedir(), '.vela')
-    const targets = [NOVELFORGE_HOME, legacyHome]
+    const targets = [APP_CONFIG_HOME, legacyHome]
     const cleanedDirs: string[] = []
     for (const dir of targets) {
       if (fs.existsSync(dir)) {

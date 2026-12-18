@@ -50,15 +50,15 @@ export default function ConfirmCard({ toolCall }: Props) {
       let before = ''
       if (toolName === 'write_file') {
         if (path.startsWith('vela://')) {
-          const { readVelaContent } = await import('../../../services/vela-protocol')
-          before = await readVelaContent(path).catch(() => '')
+          const { readDocumentContent } = await import('../../../services/document-uri')
+          before = await readDocumentContent(path).catch(() => '')
         } else {
           const result = await ipc.invoke('fs:read-file', path) as { success?: boolean; content?: string }
           before = result?.success ? (result.content ?? '') : ''
         }
       } else if (path.startsWith('vela://')) {
-        const { readVelaContent } = await import('../../../services/vela-protocol')
-        before = await readVelaContent(path).catch(() => '')
+        const { readDocumentContent } = await import('../../../services/document-uri')
+        before = await readDocumentContent(path).catch(() => '')
       } else {
         const result = await ipc.invoke('fs:read-file', path) as { success?: boolean; content?: string }
         before = result?.success ? (result.content ?? '') : ''

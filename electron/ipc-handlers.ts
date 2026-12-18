@@ -1,4 +1,4 @@
-import { ensureVelaHome, NOVELFORGE_HOME } from './utils/config-utils'
+import { ensureConfigHome, APP_CONFIG_HOME } from './utils/config-utils'
 import { logger } from './utils/logger'
 import { t } from '../src/shared/locale'
 
@@ -44,7 +44,7 @@ import { registerMCPHandlers } from './mcp/mcp-ipc-bridge'
  */
 export function registerIPCHandlers(refreshMenu: () => void) {
   // 确保全局配置目录结构存在
-  ensureVelaHome()
+  ensureConfigHome()
 
   // 挂载控制器路由
   registerConfigController(refreshMenu)
@@ -83,5 +83,5 @@ export function registerIPCHandlers(refreshMenu: () => void) {
   // L4：MCP 桥（11 个 mcp: 通道）——并入唯一入口，不再由 main.ts 单独注册
   registerMCPHandlers()
 
-  logger.info('IPC', t('log.ipc.allControllersRegistered').replace('{path}', NOVELFORGE_HOME))
+  logger.info('IPC', t('log.ipc.allControllersRegistered').replace('{path}', APP_CONFIG_HOME))
 }

@@ -4,7 +4,7 @@ import { useTranslation } from '../../hooks/useTranslation'
 import { captureDraftProject } from '../../services/draft-index'
 import { ipc } from '../../services/ipc-client'
 import { renderLog } from '../../services/render-logger'
-import { VELA } from '../../services/vela-protocol'
+import { DOCUMENT_URI } from '../../services/document-uri'
 import { draftListScope, useDraftStore } from '../../stores/draft-store'
 import { useEditorPrefsStore } from '../../stores/editor-prefs-store'
 import { useEditorStore } from '../../stores/editor-store'
@@ -42,8 +42,8 @@ export default function ReadingWorkspace({ active }: { active: boolean }) {
     return available ? [available] : []
   }).sort((a, b) => a.chapterNumber - b.chapterNumber), [draftsByChapter])
   const editorChapter = tabs.find(tab => tab.id === activeTabId && tab.type === 'chapter')
-  const editorDraftId = editorChapter?.docId ?? (editorChapter?.filePath?.startsWith(VELA.MANUSCRIPT)
-    ? Number(editorChapter.filePath.slice(VELA.MANUSCRIPT.length)) : undefined)
+  const editorDraftId = editorChapter?.docId ?? (editorChapter?.filePath?.startsWith(DOCUMENT_URI.MANUSCRIPT)
+    ? Number(editorChapter.filePath.slice(DOCUMENT_URI.MANUSCRIPT.length)) : undefined)
   const selected = chapters.find(chapter => path && chapter.chapterNumber === positions[path])
     ?? chapters.find(chapter => chapter.chapterNumber === editorChapter?.chapterNumber || chapter.id === editorDraftId)
     ?? chapters[0]
@@ -54,7 +54,7 @@ export default function ReadingWorkspace({ active }: { active: boolean }) {
     return title ? `${label} ${title}` : label
   }
   const matchingTab = selected && tabs.find(tab => tab.type === 'chapter' &&
-    (tab.docId === selected.id || tab.filePath === `${VELA.MANUSCRIPT}${selected.id}`))
+    (tab.docId === selected.id || tab.filePath === `${DOCUMENT_URI.MANUSCRIPT}${selected.id}`))
   const liveChapter = selected && editorChapter &&
     (editorChapter.chapterNumber === chapterNumber || editorDraftId === selected.id)
     ? editorChapter : matchingTab

@@ -8,7 +8,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { getCurrentProjectPath } from '../database'
-import { getProjectDataDir, NOVELFORGE_HOME } from '../utils/config-utils'
+import { getProjectDataDir, APP_CONFIG_HOME } from '../utils/config-utils'
 import type { DevPerfSnapshot } from '../../src/shared/ipc-channels'
 
 const loopDelay = monitorEventLoopDelay({ resolution: 20 })
@@ -65,7 +65,7 @@ async function scanLogs(dir: string) {
 function readLogs(force: boolean) {
   if (scanning) return scanning
   if (!force && cached && Date.now() - cached.sampledAt < 30_000) return cached
-  scanning = scanLogs(path.join(NOVELFORGE_HOME, 'logs'))
+  scanning = scanLogs(path.join(APP_CONFIG_HOME, 'logs'))
     .then(result => { cached = result; return result })
     .finally(() => { scanning = undefined })
   return scanning

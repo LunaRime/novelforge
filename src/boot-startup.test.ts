@@ -19,7 +19,7 @@ function setup(locale = 'en-US', theme = 'paper') {
     matchMedia: () => ({ matches: false }),
     location: { reload },
     novelforgeAPI: { invoke },
-    __VELA_HTML_READY: undefined as number | undefined,
+    __APP_HTML_READY: undefined as number | undefined,
   }
   const bindings = { window: browser, document, localStorage, MutationObserver, HTMLScriptElement, ErrorEvent,
     getComputedStyle, setTimeout, clearTimeout, performance }
@@ -56,7 +56,7 @@ describe('pre-React startup', () => {
     expect(document.documentElement.classList.contains('paper')).toBe(true)
     expect(document.documentElement.lang).toBe('en-US')
     const { shell, state, retry } = await parseShell()
-    expect(browser.__VELA_HTML_READY).toEqual(expect.any(Number))
+    expect(browser.__APP_HTML_READY).toEqual(expect.any(Number))
     expect(state.textContent).toBe('Opening the workbench…')
     expect(shell.dataset.startup).toBe('loading')
     expect(retry.hidden).toBe(true)

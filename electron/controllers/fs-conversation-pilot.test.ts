@@ -31,7 +31,7 @@ vi.mock('node:os', async original => {
   return { ...os, default: { ...os, homedir: () => join(temp, 'isolated-user') } }
 })
 vi.mock('../utils/config-utils', async original => ({
-  ...await original<typeof import('../utils/config-utils')>(), NOVELFORGE_HOME: join(temp, 'home'),
+  ...await original<typeof import('../utils/config-utils')>(), APP_CONFIG_HOME: join(temp, 'home'),
 }))
 vi.mock('../database', () => ({ getCurrentProjectPath: () => project.path, getProjectDb: () => project.db }))
 vi.mock('../agent-context/conversation-repository', async original => {

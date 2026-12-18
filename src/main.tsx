@@ -28,7 +28,7 @@ ipc.invoke('config:set-locale', getCurrentLocale()).catch(() => {})
 
 // ===== 启动计时：诊断初始化瓶颈 =====
 const T0 = performance.now()
-const T_HTML = window.__VELA_HTML_READY as number | undefined
+const T_HTML = window.__APP_HTML_READY as number | undefined
 if (T_HTML) {
   const elapsed = (T0 - T_HTML).toFixed(0)
   console.log(`[Startup] HTML→JS 模块加载耗时: ${elapsed}ms`)
@@ -37,7 +37,7 @@ if (T_HTML) {
 
 declare global {
   interface Window {
-    __VELA_HTML_READY?: number
+    __APP_HTML_READY?: number
     __vela_hasDirtyTabs?: () => boolean
     /** 隔离实例身份（CLI 注入；CDP 客户端用它确认没有连到外部 Chrome/另一实例） */
     __velaDevInstanceId?: string

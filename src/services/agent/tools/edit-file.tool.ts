@@ -12,7 +12,7 @@ import { defaultAgentRuntimePorts, captureAgentProject, buildRuntimeAgentTool, t
 import { t } from '../../../shared/locale'
 import { isChapterWritePath, isProtectedRelativePath, validatePath } from './safe-path'
 import { clearReadState } from './read-file.tool'
-import { isVelaProtocol, VELA } from '../../vela-protocol'
+import { isDocumentUri, DOCUMENT_URI } from '../../document-uri'
 import { resolveAgentFilePath } from '../agent-file-resolver'
 import {
   adaptTextToQuoteStyle,
@@ -78,10 +78,10 @@ return buildRuntimeAgentTool(configuredPorts, {
     if (isChapterWritePath(resolvedPath)) {
       return { success: false, content: '', error: t('tool.chapterWorkflowRequired') }
     }
-    if (isVelaProtocol(resolvedPath)) {
+    if (isDocumentUri(resolvedPath)) {
       return {
         success: false, content: '',
-        error: resolvedPath.startsWith(VELA.MANUSCRIPT) ? t('tool.draftReadonly') : t('tool.unsupportedProtocol'),
+        error: resolvedPath.startsWith(DOCUMENT_URI.MANUSCRIPT) ? t('tool.draftReadonly') : t('tool.unsupportedProtocol'),
       }
     }
 

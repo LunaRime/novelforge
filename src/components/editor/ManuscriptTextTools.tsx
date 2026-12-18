@@ -12,7 +12,7 @@ import { captureDraftProject } from '../../services/draft-index'
 import { ipc } from '../../services/ipc-client'
 import { openRendererEditorDocument } from '../../services/editor/open-editor-document'
 import { draftListScope } from '../../stores/draft-store'
-import { VELA } from '../../services/vela-protocol'
+import { DOCUMENT_URI } from '../../services/document-uri'
 import { Button } from '../ui/Button'
 import { ContextMenu } from '../ui/ContextMenu'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../ui/Dialog'
@@ -126,7 +126,7 @@ function ProjectTextSearch({ initialQuery, scope, onClose }: { initialQuery: str
           if (request.current !== sequence) return
           assertProject()
           const final = version.status === 'finalized'
-          const path = (final ? VELA.MANUSCRIPT : VELA.DRAFT) + version.id
+          const path = (final ? DOCUMENT_URI.MANUSCRIPT : DOCUMENT_URI.DRAFT) + version.id
           const live = useEditorStore.getState().tabs.find(tab => tab.docId === version.id || tab.filePath === path)?.content
           const content = live ?? (await ipc.invoke('db:draft-get-full', version.id))?.content ?? ''
           pattern.lastIndex = 0

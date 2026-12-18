@@ -17,7 +17,7 @@ import { useProjectStore } from '../stores/project-store'
 import { useCharacterStore } from '../stores/character-store'
 import { useDraftStore } from '../stores/draft-store'
 import { useWorkflowStore } from '../stores/workflow-store'
-import { isVelaProtocol } from './vela-protocol'
+import { isDocumentUri } from './document-uri'
 import { ipc } from './ipc-client'
 
 /** 存放解绑函数，用于 dispose 时清理 */
@@ -194,7 +194,7 @@ async function syncEditorTabsForChapter(chapterNumber: number): Promise<void> {
     for (const tab of relatedTabs) {
       if (!tab.filePath) continue
       let content = ''
-      if (isVelaProtocol(tab.filePath)) {
+      if (isDocumentUri(tab.filePath)) {
         const { readDraftBody } = await import('../stores/draft-store')
         content = await readDraftBody(tab.filePath)
       } else {

@@ -10,10 +10,10 @@
  * 通道沿用项目内既有范式（对照 src/services/audit/audit-context.ts 的白名单读写）。
  */
 import { ipc } from '../../ipc-client'
-import { DIR_VELA_INTERNAL } from '../../../shared/project-paths'
+import { DIR_PROJECT_DATA } from '../../../shared/project-paths'
 import type { ApprovalRule } from './types'
 
-export const APPROVALS_RELATIVE_PATH = `${DIR_VELA_INTERNAL}/approvals.json`
+export const APPROVALS_RELATIVE_PATH = `${DIR_PROJECT_DATA}/approvals.json`
 
 interface ApprovalsFile {
   version: 1

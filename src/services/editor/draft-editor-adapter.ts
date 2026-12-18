@@ -7,7 +7,7 @@ import { parseDraftMeta } from '../workflows/chapter-workflow'
 import { startWorkflow } from '../workflows/start-workflow'
 import { guardRepairPostProcess } from '../workflows/workflow-guards'
 import { getPendingRevisions, getReviewsForVersion, getLatestReview, getNextDraftVersion, saveDraftContent } from '../draft-index'
-import { VELA } from '../vela-protocol'
+import { DOCUMENT_URI } from '../document-uri'
 import { ipc } from '../ipc-client'
 import { computeTextStats } from '../text-stats'
 import { globalEventBus } from '../../shared/event-bus'
@@ -34,7 +34,7 @@ export function createRendererDraftEditorApplication(project: { path: string } |
     write: async (path, text) => {
       const project = useProjectStore.getState().currentProject
       if (!project) throw new Error(localize('error.noProject'))
-      if (path.startsWith(VELA.DRAFT) || path.startsWith(VELA.MANUSCRIPT)) await saveDraftContent(path, text, project.path)
+      if (path.startsWith(DOCUMENT_URI.DRAFT) || path.startsWith(DOCUMENT_URI.MANUSCRIPT)) await saveDraftContent(path, text, project.path)
       else {
         const result = await ipc.invoke('fs:write-file', path, text)
         if (!result.success) throw new Error(result.error ?? localize('status.unknown'))
