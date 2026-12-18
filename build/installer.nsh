@@ -1,4 +1,4 @@
-; NovelForge 安装程序自定义脚本（electron-builder nsis.include）
+; Threadwren 安装程序自定义脚本（electron-builder nsis.include）
 ;
 ; 依赖：NSIS 3.08+（electron-builder 缓存已替换为 3.08）
 ; — ManifestDPIAwareness 需 NSIS 3.08+（3.0.4.1 不支持，导致高 DPI/渲染模糊）

@@ -14,7 +14,7 @@ import { runCredentialMigration } from './credentials/migrate'
 import { safeErrorMessage } from './utils/error-utils'
 
 import path from 'node:path'
-import { exec } from 'node:child_process'
+import { execFile } from 'node:child_process'
 
 // Rolldown CJS 输出中 __dirname 是 Node.js 原生全局变量
 // import.meta.url 在 CJS 中被错误转换为 {}.url，直接使用原生 __dirname 更可靠
@@ -130,7 +130,7 @@ function buildAppMenu() {
               if (response === 1) {
                 const appDir = path.dirname(app.getPath('exe'))
                 const uninstallerPath = path.join(appDir, 'Uninstall NovelForge.exe')
-                exec(`"${uninstallerPath}"`, (err) => {
+                execFile(uninstallerPath, [], (err) => {
                   if (err) {
                     logger.error('Main', t('log.uninstall.launchFailed').replace('{err}', err.message))
                     dialog.showErrorBox(

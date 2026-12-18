@@ -29,10 +29,8 @@ const {
 } = require('./version-utils.cjs');
 const { normalizeInstallerManifest } = require('./update-manifest.cjs');
 
-// 从 electron-builder.json5 读取 productName（JSON5 兼容）
-const configRaw = fs.readFileSync(path.join(__dirname, '..', 'electron-builder.json5'), 'utf-8');
-const productNameMatch = configRaw.match(/"productName"\s*:\s*"([^"]+)"/);
-const productName = productNameMatch ? productNameMatch[1] : 'NovelForge';
+// 已发布客户端按原始文件名匹配 Windows 安装包，不能用显示品牌推导更新资产名。
+const productName = 'NovelForge';
 
 const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf-8'));
 const version = pkg.version;

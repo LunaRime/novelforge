@@ -14,8 +14,8 @@ const candidates = [
   'win-unpacked/resources/app.asar',
   'linux-unpacked/resources/app.asar',
   'linux-arm64-unpacked/resources/app.asar',
-  'mac/NovelForge.app/Contents/Resources/app.asar',
-  'mac-arm64/NovelForge.app/Contents/Resources/app.asar',
+  'mac/Threadwren.app/Contents/Resources/app.asar',
+  'mac-arm64/Threadwren.app/Contents/Resources/app.asar',
   `NovelForge-${version}-Portable/resources/app.asar`,
 ]
 const archive = candidates.map(file => path.join(releaseDir, file)).find(file => fs.existsSync(file))
